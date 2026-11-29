@@ -1,0 +1,178 @@
+# Campaigns
+
+**Status:** Design approved 2026-11-29 (owner delegated design and build end to end).
+**Related:** `specs/mcp.md` (agent boundary), `specs/mcp-send-approval-bridge.md` (why
+`send_email` stays disabled), `specs/scheduled-send-reliability.md` (claim-before-send),
+`remote/README.md` (reviewed-draft send, digest binding), `specs/security.md`.
+
+## Why
+
+All mail goes through one harness, CXMail, cold outreach included. Agents research and
+draft. A person approves a campaign once, and CXMail's signed binary sends it within
+limits that person set. Replies land in the same inbox, so CXMail can stop a sequence
+the moment someone answers.
+
+## The one rule this must not break
+
+**No agent can cause mail to be delivered.** Agents can prepare campaigns. Only a human
+action can approve or resume one. `send_email` stays disabled, and no MCP tool approves,
+launches, resumes or raises a limit. Every limit an agent can touch moves in the safe
+direction only: pause, stop, remove a recipient, or add to suppression.
+
+## Concepts
+
+| Term | Meaning |
+|---|---|
+| **Campaign** | A sender account, a sequence of 1–3 steps, a recipient list, limits, and a status. |
+| **Step** | A subject template, a body template and a delay (days after the previous step, step 1 = 0). Step N goes to a recipient only if they haven't replied, bounced or unsubscribed. |
+| **Template** | Plain text or simple HTML with `{{slot}}` placeholders. The campaign declares its slots (`first_name`, `company`, `link`, …). Any undeclared `{{…}}` is a validation error. |
+| **Recipient** | An email address plus a value for every declared slot. A recipient missing a slot value is **excluded**, never sent with a blank. |
+| **Campaign account** | An account with `campaign_sender = 1`, set only in the desktop app (Settings → Accounts). Campaigns can only send from these accounts. The intent is a dedicated outreach mailbox, such as one on a `try.` subdomain, so cold mail never affects the primary domains' reputation. |
+| **Suppression list** | Global across all campaigns: addresses and whole domains that are never sent to. Unsubscribes and hard bounces are added automatically. People and agents can add to it; only a person can remove from it. |
+| **Approval** | A human decision bound to fingerprints of exactly what will go out (below). |
+
+## Statuses
+
+`draft → approved → sending ⇄ paused → completed | stopped`
+
+- `draft`: agents and people can edit anything.
+- `approved`/`sending`: the content and list are frozen. An edit to any step or the
+  recipient list, or adding recipients, moves the campaign to `paused` with
+  `needs_reapproval = 1`, and the change has to be approved before sending resumes.
+  Adding recipients is a **delta approval**: the person approves only the new rows, and
+  the approval records the new list fingerprint.
+- `paused`: nothing sends. Set by a person, by an agent (`campaign_pause`), or by a
+  stop rule (with the reason recorded).
+- `stopped`: terminal, set by a person or an agent.
+- `completed`: every recipient has finished every step or was excluded.
+
+## Approval binding
+
+An approval row records:
+
+- `steps_sha256`: SHA-256 over the canonical JSON of every step (subject, body, delay, order).
+- `list_sha256`: SHA-256 over the sorted, canonical recipient rows (email lowercased + slot values).
+- the sender account, limits (`daily_cap`, `min_gap_seconds`, window), `expires_at`, the approver surface (`desktop` | `remote`), and the timestamp.
+
+Before **every** send, the runner recomputes both fingerprints from the current rows and
+refuses (pausing the campaign with reason `fingerprint_mismatch`) if they differ from the
+latest approval. That is the same rule as Remote's reviewed-draft digest: what was
+approved is exactly what leaves.
+
+The approval screen shows the sender, each step's raw template, **three fully rendered
+samples** (first, last, one random), the recipient count, excluded rows and why
+(suppressed, missing slot, duplicate, invalid address, previously emailed from this
+account), the limits and the expiry. Approval is one deliberate action ("Approve and
+start"), not a toggle.
+
+### Who can approve
+
+- **Desktop:** a Campaigns view in the app, through a Tauri IPC command. IPC validates
+  all input (invariant 5).
+- **Remote (phone):** an authenticated Remote web session (`remote/`), using its existing
+  auth. The Remote server calls a signed-helper subcommand.
+
+Approval and resume must not be reachable from the MCP, in-process or HTTP. The signed
+helper's approve/resume subcommands require the approval payload to carry the two
+fingerprints the person was **shown** (as Remote's `send-draft` takes the reviewed digest),
+so an approval can't be for content nobody saw.
+
+**Residual risk, named:** an agent with a shell could run the signed helper's subcommand
+directly, as it already could with `remote send-draft`. Mitigations: (1) a Claude Code
+PreToolUse rule in `~/.claude/hooks/` denies direct shell invocation of
+`cxmail-mcp remote campaign-approve|campaign-resume|send-draft` with a message pointing at
+the human surfaces; (2) blast radius is bounded by campaign-account-only sending,
+caps, suppression and automatic stop rules; (3) every approval posts a macOS
+notification and appears in Remote, so an approval you didn't make is visible at once.
+
+## Sending (the runner)
+
+- Runs inside an always-on **signed** process that already holds send credentials,
+  without the desktop app being open. Prefer a tokio task in the `cxmail-mcp` HTTP
+  LaunchAgent process; the implementation must confirm that process's keychain access
+  and document the choice.
+- **Claim before send, never retry ambiguity** (as `scheduled-send-reliability.md` and
+  `remote/scheduled.py` do): a send row moves `pending → sending` in one transaction
+  before SMTP. A crash or timeout mid-send leaves it `sending` → reported as `unknown`,
+  never re-sent.
+- **Limits:** a per-account daily cap counted across *all* campaigns (default 30, hard
+  ceiling 200), a minimum gap with jitter between sends (default 90–180 s), a sending
+  window in the account owner's local time (default weekdays 08:00–18:00), and an
+  approval expiry (default 14 days; at expiry → paused, reason `approval_expired`).
+- **Send path:** builds the message through `smtp::deliver` (the Bcc-safe path), one
+  recipient per message, no Cc or Bcc, no attachments in v1. Adds `List-Unsubscribe:
+  <mailto:sender?subject=unsubscribe>` and `List-Unsubscribe-Post` only if a one-click
+  HTTPS endpoint exists (it does not in v1, so mailto only). Footer: one unsubscribe line
+  plus the postal address from Settings. **A campaign can't be approved while no postal
+  address is set** (CAN-SPAM). Signature appended as in compose.
+- **Follow-up steps** reply in the same thread (`In-Reply-To`/`References` set to the
+  previous step's Message-ID, subject `Re: …`) unless the step sets its own subject.
+- Pre-send checks per recipient, every time: not suppressed (address or domain), status
+  still eligible, no reply recorded, fingerprints match, campaign still `sending`, cap
+  and window allow it.
+
+## Stop rules (read from the inbox CXMail already syncs)
+
+| Signal | Effect |
+|---|---|
+| Any inbound message from the recipient's address after their first send, or one whose `In-Reply-To`/`References` matches a sent campaign Message-ID | recipient → `replied`; no further steps. Shown in the campaign view with a link to the thread. |
+| A DSN / bounce for a sent Message-ID (`multipart/report`, mailer-daemon) | recipient → `bounced`; hard bounce → suppression. |
+| A reply whose subject or first line is "unsubscribe" / "remove me" (case-insensitive) | recipient → `unsubscribed`, address → suppression. |
+| Bounce rate > 5 % after ≥ 20 sends, or 3 bounces in a row | campaign → `paused` (`bounce_threshold`), notify. |
+| Unsubscribe rate > 3 % after ≥ 20 sends | campaign → `paused` (`unsubscribe_threshold`), notify. |
+
+The stop-rule scan runs on the runner's tick against `cxmail.db` (read-only queries) and
+must not depend on the desktop app being open: the helper's sync keeps messages current.
+
+## Agent surface (MCP tools)
+
+All tools return fenced output as other tools do. None of them sends.
+
+| Tool | Does |
+|---|---|
+| `campaign_create` | name, sender account (must be a campaign account), slots, steps → `draft` |
+| `campaign_update` | edit steps, slots, limits (limits only within ceilings; editing a non-draft campaign triggers `needs_reapproval`) |
+| `campaign_add_recipients` | rows of email + slot values; dedupe, validate, report exclusions |
+| `campaign_remove_recipients` | always allowed (safe direction) |
+| `campaign_preview` | renders N recipients exactly as they'd be sent, with exclusions |
+| `campaign_status` / `list_campaigns` | counts per status, sends today, next send time, stop-rule events, replies with thread refs |
+| `campaign_pause` / `campaign_stop` | always allowed |
+| `suppress_address` | add an address or domain to suppression |
+
+No `campaign_approve`, `campaign_resume`, `campaign_launch` or suppression removal over
+MCP, ever. A test asserts the MCP tool list contains no tool whose name or description
+offers any of them.
+
+## Human surfaces
+
+- **Desktop:** a Campaigns entry in the sidebar. List (status, progress, replies, today's
+  sends). Detail: steps, recipients with per-row status, the approval screen above,
+  Pause/Resume/Stop, the reapproval banner, and the event log. Settings: campaign-account
+  toggle per account, postal address, suppression list.
+- **Remote (web):** campaign list and detail, approval screen, pause/resume/stop.
+  The iOS app is out of scope for v1; the endpoints it would use are the same.
+- **Notifications:** approval made, campaign paused by a stop rule, campaign completed,
+  a daily digest (sent, replies, bounces).
+
+## Data (cxmail.db, next migration)
+
+`campaigns`, `campaign_steps`, `campaign_recipients` (status: `pending|active|replied|
+bounced|unsubscribed|excluded|done`, with `exclude_reason`), `campaign_sends` (one row
+per recipient × step: status `pending|sending|sent|failed|unknown`, Message-ID,
+timestamps), `campaign_approvals`, `campaign_events` (append-only audit),
+`suppressions` (address or domain, source, created_at), and the `accounts.campaign_sender`
+column. No credentials and no rendered bodies beyond what's needed for audit (store the
+rendered subject and the Message-ID; re-render from approved templates).
+
+## Done means
+
+- Unit tests: rendering (declared slots, undeclared → error, missing → excluded),
+  canonical fingerprints (stable, byte-sensitive), approval binding refusal, the
+  claim/never-retry rule, caps across campaigns, the window, the stop-rule parsers
+  (reply match, DSN, unsubscribe), delta approval, MCP tool-list guard.
+- An end-to-end run against a local SMTP sink, plus **one** real campaign sent only
+  to the owner's own addresses (the owner's accounts in CXMail), covering approval,
+  send, a follow-up step, reply-stop and unsubscribe.
+- `cargo test --workspace`, frontend build/tests and `remote/test_server.py` green.
+- Docs: this spec, `specs/README.md` row, `specs/mcp.md` tool list, `specs/database.md`,
+  CHANGELOG, gotchas for anything surprising.
