@@ -45,6 +45,9 @@ case "$2" in
   campaign-resume) if [ "$4" = "%s" ] && [ "$5" = "%s" ]; then echo '{"summary":{"id":"'$3'","status":"approved"},"steps":[],"recipients":[],"events":[],"steps_sha256":"'$4'","list_sha256":"'$5'"}'; else echo '{"error":"list fingerprint mismatch: re-preview before resuming"}'; exit 1; fi ;;
   campaign-pause) echo '{"summary":{"id":"'$3'","status":"paused","pause_reason":"'${4:-remote_pause}'"},"steps":[],"recipients":[],"events":[],"steps_sha256":"%s","list_sha256":"%s"}' ;;
   campaign-stop) echo '{"summary":{"id":"'$3'","status":"stopped"},"steps":[],"recipients":[],"events":[],"steps_sha256":"%s","list_sha256":"%s"}' ;;
+  campaign-settings) echo '{"postal_address":null,"accounts":[{"id":"a1","email":"me@example.com","display_name":"Me","campaign_sender":false}]}' ;;
+  campaign-sender) if [ "$3" = "a1" ]; then echo '{"account_id":"a1","email":"me@example.com","campaign_sender":'$([ "$4" = on ] && echo true || echo false)',"paused_campaigns":0}'; else echo '{"error":"account not found"}'; exit 1; fi ;;
+  campaign-postal-address) cat > "$(dirname "$0")/postal.json"; echo '{"postal_address":"1 Main St"}' ;;
   silent) exit 1 ;;
   chat)
     echo '{"started":{"cwd":"/tmp","mcp_servers":["cxmail"]}}'
@@ -1270,6 +1273,37 @@ class Api(unittest.TestCase):
         self.assertIn("remote campaign-resume camp-1 {} {}".format(STEPS_SHA, LIST_SHA), logged)
         self.assertIn("remote campaign-pause camp-1 checking", logged)
         self.assertIn("remote campaign-stop camp-1", logged)
+
+    def test_campaign_settings_sender_and_postal_address(self):
+        self.assertEqual(self.req("/api/campaign-settings", login=None)[0], 403)
+        self.assertEqual(self.req("/api/campaign-settings/sender", {"account_id": "a1", "enabled": True}, login=None)[0], 403)
+        self.assertEqual(self.req("/api/campaign-settings/sender", {"account_id": "a1", "enabled": True}, headers={"X-CXMail-Remote": "0"})[0], 400)
+
+        got = self.j("/api/campaign-settings")
+        self.assertEqual(got["accounts"][0]["email"], "me@example.com")
+        self.assertFalse(got["accounts"][0]["campaign_sender"])
+
+        self.assertEqual(self.req("/api/campaign-settings/sender", {"account_id": "a1", "enabled": "yes"})[0], 400)
+        self.assertEqual(self.req("/api/campaign-settings/sender", {"account_id": "a 1", "enabled": True})[0], 400)
+        self.assertEqual(self.req("/api/campaign-settings/sender", {"account_id": "nope", "enabled": True})[0], 404)
+        code, _, raw = self.req("/api/campaign-settings/sender", {"account_id": "a1", "enabled": True})
+        self.assertEqual(code, 200)
+        self.assertTrue(json.loads(raw)["campaign_sender"])
+        code, _, raw = self.req("/api/campaign-settings/sender", {"account_id": "a1", "enabled": False})
+        self.assertFalse(json.loads(raw)["campaign_sender"])
+
+        self.assertEqual(self.req("/api/campaign-settings/postal-address", {"address": 5})[0], 400)
+        self.assertEqual(self.req("/api/campaign-settings/postal-address", {"address": "x" * 501})[0], 400)
+        code, _, raw = self.req("/api/campaign-settings/postal-address", {"address": "1 Main St\nSpringfield"})
+        self.assertEqual(code, 200)
+        self.assertEqual(json.loads(raw)["postal_address"], "1 Main St")
+        with open(os.path.join(TMP, "postal.json")) as f:
+            self.assertEqual(json.load(f), {"address": "1 Main St\nSpringfield"})
+
+        with open(CALLS) as f:
+            logged = f.read()
+        self.assertIn("remote campaign-sender a1 on", logged)
+        self.assertIn("remote campaign-sender a1 off", logged)
 
 
 REAL_DB = os.path.expanduser("~/Library/Application Support/com.cxmail.app/cxmail.db")

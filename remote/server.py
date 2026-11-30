@@ -1580,6 +1580,11 @@ class Handler(BaseHTTPRequestHandler):
                     return self._send(200, run_send_bin("campaign-detail", cid))
                 except SendError as e:
                     return self._campaign_error(e)
+            if url.path == "/api/campaign-settings":
+                try:
+                    return self._send(200, run_send_bin("campaign-settings"))
+                except SendError as e:
+                    return self._campaign_error(e)
             if url.path == "/api/campaign-preview":
                 cid = self._campaign_id(q.get("id"))
                 samples = int(q.get("samples", "3"))
@@ -1836,6 +1841,25 @@ class Handler(BaseHTTPRequestHandler):
                 except SendError as e:
                     return self._campaign_error(e)
                 return self._send(200, dict(out, ok=True))
+            if url.path == "/api/campaign-settings/sender":
+                aid = self._account_id(data.get("account_id"))
+                enabled = data.get("enabled")
+                if not isinstance(enabled, bool):
+                    raise ValueError("enabled must be true or false")
+                try:
+                    out = run_send_bin("campaign-sender", aid, "on" if enabled else "off")
+                except SendError as e:
+                    return self._campaign_error(e)
+                return self._send(200, dict(out, ok=True))
+            if url.path == "/api/campaign-settings/postal-address":
+                address = data.get("address")
+                if not isinstance(address, str) or len(address) > 500:
+                    raise ValueError("address must be a string up to 500 characters")
+                try:
+                    out = run_send_bin("campaign-postal-address", payload={"address": address})
+                except SendError as e:
+                    return self._campaign_error(e)
+                return self._send(200, dict(out, ok=True))
             if url.path == "/api/campaigns/stop":
                 cid = self._campaign_id(data.get("campaign_id"))
                 try:
@@ -1857,6 +1881,11 @@ class Handler(BaseHTTPRequestHandler):
     def _campaign_id(self, val):
         if not isinstance(val, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", val):
             raise ValueError("invalid campaign_id")
+        return val
+
+    def _account_id(self, val):
+        if not isinstance(val, str) or not re.fullmatch(r"[A-Za-z0-9_.@+-]{1,128}", val):
+            raise ValueError("invalid account_id")
         return val
 
     def _campaign_status(self, val):

@@ -44,7 +44,7 @@ function icon(name) {
   return s;
 }
 
-const state = { tab: "inbox", chip: "primary", account: "", q: "", rows: [], accounts: [], done: false, loading: false, current: null, seq: 0, campaigns: [], campaignFilter: "all", campaignBadge: 0 };
+const state = { tab: "inbox", chip: "primary", account: "", q: "", rows: [], accounts: [], done: false, loading: false, current: null, seq: 0, campaigns: [], campaignFilter: "all", campaignBadge: 0, campaignSettings: null };
 try {
   state.chip = localStorage.getItem("cxr.chip") || "primary";
   state.account = localStorage.getItem("cxr.acct") || "";
@@ -772,6 +772,16 @@ function filterCampaigns(list) {
 function renderCampaignList(err) {
   const box = $("#rows"); box.replaceChildren();
   if (err) box.append(h("div", { class: "banner" }, err));
+  const cs = state.campaignSettings;
+  const senders = cs ? cs.accounts.filter((a) => a.campaign_sender).length : null;
+  const setupNote = !cs ? "Sending accounts and postal address"
+    : (senders ? senders + (senders === 1 ? " sending account" : " sending accounts") : "No sending account yet")
+      + " · " + (cs.postal_address ? "postal address set" : "postal address missing");
+  box.append(h("a", { class: "msg", href: "#/campaign-settings" },
+    h("div", { class: "top" },
+      h("span", { class: "from", style: "font-weight:650" }, "Campaign settings"),
+      cs && (!senders || !cs.postal_address) ? h("span", { class: "cpill warn" }, "Setup") : null),
+    h("div", { class: "snip", style: "margin-top:4px" }, setupNote)));
   const shown = filterCampaigns(state.campaigns);
   if (!shown.length && !state.loading && !err) {
     box.append(h("div", { class: "empty" }, state.campaignFilter === "all" ? "No campaigns yet." : "No campaigns match this filter."));
@@ -796,9 +806,10 @@ async function loadCampaigns() {
   state.loading = true; renderChrome(); renderCampaignList();
   let err = null;
   try {
-    const list = await api("/api/campaigns");
+    const [list, cs] = await Promise.all([api("/api/campaigns"), api("/api/campaign-settings").catch(() => null)]);
     if (seq !== state.seq) return;
     state.campaigns = Array.isArray(list) ? list : [];
+    state.campaignSettings = cs && Array.isArray(cs.accounts) ? cs : null;
     updateCampaignBadge(state.campaigns);
   } catch (e) { if (seq !== state.seq) return; err = e.message; }
   state.loading = false; renderChrome(); renderCampaignList(err);
@@ -812,6 +823,60 @@ async function refreshCampaignBadge() {
       if (!document.body.classList.contains("reading")) renderChrome();
     }
   } catch (e) {}
+}
+
+async function openCampaignSettings() {
+  document.body.classList.add("reading");
+  const box = $("#reader");
+  box.replaceChildren(navbar("Campaign settings"), h("div", { class: "status" }, "Loading settings…"));
+  window.scrollTo(0, 0);
+  let cs;
+  try { cs = await api("/api/campaign-settings"); }
+  catch (e) { box.replaceChildren(navbar("Campaign settings"), h("div", { class: "banner" }, e.message)); return; }
+  state.campaignSettings = cs;
+  renderCampaignSettings(cs);
+}
+function renderCampaignSettings(cs) {
+  const box = $("#reader");
+  const rows = cs.accounts.map((a) => {
+    const btn = h("button", { class: "chip", "aria-pressed": String(a.campaign_sender), style: "flex:none" }, a.campaign_sender ? "On" : "Off");
+    btn.addEventListener("click", async () => {
+      btn.disabled = true;
+      try {
+        const out = await api("/api/campaign-settings/sender", { account_id: a.id, enabled: !a.campaign_sender });
+        haptic();
+        toast(out.campaign_sender ? a.email + " can send approved campaigns"
+          : a.email + " is off" + (out.paused_campaigns ? " · " + out.paused_campaigns + " campaign(s) paused" : ""));
+        openCampaignSettings();
+      } catch (e) { btn.disabled = false; toast(e.message, 4000); }
+    });
+    return h("div", { class: "crow", style: "align-items:center" },
+      h("span", { style: "overflow-wrap:anywhere" }, a.email), btn);
+  });
+  const ta = h("textarea", { rows: "3", maxlength: "500", "aria-label": "Postal address",
+    placeholder: "Street, city, state, ZIP",
+    style: "width:100%;box-sizing:border-box;margin-top:4px;padding:9px 12px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--ink);font:15px/1.4 -apple-system,system-ui,sans-serif" });
+  ta.value = cs.postal_address || "";
+  const save = h("button", { class: "chip", style: "margin-top:8px" }, "Save address");
+  save.addEventListener("click", async () => {
+    save.disabled = true;
+    try {
+      const out = await api("/api/campaign-settings/postal-address", { address: ta.value });
+      haptic(); toast(out.postal_address ? "Postal address saved" : "Postal address cleared");
+      cs.postal_address = out.postal_address; state.campaignSettings = cs;
+    } catch (e) { toast(e.message, 4000); }
+    save.disabled = false;
+  });
+  box.replaceChildren(
+    navbar("Campaign settings"),
+    h("section", { class: "csec" },
+      h("h2", {}, "Sending accounts"),
+      h("div", { class: "meta", style: "margin-bottom:6px" }, "Only these accounts can send campaigns, and each campaign still needs your approval."),
+      ...rows),
+    h("section", { class: "csec" },
+      h("h2", {}, "Postal address"),
+      h("div", { class: "meta" }, "Goes at the bottom of every campaign email. Campaigns can't be approved without it."),
+      ta, save));
 }
 
 async function openCampaign(id) {
@@ -1024,6 +1089,7 @@ document.addEventListener("visibilitychange", () => { if (!document.hidden && !d
 function onRoute() {
   const cm = location.hash.match(/^#\/campaign\/([^/]+)(?:\/(approve|resume))?$/);
   closeSheets();
+  if (location.hash === "#/campaign-settings") return openCampaignSettings();
   if (cm) {
     const id = decodeURIComponent(cm[1]);
     if (cm[2]) return openCampaignApproval(id, cm[2]);

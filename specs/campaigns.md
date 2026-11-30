@@ -27,7 +27,7 @@ direction only: pause, stop, remove a recipient, or add to suppression.
 | **Step** | A subject template, a body template and a delay (days after the previous step, step 1 = 0). Step N goes to a recipient only if they haven't replied, bounced or unsubscribed. |
 | **Template** | Plain text or simple HTML with `{{slot}}` placeholders. The campaign declares its slots (`first_name`, `company`, `link`, …). Any undeclared `{{…}}` is a validation error. |
 | **Recipient** | An email address plus a value for every declared slot. A recipient missing a slot value is **excluded**, never sent with a blank. |
-| **Campaign account** | An account with `campaign_sender = 1`, set only in the desktop app (Settings → Accounts). Campaigns can only send from these accounts. The intent is a dedicated outreach mailbox, such as one on a `try.` subdomain, so cold mail never affects the primary domains' reputation. |
+| **Campaign account** | An account with `campaign_sender = 1`, set only by a human, in the desktop app (Settings → Campaigns) or in Remote's Campaign settings, never over MCP. Campaigns can only send from these accounts. The intent is a dedicated outreach mailbox, such as one on a `try.` subdomain, so cold mail never affects the primary domains' reputation. |
 | **Suppression list** | Global across all campaigns: addresses and whole domains that are never sent to. Unsubscribes and hard bounces are added automatically. People and agents can add to it; only a person can remove from it. |
 | **Approval** | A human decision bound to fingerprints of exactly what will go out (below). |
 
@@ -149,7 +149,9 @@ offers any of them.
   sends). Detail: steps, recipients with per-row status, the approval screen above,
   Pause/Resume/Stop, the reapproval banner, and the event log. Settings: campaign-account
   toggle per account, postal address, suppression list.
-- **Remote (web):** campaign list and detail, approval screen, pause/resume/stop.
+- **Remote (web):** campaign list and detail, approval screen, pause/resume/stop, and
+  Campaign settings (campaign-account toggle per account, postal address), so a headless
+  Mac needs no screen session to set campaigns up. Suppressions stay desktop-only.
   The iOS app is out of scope for v1; the endpoints it would use are the same.
 - **Notifications:** approval made, campaign paused by a stop rule, campaign completed,
   a daily digest (sent, replies, bounces).
@@ -211,8 +213,12 @@ rendered subject and the Message-ID; re-render from approved templates).
    - **Remote (web):** `GET /api/campaigns`, `GET /api/campaign`, `GET /api/campaign-preview`,
      and CSRF-guarded `POST /api/campaigns/{approve,resume,pause,stop}` backed by
      `cxmail-mcp remote campaign-*` signed-helper subcommands requiring matching 64-hex
-     `(steps_sha256, list_sha256)` digests.
+     `(steps_sha256, list_sha256)` digests. Added 2026-11-30: `GET /api/campaign-settings`
+     and CSRF-guarded `POST /api/campaign-settings/{sender,postal-address}`, backed by
+     `campaign-settings`, `campaign-sender <account> on|off` and `campaign-postal-address`
+     (JSON on stdin). Turning a sender on posts a macOS notification; turning one off pauses
+     its active campaigns, as on the desktop.
 5. **Shell guard:** Rule 11 in `~/.claude/hooks/deny-secret-exposure.sh` denies direct Bash
-   invocation of `cxmail-mcp remote campaign-approve|campaign-resume|send-draft` with a reason
+   invocation of `cxmail-mcp remote campaign-approve|campaign-resume|campaign-sender|campaign-postal-address|send-draft` with a reason
    pointing at CXMail Desktop and CXMail Remote.
 

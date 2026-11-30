@@ -587,7 +587,40 @@ async fn run_remote(db_path: &str, args: &[String]) -> (i32, String) {
                 Err(e) => err(e.to_string()),
             }
         }
-        _ => err("usage: cxmail-mcp remote preview-draft <account> <folder> <uid> | send-draft <account> <folder> <uid> <digest> | campaign-list [status] | campaign-detail <id> | campaign-preview <id> [n] | campaign-approve <id> <steps_sha256> <list_sha256> | campaign-resume <id> <steps_sha256> <list_sha256> | campaign-pause <id> [reason] | campaign-stop <id> [reason]".into()),
+        Some("campaign-settings") if args.len() == 1 => {
+            match cxmail_lib::mcp_remote_campaigns::settings(db_path) {
+                Ok(s) => (0, serde_json::to_string(&s).unwrap_or_default()),
+                Err(e) => err(e.to_string()),
+            }
+        }
+        Some("campaign-sender") if args.len() == 3 => {
+            let enabled = match args[2].as_str() {
+                "on" => Some(true),
+                "off" => Some(false),
+                _ => None,
+            };
+            match enabled {
+                Some(on) => match cxmail_lib::mcp_remote_campaigns::set_sender(db_path, &args[1], on) {
+                    Ok(c) => (0, serde_json::to_string(&c).unwrap_or_default()),
+                    Err(e) => err(e.to_string()),
+                },
+                None => err("campaign-sender takes on or off".into()),
+            }
+        }
+        Some("campaign-postal-address") if args.len() == 1 => {
+            #[derive(serde::Deserialize)]
+            struct Body {
+                address: String,
+            }
+            match serde_json::from_reader::<_, Body>(std::io::stdin().lock()) {
+                Ok(b) => match cxmail_lib::mcp_remote_campaigns::set_postal_address(db_path, &b.address) {
+                    Ok(a) => (0, serde_json::json!({ "postal_address": a }).to_string()),
+                    Err(e) => err(e.to_string()),
+                },
+                Err(_) => err("Invalid postal address body".into()),
+            }
+        }
+        _ => err("usage: cxmail-mcp remote preview-draft <account> <folder> <uid> | send-draft <account> <folder> <uid> <digest> | campaign-list [status] | campaign-detail <id> | campaign-preview <id> [n] | campaign-approve <id> <steps_sha256> <list_sha256> | campaign-resume <id> <steps_sha256> <list_sha256> | campaign-pause <id> [reason] | campaign-stop <id> [reason] | campaign-settings | campaign-sender <account> on|off | campaign-postal-address (JSON on stdin)".into()),
     }
 }
 
