@@ -828,55 +828,62 @@ async function refreshCampaignBadge() {
 async function openCampaignSettings() {
   document.body.classList.add("reading");
   const box = $("#reader");
-  box.replaceChildren(navbar("Campaign settings"), h("div", { class: "status" }, "Loading settings…"));
+  box.replaceChildren(navbar(), h("div", { class: "status" }, "Loading settings…"));
   window.scrollTo(0, 0);
   let cs;
   try { cs = await api("/api/campaign-settings"); }
-  catch (e) { box.replaceChildren(navbar("Campaign settings"), h("div", { class: "banner" }, e.message)); return; }
+  catch (e) { box.replaceChildren(navbar(), h("div", { class: "banner" }, e.message)); return; }
   state.campaignSettings = cs;
   renderCampaignSettings(cs);
 }
 function renderCampaignSettings(cs) {
   const box = $("#reader");
+  const saved = () => (cs.postal_address || "");
+  const saveBtn = h("button", { class: "navsave", disabled: true }, "Save");
+  const nav = h("div", { class: "navbar" },
+    h("button", { class: "back", onclick: goBack, "aria-label": "Back" }, icon("back"), TITLES[state.tab] || "Campaigns"),
+    saveBtn);
+
   const rows = cs.accounts.map((a) => {
-    const btn = h("button", { class: "chip", "aria-pressed": String(a.campaign_sender), style: "flex:none" }, a.campaign_sender ? "On" : "Off");
-    btn.addEventListener("click", async () => {
-      btn.disabled = true;
+    const sw = h("button", { class: "switch", role: "switch", "aria-checked": String(!!a.campaign_sender), "aria-label": "Campaign sending for " + a.email });
+    sw.addEventListener("click", async () => {
+      const next = !a.campaign_sender;
+      sw.setAttribute("aria-checked", String(next)); sw.disabled = true; haptic();
       try {
-        const out = await api("/api/campaign-settings/sender", { account_id: a.id, enabled: !a.campaign_sender });
-        haptic();
-        toast(out.campaign_sender ? a.email + " can send approved campaigns"
-          : a.email + " is off" + (out.paused_campaigns ? " · " + out.paused_campaigns + " campaign(s) paused" : ""));
-        openCampaignSettings();
-      } catch (e) { btn.disabled = false; toast(e.message, 4000); }
+        const out = await api("/api/campaign-settings/sender", { account_id: a.id, enabled: next });
+        a.campaign_sender = !!out.campaign_sender;
+        toast(next ? "Campaign sending on" : (out.paused_campaigns ? "Sending off · " + out.paused_campaigns + " paused" : "Campaign sending off"));
+      } catch (e) { toast(e.message, 4000); }
+      sw.setAttribute("aria-checked", String(!!a.campaign_sender)); sw.disabled = false;
+      state.campaignSettings = cs;
     });
-    return h("div", { class: "crow", style: "align-items:center" },
-      h("span", { style: "overflow-wrap:anywhere" }, a.email), btn);
+    return h("div", { class: "grow" },
+      h("span", { class: "gavatar", "aria-hidden": "true" }, (a.email || "?").charAt(0)),
+      h("span", { class: "glabel" }, a.email), sw);
   });
-  const ta = h("textarea", { rows: "3", maxlength: "500", "aria-label": "Postal address",
-    placeholder: "Street, city, state, ZIP",
-    style: "width:100%;box-sizing:border-box;margin-top:4px;padding:9px 12px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--ink);font:15px/1.4 -apple-system,system-ui,sans-serif" });
-  ta.value = cs.postal_address || "";
-  const save = h("button", { class: "chip", style: "margin-top:8px" }, "Save address");
-  save.addEventListener("click", async () => {
-    save.disabled = true;
+
+  const ta = h("textarea", { class: "gfield", rows: "3", maxlength: "500", "aria-label": "Postal address",
+    placeholder: "Street address\nCity, State ZIP", autocomplete: "street-address" });
+  ta.value = saved();
+  ta.addEventListener("input", () => { saveBtn.disabled = ta.value.trim() === saved(); });
+  saveBtn.addEventListener("click", async () => {
+    saveBtn.disabled = true; ta.blur();
     try {
       const out = await api("/api/campaign-settings/postal-address", { address: ta.value });
-      haptic(); toast(out.postal_address ? "Postal address saved" : "Postal address cleared");
       cs.postal_address = out.postal_address; state.campaignSettings = cs;
-    } catch (e) { toast(e.message, 4000); }
-    save.disabled = false;
+      ta.value = saved(); haptic(); toast(out.postal_address ? "Address saved" : "Address cleared");
+    } catch (e) { saveBtn.disabled = false; toast(e.message, 4000); }
   });
+
   box.replaceChildren(
-    navbar("Campaign settings"),
-    h("section", { class: "csec" },
-      h("h2", {}, "Sending accounts"),
-      h("div", { class: "meta", style: "margin-bottom:6px" }, "Only these accounts can send campaigns, and each campaign still needs your approval."),
-      ...rows),
-    h("section", { class: "csec" },
-      h("h2", {}, "Postal address"),
-      h("div", { class: "meta" }, "Goes at the bottom of every campaign email. Campaigns can't be approved without it."),
-      ta, save));
+    nav,
+    h("h1", { class: "gtitle" }, "Campaign settings"),
+    h("div", { class: "ghead" }, "Sending accounts"),
+    h("div", { class: "group" }, ...rows),
+    h("div", { class: "gfoot" }, "Only accounts switched on here can send campaigns. Each campaign still needs your approval."),
+    h("div", { class: "ghead" }, "Postal address"),
+    h("div", { class: "group" }, ta),
+    h("div", { class: "gfoot" }, "Printed at the bottom of every campaign email. Required before you can approve one."));
 }
 
 async function openCampaign(id) {
