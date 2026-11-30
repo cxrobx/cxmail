@@ -48,6 +48,8 @@ pub struct OutgoingEmail {
     pub track_opens: Option<bool>,
     #[serde(default)]
     pub attachments: Vec<OutgoingAttachment>,
+    #[serde(default)]
+    pub list_unsubscribe: Option<String>,
 }
 
 /// Convert recipients into a single `Address::List`. Used everywhere we hand
@@ -99,28 +101,51 @@ pub async fn send_email(account: &Account, email: &OutgoingEmail) -> Result<Stri
     send_email_with_message_id(account, email, None).await
 }
 
+/// Build the RFC-5322 wire bytes and bracketed Message-ID for an `OutgoingEmail`
+/// via the Bcc-safe `outgoing_headers` path.
+pub fn build_outgoing_wire_message(
+    email: &OutgoingEmail,
+    message_id: Option<&str>,
+) -> Result<(String, Vec<u8>), AppError> {
+    let msg_id = outgoing_message_id(message_id);
+    let styled_html = if !email.html_body.is_empty() {
+        Some(super::inline_styles::apply_inline_font_styles(&email.html_body))
+    } else {
+        None
+    };
+    let wire = {
+        let mut message = outgoing_headers(email, &msg_id);
+        if let Some(ref html) = styled_html {
+            message = message.html_body(html.as_str());
+        }
+        if let Some(plain) = &email.plain_body {
+            message = message.text_body(plain);
+        } else if styled_html.is_none() {
+            message = message.text_body("");
+        }
+
+        // Attachments
+        for att in &email.attachments {
+            let decoded = base64::engine::general_purpose::STANDARD
+                .decode(&att.data_base64)
+                .map_err(|e| AppError::General(format!("Invalid base64 attachment: {}", e)))?;
+            message = message.attachment(&att.content_type, &att.filename, decoded);
+        }
+
+        serialize_message(message)?
+    };
+
+    Ok((msg_id, wire))
+}
+
 /// Send an email via SMTP, optionally forcing a pre-generated Message-ID.
 pub async fn send_email_with_message_id(
     account: &Account,
     email: &OutgoingEmail,
     message_id: Option<&str>,
 ) -> Result<String, AppError> {
-    let msg_id = outgoing_message_id(message_id);
-    let styled_html = super::inline_styles::apply_inline_font_styles(&email.html_body);
-    let mut message = outgoing_headers(email, &msg_id).html_body(&styled_html);
-    if let Some(plain) = &email.plain_body {
-        message = message.text_body(plain);
-    }
-
-    // Attachments
-    for att in &email.attachments {
-        let decoded = base64::engine::general_purpose::STANDARD
-            .decode(&att.data_base64)
-            .map_err(|e| AppError::General(format!("Invalid base64 attachment: {}", e)))?;
-        message = message.attachment(&att.content_type, &att.filename, decoded);
-    }
-
-    deliver(account, email, &msg_id, serialize_message(message)?).await
+    let (msg_id, wire) = build_outgoing_wire_message(email, message_id)?;
+    deliver(account, email, &msg_id, wire).await
 }
 
 /// Send an already reviewed draft with its original MIME body intact.
@@ -201,6 +226,15 @@ fn outgoing_headers<'a>(email: &'a OutgoingEmail, msg_id: &'a str) -> MessageBui
 
     if let Some(refs) = &email.references {
         message = message.header("References", mail_builder::headers::raw::Raw::new(refs.as_str()));
+    }
+
+    if let Some(unsub) = &email.list_unsubscribe {
+        if !unsub.contains('\r') && !unsub.contains('\n') && !unsub.trim().is_empty() {
+            message = message.header(
+                "List-Unsubscribe",
+                mail_builder::headers::raw::Raw::new(unsub.trim()),
+            );
+        }
     }
 
     message
@@ -390,6 +424,7 @@ mod tests {
             references: None,
             track_opens: None,
             attachments: vec![],
+            list_unsubscribe: None,
         }
     }
 

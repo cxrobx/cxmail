@@ -20,6 +20,8 @@ log = "0.4"
 keyring = { version = "3", features = ["apple-native"] }
 security-framework = "2.11"
 dirs = "6"
+sha2 = "0.10"
+uuid = { version = "1", features = ["v4", "serde"] }
 
 [package]
 name = "cxmail"

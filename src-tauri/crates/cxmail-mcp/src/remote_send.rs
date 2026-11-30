@@ -135,6 +135,7 @@ pub fn outgoing_from_draft(
         references,
         track_opens: None,
         attachments: vec![],
+        list_unsubscribe: None,
     })
 }
 

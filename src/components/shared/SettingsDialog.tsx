@@ -6,6 +6,7 @@ import { deriveVaultTheme } from "@/lib/vaultLook";
 import { PANE_FLOOR } from "@/lib/windowAlpha";
 import TriageSection from "./TriageSection";
 import SendAsSection from "./SendAsSection";
+import CampaignsSection from "./CampaignsSection";
 import MenuBarSection from "./MenuBarSection";
 import HerdrHostSection from "./HerdrHostSection";
 import IntelligenceSection from "./IntelligenceSection";
@@ -310,6 +311,8 @@ export default function SettingsDialog() {
           <HerdrHostSection />
 
           <SendAsSection />
+
+          <CampaignsSection />
 
           <TriageSection />
           <IntelligenceSection />

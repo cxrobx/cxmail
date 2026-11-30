@@ -58,6 +58,7 @@ function account(id: string, group: string | null, hidden = false): Account {
     track_opens_enabled: false,
     hidden_from_aggregates: hidden,
     triage_enabled: false,
+  campaign_sender: false,
   };
 }
 

@@ -5,14 +5,16 @@
 const $ = (s) => document.querySelector(s);
 // Inbox chips. The bottom tabs pick the section; chips only show on Inbox.
 const CHIPS = [["primary", "Primary"], ["starred", "Starred"], ["updates", "Updates"], ["promotions", "Promotions"], ["social", "Social"], ["all", "All"]];
-const TABS = [["inbox", "Inbox", "inbox"], ["unread", "Unread", "unread"], ["drafts", "Drafts", "drafts"], ["sent", "Sent", "send"], ["search", "Search", "search"]];
-const TITLES = { inbox: "Inbox", unread: "Unread", drafts: "Drafts", sent: "Sent", search: "Search" };
+const CAMPAIGN_CHIPS = [["all", "All"], ["attention", "Needs review"], ["active", "Active"], ["paused", "Paused"], ["done", "Done"]];
+const TABS = [["inbox", "Inbox", "inbox"], ["unread", "Unread", "unread"], ["drafts", "Drafts", "drafts"], ["sent", "Sent", "send"], ["campaigns", "Campaigns", "campaign"], ["search", "Search", "search"]];
+const TITLES = { inbox: "Inbox", unread: "Unread", drafts: "Drafts", sent: "Sent", campaigns: "Campaigns", search: "Search" };
 
 // Lucide-style 24px stroke icons.
 const ICONS = {
   inbox: '<path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/>',
   unread: '<rect x="2" y="4" width="20" height="16" rx="2"/><path d="m22 7-10 6L2 7"/><circle cx="19" cy="5" r="3" fill="currentColor"/>',
   drafts: '<path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5z"/><path d="M14 2v6h6"/><path d="M10 13h4M10 17h4"/>',
+  campaign: '<path d="m3 11 18-5v12L3 14v-3z"/><path d="M11.6 16.8a3 3 0 1 1-5.8-1.6"/>',
   search: '<circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/>',
   compose: '<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/>',
   back: '<path d="m15 18-6-6 6-6"/>',
@@ -30,6 +32,8 @@ const ICONS = {
   chat: '<path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"/>',
   up: '<path d="M12 19V5"/><path d="m5 12 7-7 7 7"/>',
   stop: '<rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor"/>',
+  pause: '<rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/>',
+  check: '<path d="M20 6 9 17l-5-5"/>',
 };
 function icon(name) {
   const s = document.createElementNS("http://www.w3.org/2000/svg", "svg");
@@ -40,7 +44,7 @@ function icon(name) {
   return s;
 }
 
-const state = { tab: "inbox", chip: "primary", account: "", q: "", rows: [], accounts: [], done: false, loading: false, current: null, seq: 0 };
+const state = { tab: "inbox", chip: "primary", account: "", q: "", rows: [], accounts: [], done: false, loading: false, current: null, seq: 0, campaigns: [], campaignFilter: "all", campaignBadge: 0 };
 try {
   state.chip = localStorage.getItem("cxr.chip") || "primary";
   state.account = localStorage.getItem("cxr.acct") || "";
@@ -92,14 +96,25 @@ function save() { try { localStorage.setItem("cxr.chip", state.chip); localStora
 function renderChrome() {
   const bar = $("#tabbar"); bar.replaceChildren();
   for (const [id, label, ic] of TABS) {
-    const b = h("button", { class: "tbtn", "aria-current": state.tab === id ? "page" : false, onclick: () => selectTab(id) }, icon(ic), label);
+    const badge = id === "campaigns" && state.campaignBadge > 0 ? h("span", { class: "badge" }, String(state.campaignBadge)) : null;
+    const b = h("button", { class: "tbtn", "aria-current": state.tab === id ? "page" : false, onclick: () => selectTab(id) }, icon(ic), label, badge);
     bar.append(b);
   }
   $("#title").textContent = TITLES[state.tab] || "Inbox";
+  const isCamp = state.tab === "campaigns";
+  $("#acct").style.display = isCamp ? "none" : "";
+  $(".searchrow").style.display = isCamp ? "none" : "";
   const chips = $("#chips"); chips.replaceChildren();
-  chips.style.display = state.tab === "inbox" && !state.q ? "" : "none";
-  for (const [id, label] of CHIPS) {
-    chips.append(h("button", { class: "chip", "aria-pressed": String(state.chip === id), onclick: () => { state.chip = id; save(); load(true); } }, label));
+  if (isCamp) {
+    chips.style.display = "";
+    for (const [id, label] of CAMPAIGN_CHIPS) {
+      chips.append(h("button", { class: "chip", "aria-pressed": String(state.campaignFilter === id), onclick: () => { state.campaignFilter = id; renderChrome(); renderCampaignList(); } }, label));
+    }
+  } else {
+    chips.style.display = state.tab === "inbox" && !state.q ? "" : "none";
+    for (const [id, label] of CHIPS) {
+      chips.append(h("button", { class: "chip", "aria-pressed": String(state.chip === id), onclick: () => { state.chip = id; save(); load(true); } }, label));
+    }
   }
 }
 function selectTab(id) {
@@ -148,6 +163,7 @@ function rowEl(m) {
 }
 
 async function load(reset) {
+  if (state.tab === "campaigns") return loadCampaigns();
   const seq = ++state.seq;
   if (reset) { state.rows = []; state.done = false; }
   state.loading = true; renderChrome(); renderList();
@@ -715,6 +731,288 @@ document.querySelectorAll(".sheet").forEach((s) => s.addEventListener("click", (
   });
 })();
 
+// ─── campaigns ───────────────────────────────────────────
+function campaignPill(c) {
+  if (c.status === "paused" && c.pause_reason && /bounce|unsubscribe|stop_rule|rate|threshold/i.test(c.pause_reason)) {
+    return ["Stopped by rule", "err"];
+  }
+  if (c.needs_reapproval || (c.status === "draft" && c.step_count > 0 && c.counts && c.counts.eligible > 0)) {
+    return ["Needs approval", "warn"];
+  }
+  const map = {
+    draft: ["Draft", ""],
+    approved: ["Approved", "ok"],
+    sending: ["Sending", "ok"],
+    paused: ["Paused", "warn"],
+    completed: ["Completed", "ok"],
+    stopped: ["Stopped", ""],
+  };
+  return map[c.status] || [c.status, ""];
+}
+function campaignNeedsAttention(c) {
+  const [lbl, tone] = campaignPill(c);
+  return tone === "err" || lbl === "Needs approval";
+}
+function updateCampaignBadge(list) {
+  state.campaignBadge = list.filter(campaignNeedsAttention).length;
+}
+function fmtWindow(c) {
+  const names = { "1": "Mon", "2": "Tue", "3": "Wed", "4": "Thu", "5": "Fri", "6": "Sat", "7": "Sun" };
+  const days = (c.window_days || "").split(",").filter(Boolean).map((d) => names[d.trim()] || d).join(", ");
+  return (days || "Any day") + " · " + c.window_start_hour + ":00–" + c.window_end_hour + ":00";
+}
+function filterCampaigns(list) {
+  const f = state.campaignFilter;
+  if (f === "attention") return list.filter(campaignNeedsAttention);
+  if (f === "active") return list.filter((c) => c.status === "approved" || c.status === "sending");
+  if (f === "paused") return list.filter((c) => c.status === "paused");
+  if (f === "done") return list.filter((c) => c.status === "completed" || c.status === "stopped");
+  return list;
+}
+function renderCampaignList(err) {
+  const box = $("#rows"); box.replaceChildren();
+  if (err) box.append(h("div", { class: "banner" }, err));
+  const shown = filterCampaigns(state.campaigns);
+  if (!shown.length && !state.loading && !err) {
+    box.append(h("div", { class: "empty" }, state.campaignFilter === "all" ? "No campaigns yet." : "No campaigns match this filter."));
+  }
+  for (const c of shown) {
+    const [label, tone] = campaignPill(c);
+    const cnt = c.counts || {};
+    const stats = (cnt.sent_messages || 0) + " sent · " + (cnt.eligible || 0) + " eligible"
+      + (cnt.replied ? " · " + cnt.replied + " replied" : "")
+      + (cnt.bounced ? " · " + cnt.bounced + " bounced" : "");
+    box.append(h("a", { class: "msg", href: "#/campaign/" + encodeURIComponent(c.id) },
+      h("div", { class: "top" },
+        h("span", { class: "from", style: "font-weight:650" }, c.name),
+        h("span", { class: "cpill" + (tone ? " " + tone : "") }, label)),
+      h("div", { class: "subj", style: "color:var(--mute);font-size:13.5px;margin-top:2px" }, c.sender_email + " · cap " + c.daily_cap + "/day"),
+      h("div", { class: "snip", style: "margin-top:4px" }, stats)));
+  }
+  if (state.loading) box.append(h("div", { class: "status" }, "Loading campaigns…"));
+}
+async function loadCampaigns() {
+  const seq = ++state.seq;
+  state.loading = true; renderChrome(); renderCampaignList();
+  let err = null;
+  try {
+    const list = await api("/api/campaigns");
+    if (seq !== state.seq) return;
+    state.campaigns = Array.isArray(list) ? list : [];
+    updateCampaignBadge(state.campaigns);
+  } catch (e) { if (seq !== state.seq) return; err = e.message; }
+  state.loading = false; renderChrome(); renderCampaignList(err);
+}
+async function refreshCampaignBadge() {
+  try {
+    const list = await api("/api/campaigns");
+    if (Array.isArray(list)) {
+      state.campaigns = list;
+      updateCampaignBadge(list);
+      if (!document.body.classList.contains("reading")) renderChrome();
+    }
+  } catch (e) {}
+}
+
+async function openCampaign(id) {
+  document.body.classList.add("reading");
+  const box = $("#reader");
+  box.replaceChildren(navbar("Campaign"), h("div", { class: "status" }, "Loading campaign…"));
+  window.scrollTo(0, 0);
+  let d;
+  try { d = await api("/api/campaign?id=" + encodeURIComponent(id)); }
+  catch (e) { box.replaceChildren(navbar("Campaign"), h("div", { class: "banner" }, e.message)); return; }
+  renderCampaignDetail(d);
+}
+function renderCampaignDetail(d) {
+  const box = $("#reader");
+  const s = d.summary;
+  const cnt = s.counts || {};
+  const [pillLabel, pillTone] = campaignPill(s);
+  const parts = [navbar(s.sender_email),
+    h("div", { class: "rmeta" },
+      h("div", { class: "row", style: "justify-content:space-between;align-items:flex-start" },
+        h("h1", { style: "margin:0" }, s.name),
+        h("span", { class: "cpill" + (pillTone ? " " + pillTone : "") }, pillLabel)),
+      h("div", { class: "meta", style: "margin-top:6px" }, "From ", h("b", {}, s.sender_email), " · cap ", s.daily_cap, "/day · gap ", s.min_gap_seconds, "–", s.max_gap_seconds, "s"),
+      h("div", { class: "meta" }, "Window: ", fmtWindow(s), " · today ", cnt.sent_today_campaign || 0, " (", cnt.sent_today_account || 0, " on account)"))];
+
+  if (s.pause_reason) {
+    parts.push(h("div", { class: "banner" + (pillTone === "err" ? "" : " warn") }, "Paused: " + s.pause_reason));
+  }
+  if (s.needs_reapproval) {
+    parts.push(h("div", { class: "banner warn" }, "Campaign changed after approval (" + (s.reapproval_kind || "update") + "). Review samples and fingerprints to re-approve."));
+  }
+  if (cnt.unknown_sends > 0) {
+    parts.push(h("div", { class: "banner" }, cnt.unknown_sends + " send(s) ended in unknown delivery state and will not be retried automatically."));
+  }
+
+  parts.push(h("div", { class: "cstats" },
+    h("div", { class: "cstat" }, h("b", {}, String(cnt.eligible || 0)), h("span", {}, "Eligible")),
+    h("div", { class: "cstat" }, h("b", {}, String(cnt.sent_messages || 0)), h("span", {}, "Sent")),
+    h("div", { class: "cstat" }, h("b", {}, String(cnt.replied || 0)), h("span", {}, "Replied")),
+    h("div", { class: "cstat" }, h("b", {}, String(cnt.unsubscribed || 0)), h("span", {}, "Unsub")),
+    h("div", { class: "cstat" }, h("b", {}, String(cnt.bounced || 0)), h("span", {}, "Bounced")),
+    h("div", { class: "cstat" }, h("b", {}, String(cnt.excluded || 0)), h("span", {}, "Excluded"))));
+
+  // Steps
+  parts.push(h("div", { class: "csec" },
+    h("h2", {}, "Steps (" + d.steps.length + ")"),
+    ...d.steps.map((st) => h("div", { class: "csample" },
+      h("div", { class: "meta" }, h("b", {}, "Step " + st.step_order), st.step_order === 1 ? " · Initial" : " · +" + st.delay_days + "d follow-up"),
+      st.subject_template ? h("div", { class: "meta" }, "Subject: ", h("b", {}, st.subject_template)) : h("div", { class: "meta" }, "Subject: (threaded reply)"),
+      h("pre", {}, st.body_template)))));
+
+  // Recipients (capped preview on mobile)
+  const rcpts = d.recipients || [];
+  parts.push(h("div", { class: "csec" },
+    h("h2", {}, "Recipients (" + rcpts.length + ")"),
+    ...rcpts.slice(0, 40).map((r) => h("div", { class: "crow" },
+      h("div", { style: "min-width:0;overflow:hidden;text-overflow:ellipsis" }, r.email,
+        r.exclude_reason ? h("div", { class: "meta", style: "font-size:12px" }, "Excluded: " + r.exclude_reason) : null),
+      h("span", { class: "cpill" + (r.status === "replied" || r.status === "done" ? " ok" : r.status === "bounced" || r.status === "unsubscribed" ? " err" : "") }, r.status))),
+    rcpts.length > 40 ? h("div", { class: "meta", style: "margin-top:8px" }, "Showing 40 of " + rcpts.length + " recipients.") : null));
+
+  // Events
+  const evs = d.events || [];
+  if (evs.length) {
+    parts.push(h("div", { class: "csec" },
+      h("h2", {}, "Recent activity"),
+      ...evs.slice(0, 20).map((ev) => h("div", { class: "crow" },
+        h("div", {}, h("b", {}, ev.event_type), " ", h("span", { class: "meta" }, "(" + ev.actor + ")")),
+        h("span", { class: "meta" }, when(ev.created_at))))));
+  }
+
+  // Bottom action toolbar
+  const btns = [];
+  const canApprove = s.status === "draft" || s.needs_reapproval;
+  const isActive = s.status === "approved" || s.status === "sending";
+  const isPaused = s.status === "paused";
+  if (canApprove) {
+    btns.push(h("button", { class: "sendbtn", onclick: () => { location.hash = "#/campaign/" + encodeURIComponent(s.id) + "/approve"; } },
+      icon("check"), s.needs_reapproval ? "Review & re-approve" : "Review & approve"));
+  } else if (isPaused) {
+    btns.push(h("button", { class: "sendbtn", onclick: () => { location.hash = "#/campaign/" + encodeURIComponent(s.id) + "/resume"; } },
+      icon("check"), "Review & resume"));
+  }
+  if (isActive) {
+    btns.push(tool("pause", "Pause", async () => {
+      try {
+        await api("/api/campaigns/pause", { campaign_id: s.id, reason: "remote_pause" });
+        haptic(); toast("Campaign paused"); refreshCampaignBadge(); openCampaign(s.id);
+      } catch (e) { toast(e.message, 5000); }
+    }));
+  }
+  if (s.status !== "completed" && s.status !== "stopped") {
+    let stopArmed = false, stopT;
+    const stopBtn = tool("stop", "Stop", async () => {
+      if (!stopArmed) {
+        stopArmed = true; haptic(); toast("Tap Stop again to permanently end this campaign", 3500);
+        stopT = setTimeout(() => { stopArmed = false; }, 4000);
+        return;
+      }
+      clearTimeout(stopT);
+      try {
+        await api("/api/campaigns/stop", { campaign_id: s.id });
+        haptic(); toast("Campaign stopped"); refreshCampaignBadge(); openCampaign(s.id);
+      } catch (e) { toast(e.message, 5000); }
+    });
+    btns.push(stopBtn);
+  }
+  if (btns.length) parts.push(h("nav", { class: "toolbar", "aria-label": "Campaign actions" }, ...btns));
+  box.replaceChildren(...parts);
+}
+
+async function openCampaignApproval(id, mode) {
+  document.body.classList.add("reading");
+  const box = $("#reader");
+  const title = mode === "resume" ? "Review & resume" : "Review & approve";
+  box.replaceChildren(navbar(title), h("div", { class: "status" }, "Rendering approval preview…"));
+  window.scrollTo(0, 0);
+  let p;
+  try { p = await api("/api/campaign-preview?id=" + encodeURIComponent(id) + "&samples=3"); }
+  catch (e) { box.replaceChildren(navbar(title), h("div", { class: "banner" }, e.message)); return; }
+  renderCampaignApproval(p, mode);
+}
+
+function renderCampaignApproval(p, mode) {
+  const box = $("#reader");
+  const isResume = mode === "resume";
+  const blocked = (p.blockers || []).length > 0;
+  const parts = [navbar(isResume ? "Confirm resume" : "Confirm approval"),
+    h("div", { class: "rmeta" },
+      h("h1", {}, p.campaign_name),
+      h("div", { class: "meta" }, "From ", h("b", {}, p.sender_email), " · ", p.eligible_count, " eligible", p.delta_new_count ? " (" + p.delta_new_count + " new)" : ""),
+      h("div", { class: "meta" }, "Cap ", p.daily_cap, "/day (today ", p.sends_today_account, ") · gap ", p.min_gap_seconds, "–", p.max_gap_seconds, "s · ", fmtWindow(p)),
+      h("div", { class: "meta" }, "Approval valid ", p.approval_ttl_days, " days (expires ", p.estimated_expiry, ")"),
+      p.postal_address ? h("div", { class: "meta" }, "Postal footer: ", p.postal_address) : null)];
+
+  if (blocked) {
+    parts.push(h("div", { class: "banner" },
+      h("b", {}, "Cannot " + (isResume ? "resume" : "approve") + " yet:"),
+      ...p.blockers.map((b) => h("div", { style: "margin-top:4px" }, "• " + b))));
+  }
+
+  // Three rendered samples
+  parts.push(h("div", { class: "csec" },
+    h("h2", {}, "Rendered samples (" + (p.samples || []).length + ")"),
+    ...(p.samples || []).map((sample) => h("div", { class: "csample" },
+      h("div", { class: "meta" }, h("b", {}, sample.label || "Sample"), " — ", sample.email),
+      ...(sample.steps || []).map((st) => h("div", { style: "margin-top:8px;padding-top:8px;border-top:1px solid var(--line)" },
+        h("div", { class: "meta" }, h("b", {}, "Step " + st.step_order + ": "), st.subject),
+        h("pre", {}, st.body_plain)))))));
+
+  // Exclusions
+  if (p.excluded_total > 0) {
+    parts.push(h("div", { class: "csec" },
+      h("details", {},
+        h("summary", { style: "font-weight:600;cursor:pointer" }, p.excluded_total + " excluded recipient(s)"),
+        ...(p.exclusions || []).map((g) => h("div", { style: "margin-top:8px" },
+          h("div", { class: "meta" }, h("b", {}, g.reason), " (" + g.count + ")"),
+          h("div", { class: "meta", style: "font-size:12px" }, (g.emails || []).slice(0, 15).join(", ")))))));
+  }
+
+  // Raw steps + Fingerprints bound to approval
+  parts.push(h("div", { class: "csec" },
+    h("h2", {}, "Bound SHA-256 fingerprints"),
+    h("div", { class: "meta" }, "steps_sha256"),
+    h("div", { class: "cfp" }, p.steps_sha256),
+    h("div", { class: "meta", style: "margin-top:8px" }, "list_sha256"),
+    h("div", { class: "cfp" }, p.list_sha256)));
+
+  let armed = false, armT;
+  const actionLabel = isResume ? "Resume sending" : "Approve & start";
+  const btn = h("button", { class: "sendbtn", disabled: blocked }, icon("check"), actionLabel);
+  const setLabel = (t) => { btn.replaceChildren(icon("check"), t); };
+  btn.addEventListener("click", async () => {
+    if (!armed) {
+      armed = true; haptic();
+      setLabel("Tap again to " + (isResume ? "resume" : "approve") + " (" + p.eligible_count + " recipients)");
+      btn.classList.add("armed");
+      armT = setTimeout(() => { armed = false; setLabel(actionLabel); btn.classList.remove("armed"); }, 4500);
+      return;
+    }
+    clearTimeout(armT); btn.disabled = true; setLabel(isResume ? "Resuming…" : "Approving…");
+    try {
+      const endpoint = isResume ? "/api/campaigns/resume" : "/api/campaigns/approve";
+      await api(endpoint, {
+        campaign_id: p.campaign_id,
+        steps_sha256: p.steps_sha256,
+        list_sha256: p.list_sha256,
+      });
+      haptic(); toast(isResume ? "Campaign resumed" : "Campaign approved");
+      refreshCampaignBadge();
+      location.hash = "#/campaign/" + encodeURIComponent(p.campaign_id);
+    } catch (e) {
+      btn.disabled = false; setLabel(actionLabel); btn.classList.remove("armed"); armed = false;
+      toast(e.message, 5000);
+    }
+  });
+
+  parts.push(h("nav", { class: "toolbar", "aria-label": "Campaign approval" }, btn));
+  box.replaceChildren(...parts);
+}
+
 // ─── wiring ──────────────────────────────────────────────
 let qT;
 $("#q").addEventListener("focus", () => { if (state.tab !== "search") { state.tab = "search"; renderChrome(); } });
@@ -724,11 +1022,18 @@ $("#refresh").addEventListener("click", () => { haptic(); openDraft(null); });
 document.addEventListener("visibilitychange", () => { if (!document.hidden && !document.body.classList.contains("reading")) load(true); });
 
 function onRoute() {
-  const m = location.hash.match(/^#\/(m|send)\/([^/]+)\/([^/]+)\/(\d+)$/);
+  const cm = location.hash.match(/^#\/campaign\/([^/]+)(?:\/(approve|resume))?$/);
   closeSheets();
+  if (cm) {
+    const id = decodeURIComponent(cm[1]);
+    if (cm[2]) return openCampaignApproval(id, cm[2]);
+    return openCampaign(id);
+  }
+  const m = location.hash.match(/^#\/(m|send)\/([^/]+)\/([^/]+)\/(\d+)$/);
   if (m && m[1] === "send") return openReview(decodeURIComponent(m[2]), decodeURIComponent(m[3]), Number(m[4]));
   if (m) return openMessage(decodeURIComponent(m[2]), decodeURIComponent(m[3]), Number(m[4]));
   document.body.classList.remove("reading"); state.current = null;
+  if (state.tab === "campaigns") { loadCampaigns(); return; }
   if (!state.rows.length) load(true); else { renderChrome(); renderList(); }
 }
 window.addEventListener("hashchange", onRoute);
@@ -742,5 +1047,6 @@ window.addEventListener("hashchange", onRoute);
     if (!state.accounts.some((a) => a.id === state.account)) state.account = "";
     sel.value = state.account;
   } catch (e) { renderList(e.message + ". Is CXMail running on the mini?"); return; }
+  refreshCampaignBadge();
   onRoute();
 })();

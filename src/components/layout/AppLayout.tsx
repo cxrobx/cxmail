@@ -10,6 +10,7 @@ import StatusBar from "./StatusBar";
 import MessageList from "@/components/mail/MessageList";
 import ReadingPane from "@/components/mail/ReadingPane";
 import CalendarView from "@/components/mail/CalendarView";
+import CampaignsView from "@/components/campaigns/CampaignsView";
 import ComposeModal from "@/components/mail/ComposeModal";
 import SearchBar from "@/components/mail/SearchBar";
 import CommandPalette from "@/components/shared/CommandPalette";
@@ -594,7 +595,9 @@ export default function AppLayout() {
           </div>
         )}
 
-        {specialView === "calendar" && calendarFullScreen ? (
+        {specialView === "campaigns" ? (
+          <CampaignsView />
+        ) : specialView === "calendar" && calendarFullScreen ? (
           /* Full-screen calendar: fills the entire content area (sidebar
              aside). No message list, divider, or reading pane — events open
              as floating popups. This is mutually exclusive with the split

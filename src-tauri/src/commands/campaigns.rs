@@ -1,0 +1,341 @@
+use crate::db;
+use crate::db::campaigns::{
+    AddRecipientsResult, CampaignApproval, CampaignDetail, CampaignPreview,
+    CampaignSidebarSummary, CampaignSummary, CreateCampaignInput, RecipientInput, Suppression,
+    UpdateCampaignInput,
+};
+use crate::error::AppError;
+use crate::{AppState, LockExt};
+use tauri::{AppHandle, Emitter, State};
+
+fn validate_non_empty_id(field: &str, value: &str) -> Result<String, AppError> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() || trimmed.len() > 128 {
+        return Err(AppError::General(format!("{field} is invalid")));
+    }
+    Ok(trimmed.to_string())
+}
+
+fn validate_sha256(field: &str, value: &str) -> Result<String, AppError> {
+    let trimmed = value.trim().to_ascii_lowercase();
+    if trimmed.len() != 64 || !trimmed.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err(AppError::General(format!(
+            "{field} must be a 64-character hex SHA-256 fingerprint"
+        )));
+    }
+    Ok(trimmed)
+}
+
+#[tauri::command]
+pub async fn list_campaigns(
+    state: State<'_, AppState>,
+    status_filter: Option<String>,
+) -> Result<Vec<CampaignSummary>, AppError> {
+    let filter = status_filter
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if let Some(st) = filter {
+        if !matches!(
+            st,
+            "draft" | "approved" | "sending" | "paused" | "completed" | "stopped"
+        ) {
+            return Err(AppError::General(format!("invalid campaign status filter: {st}")));
+        }
+    }
+    let conn = state.open_read_conn()?;
+    db::campaigns::list_campaigns(&conn, filter)
+}
+
+#[tauri::command]
+pub async fn get_campaign_detail(
+    state: State<'_, AppState>,
+    campaign_id: String,
+) -> Result<CampaignDetail, AppError> {
+    let id = validate_non_empty_id("campaign_id", &campaign_id)?;
+    let conn = state.open_read_conn()?;
+    db::campaigns::get_campaign_detail(&conn, &id)?
+        .ok_or_else(|| AppError::General(format!("campaign '{id}' not found")))
+}
+
+#[tauri::command]
+pub async fn get_campaign_sidebar_summary(
+    state: State<'_, AppState>,
+) -> Result<CampaignSidebarSummary, AppError> {
+    let conn = state.open_read_conn()?;
+    db::campaigns::sidebar_summary(&conn)
+}
+
+#[tauri::command]
+pub async fn preview_campaign(
+    state: State<'_, AppState>,
+    campaign_id: String,
+    sample_count: Option<usize>,
+) -> Result<CampaignPreview, AppError> {
+    let id = validate_non_empty_id("campaign_id", &campaign_id)?;
+    let count = sample_count.unwrap_or(3).clamp(1, 25);
+    let conn = state.open_read_conn()?;
+    db::campaigns::preview_campaign(&conn, &id, count, None)
+}
+
+#[tauri::command]
+pub async fn create_campaign(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    input: CreateCampaignInput,
+) -> Result<CampaignDetail, AppError> {
+    let detail = {
+        let conn = state.db.safe_lock();
+        db::campaigns::create_campaign(&conn, input, "desktop")?
+    };
+    let _ = app.emit("campaigns-changed", ());
+    Ok(detail)
+}
+
+#[tauri::command]
+pub async fn update_campaign(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    campaign_id: String,
+    input: UpdateCampaignInput,
+) -> Result<CampaignDetail, AppError> {
+    let id = validate_non_empty_id("campaign_id", &campaign_id)?;
+    let detail = {
+        let conn = state.db.safe_lock();
+        db::campaigns::update_campaign(&conn, &id, input, "desktop")?
+    };
+    let _ = app.emit("campaigns-changed", ());
+    Ok(detail)
+}
+
+#[tauri::command]
+pub async fn add_campaign_recipients(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    campaign_id: String,
+    recipients: Vec<RecipientInput>,
+) -> Result<AddRecipientsResult, AppError> {
+    let id = validate_non_empty_id("campaign_id", &campaign_id)?;
+    if recipients.len() > 10_000 {
+        return Err(AppError::General(
+            "cannot add more than 10,000 recipients in a single call".into(),
+        ));
+    }
+    let result = {
+        let conn = state.db.safe_lock();
+        db::campaigns::add_recipients(&conn, &id, &recipients, "desktop")?
+    };
+    let _ = app.emit("campaigns-changed", ());
+    Ok(result)
+}
+
+#[tauri::command]
+pub async fn remove_campaign_recipients(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    campaign_id: String,
+    emails: Vec<String>,
+) -> Result<usize, AppError> {
+    let id = validate_non_empty_id("campaign_id", &campaign_id)?;
+    if emails.is_empty() {
+        return Ok(0);
+    }
+    let removed = {
+        let conn = state.db.safe_lock();
+        db::campaigns::remove_recipients(&conn, &id, &emails, "desktop")?
+    };
+    let _ = app.emit("campaigns-changed", ());
+    Ok(removed)
+}
+
+#[tauri::command]
+pub async fn approve_campaign(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    campaign_id: String,
+    steps_sha256: String,
+    list_sha256: String,
+) -> Result<CampaignApproval, AppError> {
+    let id = validate_non_empty_id("campaign_id", &campaign_id)?;
+    let steps_fp = validate_sha256("steps_sha256", &steps_sha256)?;
+    let list_fp = validate_sha256("list_sha256", &list_sha256)?;
+
+    let (approval, summary) = {
+        let mut conn = state.db.safe_lock();
+        let approval =
+            db::campaigns::approve_campaign(&mut conn, &id, &steps_fp, &list_fp, "desktop")?;
+        let summary = db::campaigns::get_campaign_summary(&conn, &id)
+            .ok()
+            .flatten();
+        (approval, summary)
+    };
+    let _ = app.emit("campaigns-changed", ());
+    let body = match summary {
+        Some(s) => format!(
+            "{} — sending from {} ({} eligible, cap {}/day)",
+            s.name, s.sender_email, s.counts.eligible, s.daily_cap
+        ),
+        None => format!("Campaign {} approved from CXMail Desktop", id),
+    };
+    crate::mcp_remote_campaigns::post_macos_notification("CXMail Campaign Approved", &body);
+    Ok(approval)
+}
+
+#[tauri::command]
+pub async fn resume_campaign(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    campaign_id: String,
+    steps_sha256: String,
+    list_sha256: String,
+) -> Result<CampaignDetail, AppError> {
+    let id = validate_non_empty_id("campaign_id", &campaign_id)?;
+    let steps_fp = validate_sha256("steps_sha256", &steps_sha256)?;
+    let list_fp = validate_sha256("list_sha256", &list_sha256)?;
+
+    let detail = {
+        let mut conn = state.db.safe_lock();
+        db::campaigns::resume_campaign(&mut conn, &id, &steps_fp, &list_fp, "desktop")?
+    };
+    let _ = app.emit("campaigns-changed", ());
+    crate::mcp_remote_campaigns::post_macos_notification(
+        "CXMail Campaign Resumed",
+        &format!(
+            "{} — resumed sending from {}",
+            detail.summary.name, detail.summary.sender_email
+        ),
+    );
+    Ok(detail)
+}
+
+#[tauri::command]
+pub async fn pause_campaign(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    campaign_id: String,
+    reason: Option<String>,
+) -> Result<CampaignDetail, AppError> {
+    let id = validate_non_empty_id("campaign_id", &campaign_id)?;
+    let clean_reason = reason
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("desktop_pause");
+    let detail = {
+        let conn = state.db.safe_lock();
+        db::campaigns::pause_campaign(&conn, &id, clean_reason, "desktop")?
+    };
+    let _ = app.emit("campaigns-changed", ());
+    Ok(detail)
+}
+
+#[tauri::command]
+pub async fn stop_campaign(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    campaign_id: String,
+) -> Result<CampaignDetail, AppError> {
+    let id = validate_non_empty_id("campaign_id", &campaign_id)?;
+    let detail = {
+        let conn = state.db.safe_lock();
+        db::campaigns::stop_campaign(&conn, &id, "desktop")?
+    };
+    let _ = app.emit("campaigns-changed", ());
+    Ok(detail)
+}
+
+#[tauri::command]
+pub async fn set_account_campaign_sender(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    account_id: String,
+    enabled: bool,
+) -> Result<usize, AppError> {
+    let id = validate_non_empty_id("account_id", &account_id)?;
+    let paused = {
+        let conn = state.db.safe_lock();
+        if db::accounts::get_by_id(&conn, &id)?.is_none() {
+            return Err(AppError::General(format!("account '{id}' not found")));
+        }
+        db::accounts::set_campaign_sender(&conn, &id, enabled)?;
+        if !enabled {
+            db::campaigns::pause_campaigns_for_disabled_sender(&conn, &id, "desktop")?
+        } else {
+            0
+        }
+    };
+    let _ = app.emit("campaigns-changed", ());
+    Ok(paused)
+}
+
+#[tauri::command]
+pub async fn get_campaign_postal_address(
+    state: State<'_, AppState>,
+) -> Result<Option<String>, AppError> {
+    let conn = state.open_read_conn()?;
+    db::campaigns::get_postal_address(&conn)
+}
+
+#[tauri::command]
+pub async fn set_campaign_postal_address(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    address: String,
+) -> Result<(), AppError> {
+    if address.len() > 500 {
+        return Err(AppError::General(
+            "postal address must be 500 characters or fewer".into(),
+        ));
+    }
+    {
+        let conn = state.db.safe_lock();
+        db::campaigns::set_postal_address(&conn, &address)?;
+    }
+    let _ = app.emit("campaigns-changed", ());
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn list_suppressions(
+    state: State<'_, AppState>,
+    query: Option<String>,
+) -> Result<Vec<Suppression>, AppError> {
+    let conn = state.open_read_conn()?;
+    db::campaigns::list_suppressions(&conn, query.as_deref())
+}
+
+#[tauri::command]
+pub async fn add_suppression(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    target: String,
+    reason: Option<String>,
+) -> Result<Suppression, AppError> {
+    let clean_target = target.trim();
+    if clean_target.is_empty() || clean_target.len() > 254 {
+        return Err(AppError::General("suppression target is invalid".into()));
+    }
+    let entry = {
+        let conn = state.db.safe_lock();
+        db::campaigns::add_suppression(&conn, clean_target, "manual", reason.as_deref())?
+    };
+    let _ = app.emit("campaigns-changed", ());
+    Ok(entry)
+}
+
+#[tauri::command]
+pub async fn remove_suppression(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: i64,
+) -> Result<bool, AppError> {
+    if id <= 0 {
+        return Err(AppError::General("suppression id must be positive".into()));
+    }
+    let removed = {
+        let conn = state.db.safe_lock();
+        db::campaigns::remove_suppression(&conn, id)?
+    };
+    let _ = app.emit("campaigns-changed", ());
+    Ok(removed)
+}

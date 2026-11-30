@@ -3,7 +3,9 @@ import { useAccountStore } from "@/stores/accountStore";
 import { useMailStore } from "@/stores/mailStore";
 import { useUIStore } from "@/stores/uiStore";
 import { api } from "@/lib/tauri";
+import { listen } from "@tauri-apps/api/event";
 import type { VoiceProfileStatus, InsightStatus, Archetype } from "@/types/email";
+import type { CampaignSidebarSummary } from "@/types/campaigns";
 import AccountBadge from "@/components/accounts/AccountBadge";
 import FolderTree from "@/components/mail/FolderTree";
 import InboxGroupEditor from "@/components/mail/InboxGroupEditor";
@@ -12,7 +14,7 @@ import { cn } from "@/lib/utils";
 import { isFailing } from "@/lib/syncHealth";
 import {
   Inbox, Plus, RefreshCw, Clock, Send, BellRing, BellOff, CalendarDays, ListChecks, Terminal,
-  Briefcase, Music, User, Folder, Tag, GripVertical,
+  Briefcase, Music, User, Folder, Tag, GripVertical, Megaphone, AlertTriangle,
   ChevronRight, FolderOpen, X, Sparkles, Loader2, BookOpen, Eye, EyeOff, Ungroup, Group,
   type LucideIcon,
 } from "lucide-react";
@@ -106,6 +108,32 @@ export default function Sidebar() {
       alive = false;
       window.removeEventListener("cxmail:needs-you-changed", refresh);
       window.removeEventListener("cxmail:refresh-messages", refresh);
+    };
+  }, []);
+
+  const [campaignSummary, setCampaignSummary] = useState<CampaignSidebarSummary | null>(null);
+  useEffect(() => {
+    let alive = true;
+    const refresh = () => {
+      const fn = api.campaigns?.summary;
+      if (typeof fn !== "function") return;
+      Promise.resolve(fn())
+        .then((summary) => { if (alive && summary) setCampaignSummary(summary); })
+        .catch(() => {});
+    };
+    refresh();
+    let unlisten: (() => void) | null = null;
+    Promise.resolve(listen("campaigns-changed", refresh))
+      .then((u) => {
+        if (alive) unlisten = u;
+        else u();
+      })
+      .catch(() => {});
+    window.addEventListener("cxmail:campaigns-changed", refresh);
+    return () => {
+      alive = false;
+      unlisten?.();
+      window.removeEventListener("cxmail:campaigns-changed", refresh);
     };
   }, []);
 
@@ -819,6 +847,39 @@ export default function Sidebar() {
           >
             <CalendarDays className="h-4 w-4 shrink-0" />
             <span className="flex-1">Calendar</span>
+          </button>
+          <button
+            onClick={() => setSpecialView("campaigns")}
+            className={cn(
+              "sidebar-item flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm transition-colors",
+              specialView === "campaigns"
+                ? "bg-accent/15 text-accent"
+                : "text-content-secondary hover:bg-surface"
+            )}
+          >
+            <Megaphone className="h-4 w-4 shrink-0" />
+            <span className="flex-1">Campaigns</span>
+            {campaignSummary && campaignSummary.needs_approval > 0 ? (
+              <span
+                className="ml-auto shrink-0 rounded-full bg-warning/20 px-1.5 py-0.5 text-[11px] font-medium leading-none text-warning"
+                title="Campaigns waiting for approval"
+              >
+                {campaignSummary.needs_approval}
+              </span>
+            ) : campaignSummary && campaignSummary.paused_stop_rule > 0 ? (
+              <span
+                className="ml-auto inline-flex shrink-0 items-center gap-0.5 text-[11px] font-medium text-error"
+                title="Paused by stop rule"
+              >
+                <AlertTriangle className="h-3 w-3" />
+                {campaignSummary.paused_stop_rule}
+              </span>
+            ) : campaignSummary && campaignSummary.sending > 0 ? (
+              <span
+                className="ml-auto h-2 w-2 shrink-0 rounded-full bg-success"
+                title="Campaign sending"
+              />
+            ) : null}
           </button>
         </div>
       </div>

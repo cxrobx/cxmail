@@ -141,6 +141,7 @@ pub async fn rsvp_event(
                 rsvp_ics.as_bytes(),
             ),
         }],
+        list_unsubscribe: None,
     };
 
     smtp::send_email(&account, &email).await?;

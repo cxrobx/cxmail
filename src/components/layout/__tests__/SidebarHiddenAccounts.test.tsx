@@ -56,6 +56,7 @@ function makeAccount(n: number, opts: { hidden?: boolean; group?: string | null 
     track_opens_enabled: false,
     hidden_from_aggregates: opts.hidden ?? false,
     triage_enabled: false,
+  campaign_sender: false,
   };
 }
 

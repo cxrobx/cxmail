@@ -27,3 +27,4 @@ keyring = { workspace = true }
 security-framework = { workspace = true }
 log = { workspace = true }
 dirs = { workspace = true }
+sha2 = { workspace = true }

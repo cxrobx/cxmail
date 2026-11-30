@@ -518,6 +518,131 @@ pub struct ApplyMailRuleParams {
 }
 
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+pub struct CampaignStepParam {
+    #[schemars(description = "1-based step order (1, 2, or 3).")]
+    pub step_order: i32,
+    #[schemars(description = "Subject template with optional {{slot}} placeholders. Required on step 1; optional on follow-up steps (defaults to Re: step 1 subject in the same thread).")]
+    pub subject_template: Option<String>,
+    #[schemars(description = "Plain text or simple HTML body template with {{slot}} placeholders. Every placeholder must be listed in `slots`.")]
+    pub body_template: String,
+    #[schemars(description = "Days after the previous step (must be 0 on step 1; >= 1 on follow-up steps).")]
+    pub delay_days: i32,
+}
+
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+pub struct CampaignCreateParams {
+    #[schemars(description = "Campaign name.")]
+    pub name: String,
+    #[schemars(description = "Sender account ID or email address. Must be marked as a campaign sender in Desktop Settings.")]
+    pub account_id: String,
+    #[schemars(description = "Declared template slot names (e.g. [\"first_name\", \"company\"]). Any undeclared {{...}} placeholder in a step is a validation error.")]
+    pub slots: Vec<String>,
+    #[schemars(description = "Sequence of 1 to 3 steps.")]
+    pub steps: Vec<CampaignStepParam>,
+    #[schemars(description = "Optional per-account daily send cap (default 30, hard ceiling 200).")]
+    pub daily_cap: Option<i32>,
+    #[schemars(description = "Optional minimum seconds between sends (default 90, hard floor 10).")]
+    pub min_gap_seconds: Option<i32>,
+    #[schemars(description = "Optional maximum seconds between sends for jitter (default 180).")]
+    pub max_gap_seconds: Option<i32>,
+    #[schemars(description = "Optional sending window days (comma-separated: mon,tue,wed,thu,fri,sat,sun; default mon,tue,wed,thu,fri).")]
+    pub window_days: Option<String>,
+    #[schemars(description = "Optional sending window start hour in local time 0..23 (default 8).")]
+    pub window_start_hour: Option<i32>,
+    #[schemars(description = "Optional sending window end hour in local time 1..24 (default 18).")]
+    pub window_end_hour: Option<i32>,
+    #[schemars(description = "Optional approval expiry TTL in days (default 14, max 90).")]
+    pub approval_ttl_days: Option<i32>,
+}
+
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+pub struct CampaignUpdateParams {
+    #[schemars(description = "Campaign ID.")]
+    pub campaign_id: String,
+    #[schemars(description = "Updated campaign name.")]
+    pub name: Option<String>,
+    #[schemars(description = "Updated declared slot names.")]
+    pub slots: Option<Vec<String>>,
+    #[schemars(description = "Updated sequence of 1 to 3 steps.")]
+    pub steps: Option<Vec<CampaignStepParam>>,
+    #[schemars(description = "Updated daily cap (within hard ceiling 200).")]
+    pub daily_cap: Option<i32>,
+    #[schemars(description = "Updated minimum gap in seconds (within hard floor 10).")]
+    pub min_gap_seconds: Option<i32>,
+    #[schemars(description = "Updated maximum gap in seconds.")]
+    pub max_gap_seconds: Option<i32>,
+    #[schemars(description = "Updated sending window days (mon..sun).")]
+    pub window_days: Option<String>,
+    #[schemars(description = "Updated sending window start hour (0..23).")]
+    pub window_start_hour: Option<i32>,
+    #[schemars(description = "Updated sending window end hour (1..24).")]
+    pub window_end_hour: Option<i32>,
+    #[schemars(description = "Updated approval expiry TTL in days (1..90).")]
+    pub approval_ttl_days: Option<i32>,
+}
+
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+pub struct CampaignRecipientParam {
+    #[schemars(description = "Recipient email address.")]
+    pub email: String,
+    #[schemars(description = "Map of declared slot names to non-empty string values. Missing or blank slots exclude the recipient.")]
+    #[serde(default)]
+    pub slots: std::collections::BTreeMap<String, String>,
+}
+
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+pub struct CampaignAddRecipientsParams {
+    #[schemars(description = "Campaign ID.")]
+    pub campaign_id: String,
+    #[schemars(description = "Recipient rows to validate, dedupe, and add. Adding rows to a non-draft campaign pauses it for delta review.")]
+    pub recipients: Vec<CampaignRecipientParam>,
+}
+
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+pub struct CampaignRemoveRecipientsParams {
+    #[schemars(description = "Campaign ID.")]
+    pub campaign_id: String,
+    #[schemars(description = "Recipient email addresses to exclude/remove from future sends.")]
+    pub emails: Vec<String>,
+}
+
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+pub struct CampaignPreviewParams {
+    #[schemars(description = "Campaign ID.")]
+    pub campaign_id: String,
+    #[schemars(description = "Number of rendered sample recipients to return (default 3, max 25).")]
+    pub sample_count: Option<usize>,
+}
+
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+pub struct CampaignIdParams {
+    #[schemars(description = "Campaign ID.")]
+    pub campaign_id: String,
+}
+
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+pub struct ListCampaignsParams {
+    #[schemars(description = "Optional status filter: draft, approved, sending, paused, completed, or stopped.")]
+    pub status: Option<String>,
+}
+
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+pub struct CampaignPauseOrStopParams {
+    #[schemars(description = "Campaign ID.")]
+    pub campaign_id: String,
+    #[schemars(description = "Optional reason recorded in the campaign audit log.")]
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+pub struct SuppressAddressParams {
+    #[schemars(description = "Email address (e.g. user@example.org) or domain (e.g. @example.org or example.org) to suppress globally across all campaigns.")]
+    pub target: String,
+    #[schemars(description = "Optional note explaining why this target was suppressed.")]
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
 pub struct GetVoiceProfileParams {
     #[schemars(
         description = "Account ID. Omit to use the first configured account. Use list_accounts to look up IDs."
@@ -3868,15 +3993,21 @@ impl CxMailMcp {
                 } else {
                     format!(" | Send-as: {}", aliases.join(", "))
                 };
+                let campaign_tag = if a.campaign_sender {
+                    " | Campaign sender: yes"
+                } else {
+                    ""
+                };
                 format!(
-                    "ID: {} | {} | Provider: {} | Active: {} | Open tracking: {} | Hidden from aggregates: {}{}",
+                    "ID: {} | {} | Provider: {} | Active: {} | Open tracking: {} | Hidden from aggregates: {}{}{}",
                     a.id,
                     a.email,
                     a.provider,
                     a.is_active,
                     if a.track_opens_enabled { "on" } else { "off" },
                     if a.hidden_from_aggregates { "yes" } else { "no" },
-                    send_as
+                    send_as,
+                    campaign_tag
                 )
             })
             .collect::<Vec<_>>()
@@ -4525,6 +4656,7 @@ impl CxMailMcp {
             references,
             track_opens: None,
             attachments: vec![],
+            list_unsubscribe: None,
         };
 
         // Synced folder list first (the only thing that knows a generic
@@ -7394,6 +7526,272 @@ impl CxMailMcp {
             .map_err(|e| McpError::internal_error(format!("Serialize failed: {}", e), None))?;
         Ok(CallToolResult::success(vec![Content::text(json)]))
     }
+
+    // ── Campaigns (prepare, inspect, and safe-direction stop controls only) ──
+    //
+    // Human-only boundary: NO MCP tool approves, resumes, launches, raises
+    // limits past ceilings, toggles campaign_sender, or removes suppressions.
+
+    #[tool(
+        name = "campaign_create",
+        description = "Create a new campaign in draft state. Requires a sender account previously enabled as a campaign sender in CXMail Desktop Settings. Validates declared template slots and step templates (1-3 steps). Does not send mail — the user reviews and starts campaigns in CXMail Desktop or CXMail Remote."
+    )]
+    async fn campaign_create(
+        &self,
+        Parameters(params): Parameters<CampaignCreateParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let conn = self.open_db()?;
+        let steps = params
+            .steps
+            .into_iter()
+            .map(|s| db::campaigns::StepInput {
+                step_order: s.step_order,
+                subject_template: s.subject_template,
+                body_template: s.body_template,
+                delay_days: s.delay_days,
+                delay_seconds_override: None,
+            })
+            .collect();
+        let detail = db::campaigns::create_campaign(
+            &conn,
+            db::campaigns::CreateCampaignInput {
+                name: params.name,
+                account_id: params.account_id,
+                slots: params.slots,
+                steps,
+                daily_cap: params.daily_cap,
+                min_gap_seconds: params.min_gap_seconds,
+                max_gap_seconds: params.max_gap_seconds,
+                window_days: params.window_days,
+                window_start_hour: params.window_start_hour,
+                window_end_hour: params.window_end_hour,
+                approval_ttl_days: params.approval_ttl_days,
+            },
+            "mcp",
+        )
+        .map_err(|e| McpError::invalid_params(e.to_string(), None))?;
+
+        notify(&Envelope::new("email-mutated", &detail.summary.account_id, "", 0).with_tool("campaign_create")).await;
+
+        let json = serde_json::to_string_pretty(&detail)
+            .map_err(|e| McpError::internal_error(format!("Serialize failed: {}", e), None))?;
+        Ok(CallToolResult::success(vec![Content::text(json)]))
+    }
+
+    #[tool(
+        name = "campaign_update",
+        description = "Edit a campaign's name, declared slots, steps, or sending limits within hard ceilings (daily_cap <= 200, min_gap_seconds >= 10). Editing a non-draft campaign automatically pauses it and marks it for human re-review before any further sends."
+    )]
+    async fn campaign_update(
+        &self,
+        Parameters(params): Parameters<CampaignUpdateParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let conn = self.open_db()?;
+        let steps = params.steps.map(|list| {
+            list.into_iter()
+                .map(|s| db::campaigns::StepInput {
+                    step_order: s.step_order,
+                    subject_template: s.subject_template,
+                    body_template: s.body_template,
+                    delay_days: s.delay_days,
+                    delay_seconds_override: None,
+                })
+                .collect()
+        });
+        let detail = db::campaigns::update_campaign(
+            &conn,
+            &params.campaign_id,
+            db::campaigns::UpdateCampaignInput {
+                name: params.name,
+                slots: params.slots,
+                steps,
+                daily_cap: params.daily_cap,
+                min_gap_seconds: params.min_gap_seconds,
+                max_gap_seconds: params.max_gap_seconds,
+                window_days: params.window_days,
+                window_start_hour: params.window_start_hour,
+                window_end_hour: params.window_end_hour,
+                approval_ttl_days: params.approval_ttl_days,
+            },
+            "mcp",
+        )
+        .map_err(|e| McpError::invalid_params(e.to_string(), None))?;
+
+        notify(&Envelope::new("email-mutated", &detail.summary.account_id, "", 0).with_tool("campaign_update")).await;
+
+        let json = serde_json::to_string_pretty(&detail)
+            .map_err(|e| McpError::internal_error(format!("Serialize failed: {}", e), None))?;
+        Ok(CallToolResult::success(vec![Content::text(json)]))
+    }
+
+    #[tool(
+        name = "campaign_add_recipients",
+        description = "Add recipient rows (email + slot values) to a campaign. Deduplicates, checks global suppressions, missing slots, invalid addresses, and prior sends from the sender account, reporting excluded rows and reasons. Adding recipients to an active campaign pauses it for human delta review."
+    )]
+    async fn campaign_add_recipients(
+        &self,
+        Parameters(params): Parameters<CampaignAddRecipientsParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let conn = self.open_db()?;
+        let rows: Vec<db::campaigns::RecipientInput> = params
+            .recipients
+            .into_iter()
+            .map(|r| db::campaigns::RecipientInput {
+                email: r.email,
+                slots: r.slots,
+            })
+            .collect();
+        let result = db::campaigns::add_recipients(&conn, &params.campaign_id, &rows, "mcp")
+            .map_err(|e| McpError::invalid_params(e.to_string(), None))?;
+
+        notify(&Envelope::new("email-mutated", "", "", 0).with_tool("campaign_add_recipients")).await;
+
+        let json = serde_json::to_string_pretty(&result)
+            .map_err(|e| McpError::internal_error(format!("Serialize failed: {}", e), None))?;
+        Ok(CallToolResult::success(vec![Content::text(json)]))
+    }
+
+    #[tool(
+        name = "campaign_remove_recipients",
+        description = "Remove/exclude recipient email addresses from future sends in a campaign. Always allowed (safe direction)."
+    )]
+    async fn campaign_remove_recipients(
+        &self,
+        Parameters(params): Parameters<CampaignRemoveRecipientsParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let conn = self.open_db()?;
+        let removed =
+            db::campaigns::remove_recipients(&conn, &params.campaign_id, &params.emails, "mcp")
+                .map_err(|e| McpError::invalid_params(e.to_string(), None))?;
+
+        notify(&Envelope::new("email-mutated", "", "", 0).with_tool("campaign_remove_recipients")).await;
+
+        let out = serde_json::json!({
+            "campaign_id": params.campaign_id,
+            "removed": removed,
+        });
+        let json = serde_json::to_string_pretty(&out)
+            .map_err(|e| McpError::internal_error(format!("Serialize failed: {}", e), None))?;
+        Ok(CallToolResult::success(vec![Content::text(json)]))
+    }
+
+    #[tool(
+        name = "campaign_preview",
+        description = "Render sample recipient emails exactly as they would be sent (including signature, unsubscribe line, postal address footer, and List-Unsubscribe header), together with exclusion reasons, limits, blockers, and canonical fingerprints. Read-only."
+    )]
+    async fn campaign_preview(
+        &self,
+        Parameters(params): Parameters<CampaignPreviewParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let conn = self.open_db()?;
+        let sample_count = params.sample_count.unwrap_or(3).clamp(1, 25);
+        let preview = db::campaigns::preview_campaign(&conn, &params.campaign_id, sample_count, None)
+            .map_err(|e| McpError::invalid_params(e.to_string(), None))?;
+
+        let json = serde_json::to_string_pretty(&preview)
+            .map_err(|e| McpError::internal_error(format!("Serialize failed: {}", e), None))?;
+        Ok(CallToolResult::success(vec![Content::text(json)]))
+    }
+
+    #[tool(
+        name = "campaign_status",
+        description = "Inspect a single campaign's full status: per-status recipient counts, sends today, next send time, stop-rule events, replies with inbox thread references, steps, and audit log. Read-only."
+    )]
+    async fn campaign_status(
+        &self,
+        Parameters(params): Parameters<CampaignIdParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let conn = self.open_db()?;
+        let detail = db::campaigns::get_campaign_detail(&conn, &params.campaign_id)
+            .map_err(|e| McpError::invalid_params(e.to_string(), None))?
+            .ok_or_else(|| {
+                McpError::invalid_params(format!("campaign '{}' not found", params.campaign_id), None)
+            })?;
+
+        let json = serde_json::to_string_pretty(&detail)
+            .map_err(|e| McpError::internal_error(format!("Serialize failed: {}", e), None))?;
+        Ok(CallToolResult::success(vec![Content::text(json)]))
+    }
+
+    #[tool(
+        name = "list_campaigns",
+        description = "List campaigns with status, progress counts, replies, sends today, and pause/stop state. Optionally filter by status. Read-only."
+    )]
+    async fn list_campaigns(
+        &self,
+        Parameters(params): Parameters<ListCampaignsParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let conn = self.open_db()?;
+        let list = db::campaigns::list_campaigns(&conn, params.status.as_deref())
+            .map_err(|e| McpError::invalid_params(e.to_string(), None))?;
+
+        let json = serde_json::to_string_pretty(&list)
+            .map_err(|e| McpError::internal_error(format!("Serialize failed: {}", e), None))?;
+        Ok(CallToolResult::success(vec![Content::text(json)]))
+    }
+
+    #[tool(
+        name = "campaign_pause",
+        description = "Pause a campaign so no further emails send. Always allowed (safe direction). Only a human in CXMail Desktop or CXMail Remote can unpause."
+    )]
+    async fn campaign_pause(
+        &self,
+        Parameters(params): Parameters<CampaignPauseOrStopParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let conn = self.open_db()?;
+        let reason = params.reason.as_deref().unwrap_or("agent_paused");
+        let detail = db::campaigns::pause_campaign(&conn, &params.campaign_id, reason, "mcp")
+            .map_err(|e| McpError::invalid_params(e.to_string(), None))?;
+
+        notify(&Envelope::new("email-mutated", &detail.summary.account_id, "", 0).with_tool("campaign_pause")).await;
+
+        let json = serde_json::to_string_pretty(&detail)
+            .map_err(|e| McpError::internal_error(format!("Serialize failed: {}", e), None))?;
+        Ok(CallToolResult::success(vec![Content::text(json)]))
+    }
+
+    #[tool(
+        name = "campaign_stop",
+        description = "Permanently stop a campaign (terminal state). Always allowed (safe direction)."
+    )]
+    async fn campaign_stop(
+        &self,
+        Parameters(params): Parameters<CampaignPauseOrStopParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let conn = self.open_db()?;
+        let detail = db::campaigns::stop_campaign(&conn, &params.campaign_id, "mcp")
+            .map_err(|e| McpError::invalid_params(e.to_string(), None))?;
+
+        notify(&Envelope::new("email-mutated", &detail.summary.account_id, "", 0).with_tool("campaign_stop")).await;
+
+        let json = serde_json::to_string_pretty(&detail)
+            .map_err(|e| McpError::internal_error(format!("Serialize failed: {}", e), None))?;
+        Ok(CallToolResult::success(vec![Content::text(json)]))
+    }
+
+    #[tool(
+        name = "suppress_address",
+        description = "Add an email address or entire domain (e.g. @example.org) to the global campaign suppression list so no campaign ever sends to it. Add-only (safe direction)."
+    )]
+    async fn suppress_address(
+        &self,
+        Parameters(params): Parameters<SuppressAddressParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let conn = self.open_db()?;
+        let entry = db::campaigns::add_suppression(
+            &conn,
+            &params.target,
+            "agent",
+            params.reason.as_deref(),
+        )
+        .map_err(|e| McpError::invalid_params(e.to_string(), None))?;
+
+        notify(&Envelope::new("email-mutated", "", "", 0).with_tool("suppress_address")).await;
+
+        let json = serde_json::to_string_pretty(&entry)
+            .map_err(|e| McpError::internal_error(format!("Serialize failed: {}", e), None))?;
+        Ok(CallToolResult::success(vec![Content::text(json)]))
+    }
 }
 
 /// Resolve the caller-supplied save_path into an absolute file path.
@@ -8281,6 +8679,97 @@ mod tests {
         }
     }
 
+    #[test]
+    fn mcp_tool_list_never_offers_campaign_approval_resume_launch_or_unsuppress() {
+        use super::super::untrusted::UNTRUSTED_OUTPUT;
+        let tools = CxMailMcp::tool_router().list_all();
+        let expected_campaign_tools = [
+            "campaign_create",
+            "campaign_update",
+            "campaign_add_recipients",
+            "campaign_remove_recipients",
+            "campaign_preview",
+            "campaign_status",
+            "list_campaigns",
+            "campaign_pause",
+            "campaign_stop",
+            "suppress_address",
+        ];
+        for expected in expected_campaign_tools {
+            assert!(
+                tools.iter().any(|t| t.name.as_ref() == expected),
+                "expected campaign tool {expected} is missing"
+            );
+            assert!(
+                UNTRUSTED_OUTPUT.contains(&expected),
+                "campaign tool {expected} must return fenced output"
+            );
+        }
+
+        let forbidden_name_parts = [
+            "approve",
+            "resume",
+            "unpause",
+            "launch",
+            "campaign_start",
+            "unsuppress",
+            "remove_suppression",
+            "delete_suppression",
+            "campaign_sender",
+            "raise_limit",
+            "override_limit",
+        ];
+        let forbidden_desc_phrases = [
+            "approve a campaign",
+            "approves a campaign",
+            "resume a campaign",
+            "resumes a campaign",
+            "launch a campaign",
+            "launches a campaign",
+            "remove from suppression",
+            "removes a suppression",
+            "delete a suppression",
+            "raise limit",
+        ];
+        for tool in &tools {
+            let name = tool.name.to_ascii_lowercase();
+            let desc = tool
+                .description
+                .as_deref()
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            for bad in forbidden_name_parts {
+                assert!(
+                    !name.contains(bad),
+                    "MCP tool {:?} must not expose forbidden capability {bad:?}",
+                    tool.name
+                );
+            }
+            for bad in forbidden_desc_phrases {
+                assert!(
+                    !desc.contains(bad),
+                    "MCP tool {:?} description must not offer forbidden capability {bad:?}: {}",
+                    tool.name,
+                    desc
+                );
+            }
+        }
+        // `send_email` stays disabled.
+        let send_tool = tools
+            .iter()
+            .find(|t| t.name.as_ref() == "send_email")
+            .expect("send_email tool stub present");
+        let send_desc = send_tool
+            .description
+            .as_deref()
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        assert!(
+            send_desc.contains("disabled") || send_desc.contains("cannot send"),
+            "send_email must stay disabled: {send_desc}"
+        );
+    }
+
     // ── open_draft (T639) ───────────────────────────────────────────────
 
     #[test]
@@ -8932,6 +9421,7 @@ mod tests {
             track_opens_enabled: false,
             hidden_from_aggregates: hidden,
             triage_enabled: false,
+            campaign_sender: false,
         }
     }
 

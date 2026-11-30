@@ -268,6 +268,42 @@ delete_email(uid: number, permanent?: boolean) → void
   - UI shows modal with message preview and permanent/trash option
 ```
 
+### Campaign Tools (Preparation & Safe Controls Only)
+
+All campaign tools are classified in `UNTRUSTED_OUTPUT` (fenced). **No MCP tool may approve,
+resume, launch, raise limits above ceilings, or remove suppressions** — verified by
+`mcp_tool_list_never_offers_campaign_approval_resume_launch_or_unsuppress`.
+
+```
+campaign_create(name, account_id, slots, steps, ...) → summary
+  - Creates a draft campaign on an opted-in campaign_sender account
+
+campaign_update(campaign_id, name?, slots?, steps?, limits...) → summary
+  - Updates steps/slots/limits within hard ceilings; non-draft edits pause with needs_reapproval
+
+campaign_add_recipients(campaign_id, recipients) → add report + exclusions
+  - Validates, dedupes, checks suppressions/slots/prior-sent; non-draft additions trigger delta reapproval
+
+campaign_remove_recipients(campaign_id, emails) → removal count
+  - Always allowed (safe direction)
+
+campaign_preview(campaign_id, sample_count?) → rendered samples + exclusions + fingerprints
+  - Renders samples with unsubscribe line, postal footer, and signature; returns steps_sha256 + list_sha256
+
+campaign_status(campaign_id) → counts, next send time, stop-rule events, reply refs
+list_campaigns(status?) → summaries
+campaign_pause(campaign_id, reason?) → paused summary
+campaign_stop(campaign_id) → terminal stopped summary
+suppress_address(pattern, kind?, reason?) → global suppression entry (add-only)
+```
+
+Human-only approval and resume run exclusively through Desktop Tauri IPC or CXMail Remote's
+signed-helper subcommands (`cxmail-mcp remote campaign-list|campaign-detail|campaign-preview|
+campaign-approve|campaign-resume|campaign-pause|campaign-stop`), requiring the exact
+`(steps_sha256, list_sha256)` pair shown on screen. Direct shell invocation of
+`campaign-approve`, `campaign-resume`, or `send-draft` is blocked by the Claude Code
+PreToolUse hook (`~/.claude/hooks/deny-secret-exposure.sh`).
+
 ## Approval Flow
 
 ```

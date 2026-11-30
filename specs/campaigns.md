@@ -1,6 +1,6 @@
 # Campaigns
 
-**Status:** Design approved 2026-11-29 (owner delegated design and build end to end).
+**Status:** Implemented 2026-11-29 (design approved and built end to end).
 **Related:** `specs/mcp.md` (agent boundary), `specs/mcp-send-approval-bridge.md` (why
 `send_email` stays disabled), `specs/scheduled-send-reliability.md` (claim-before-send),
 `remote/README.md` (reviewed-draft send, digest binding), `specs/security.md`.
@@ -176,3 +176,43 @@ rendered subject and the Message-ID; re-render from approved templates).
 - `cargo test --workspace`, frontend build/tests and `remote/test_server.py` green.
 - Docs: this spec, `specs/README.md` row, `specs/mcp.md` tool list, `specs/database.md`,
   CHANGELOG, gotchas for anything surprising.
+
+## Implementation decisions (2026-11-29)
+
+1. **Always-on runner host:** `cxmail-mcp --http` (`com.cx.mcp.cxmail` LaunchAgent) hosts
+   `spawn_campaign_runner` on a 30 s tokio tick (`CXMAIL_CAMPAIGN_TICK_SECS` overridable for
+   tests), posting macOS notifications via argv-safe `osascript` (honouring
+   `CXMAIL_DISABLE_NOTIFICATIONS=1`) and a daily digest after 18:00 local time. Because the
+   loose `cxmail-mcp` binary is signed with the same Developer ID identity as `CXMail.app`
+   (refreshed on every `/ship`), it shares Keychain ACL access for SMTP OAuth2/password
+   credentials without the desktop app open. The desktop app also invokes `run_tick` in its
+   30 s scheduler loop as a fallback and emits `"campaigns-changed"` for live UI refresh;
+   every send claim runs inside `BEGIN IMMEDIATE` in SQLite, so concurrent ticks can never
+   double-claim a row.
+2. **Schema v67:** adds `accounts.campaign_sender INTEGER NOT NULL DEFAULT 0` plus
+   `campaign_settings`, `suppressions`, `campaigns`, `campaign_steps`,
+   `campaign_recipients`, `campaign_sends`, `campaign_approvals`, and `campaign_events` in
+   `crates/cxmail-db/src/db/campaigns.rs`. `campaign_steps.delay_seconds_override` is an
+   internal/test-only override and is never exposed over MCP.
+3. **MCP fencing & tool guard:** all 10 campaign MCP tools (`campaign_create`,
+   `campaign_update`, `campaign_add_recipients`, `campaign_remove_recipients`,
+   `campaign_preview`, `campaign_status`, `list_campaigns`, `campaign_pause`,
+   `campaign_stop`, `suppress_address`) are registered in `UNTRUSTED_OUTPUT`. A unit test
+   (`mcp_tool_list_never_offers_campaign_approval_resume_launch_or_unsuppress`) asserts the
+   exposed tool catalog contains no approval, resume, launch, limit-override, or
+   unsuppression capability.
+4. **Human surfaces:**
+   - **Desktop:** `Campaigns` sidebar entry (priority badge: `needs_approval` > stop-rule
+     pause > active sending), master-detail `CampaignsView` with inline approval screen
+     (opaque card, 3 rendered samples, expandable exclusions, verbatim SHA-256 fingerprints,
+     two-click confirm), and `Settings → Campaigns` (`CampaignsSection`) for per-account
+     `campaign_sender` toggles (automatically pausing active campaigns if disabled), the
+     CAN-SPAM postal address, and global suppression management.
+   - **Remote (web):** `GET /api/campaigns`, `GET /api/campaign`, `GET /api/campaign-preview`,
+     and CSRF-guarded `POST /api/campaigns/{approve,resume,pause,stop}` backed by
+     `cxmail-mcp remote campaign-*` signed-helper subcommands requiring matching 64-hex
+     `(steps_sha256, list_sha256)` digests.
+5. **Shell guard:** Rule 11 in `~/.claude/hooks/deny-secret-exposure.sh` denies direct Bash
+   invocation of `cxmail-mcp remote campaign-approve|campaign-resume|send-draft` with a reason
+   pointing at CXMail Desktop and CXMail Remote.
+

@@ -28,6 +28,8 @@ export interface Account {
    * Opt-in per account because the value of triage is concentrated exactly
    * where the sensitivity is, and that trade is made one account at a time. */
   triage_enabled: boolean;
+  /** Account is explicitly opted in as a cold-outreach campaign sender in Desktop Settings. */
+  campaign_sender: boolean;
 }
 
 /** Status of the background AI triage pass, for the settings panel. */

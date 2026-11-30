@@ -2,6 +2,7 @@ pub mod accounts;
 pub mod ai;
 pub mod auth;
 pub mod calendar;
+pub mod campaigns;
 pub mod categories;
 pub mod chat;
 pub mod claude_handoff;

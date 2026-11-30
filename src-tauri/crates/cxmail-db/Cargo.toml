@@ -16,3 +16,4 @@ chrono = { workspace = true }
 regex = { workspace = true }
 html-escape = { workspace = true }
 log = { workspace = true }
+uuid = { workspace = true }

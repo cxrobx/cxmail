@@ -25,6 +25,7 @@ pub use cxmail_db::db;
 pub use cxmail_email::email;
 pub use cxmail_mcp::mcp;
 pub use cxmail_mcp::remote_send as mcp_remote_send;
+pub use cxmail_mcp::remote_campaigns as mcp_remote_campaigns;
 /// CXMail Remote's chat bridge (`cxmail-mcp remote chat`).
 pub use commands::chat::{run_remote_chat, ChatSeed};
 
@@ -324,6 +325,24 @@ pub fn run() {
             commands::calendar::send_google_calendar_invites,
             commands::calendar::sync_google_calendar_now,
             commands::calendar::resolve_google_calendar_conflict,
+            commands::campaigns::list_campaigns,
+            commands::campaigns::get_campaign_detail,
+            commands::campaigns::get_campaign_sidebar_summary,
+            commands::campaigns::preview_campaign,
+            commands::campaigns::create_campaign,
+            commands::campaigns::update_campaign,
+            commands::campaigns::add_campaign_recipients,
+            commands::campaigns::remove_campaign_recipients,
+            commands::campaigns::approve_campaign,
+            commands::campaigns::resume_campaign,
+            commands::campaigns::pause_campaign,
+            commands::campaigns::stop_campaign,
+            commands::campaigns::set_account_campaign_sender,
+            commands::campaigns::get_campaign_postal_address,
+            commands::campaigns::set_campaign_postal_address,
+            commands::campaigns::list_suppressions,
+            commands::campaigns::add_suppression,
+            commands::campaigns::remove_suppression,
             commands::inbox_groups::list_inbox_groups,
             commands::inbox_groups::create_inbox_group,
             commands::inbox_groups::update_inbox_group,
@@ -1134,6 +1153,40 @@ pub fn run() {
                             log::error!("Failed to emit followup-reminder-fired event: {e}");
                         }
                     }
+
+                    // 4. Campaign runner tick (fallback when desktop is open; safe concurrently
+                    // with the always-on `cxmail-mcp --http` LaunchAgent via BEGIN IMMEDIATE).
+                    let campaign_handle = app_handle.clone();
+                    let campaign_db_path = state.db_path.clone();
+                    tauri::async_runtime::spawn(async move {
+                        match email::campaign_runner::run_tick_on_db_path(
+                            &campaign_db_path,
+                            &email::campaign_runner::LiveSmtpTransport,
+                        )
+                        .await
+                        {
+                            Ok(report) => {
+                                let changed = report.reaped_stale > 0
+                                    || report.replies_detected > 0
+                                    || report.bounces_detected > 0
+                                    || report.unsubscribes_detected > 0
+                                    || report.sent_message_id.is_some()
+                                    || !report.notifications.is_empty();
+                                if changed {
+                                    let _ = campaign_handle.emit("campaigns-changed", ());
+                                }
+                                for note in &report.notifications {
+                                    crate::mcp_remote_campaigns::post_macos_notification(
+                                        &note.title,
+                                        &note.body,
+                                    );
+                                }
+                            }
+                            Err(e) => {
+                                log::warn!("Campaign runner tick failed: {e}");
+                            }
+                        }
+                    });
 
                     // Push local Calendar changes every 30-second tick and
                     // pull Google state every fourth tick (two minutes).

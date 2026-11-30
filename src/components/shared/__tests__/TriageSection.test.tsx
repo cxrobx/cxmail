@@ -45,6 +45,7 @@ const account = (email: string, triage_enabled: boolean) => ({
   track_opens_enabled: false,
   hidden_from_aggregates: false,
   triage_enabled,
+  campaign_sender: false,
 });
 
 beforeEach(() => {

@@ -298,6 +298,8 @@ async fn serve_http(db_path: String, port: u16) -> anyhow::Result<()> {
         (idle_secs > 0).then(|| std::time::Duration::from_secs(idle_secs));
 
     let ct = CancellationToken::new();
+    let runner_db = db_path.clone();
+    spawn_campaign_runner(runner_db, ct.clone());
     let config = StreamableHttpServerConfig::default().with_cancellation_token(ct.clone());
     let service: StreamableHttpService<CxMailMcp, LocalSessionManager> = StreamableHttpService::new(
         move || Ok(CxMailMcp::new_http_session(db_path.clone())),
@@ -335,6 +337,101 @@ async fn serve_http(db_path: String, port: u16) -> anyhow::Result<()> {
     cxmail_lib::email::body_fetch::shared().close_all().await;
     served?;
     Ok(())
+}
+
+/// Always-on campaign runner tick loop hosted inside the signed `cxmail-mcp --http`
+/// LaunchAgent (which holds Keychain ACL access without needing the desktop app open).
+fn spawn_campaign_runner(db_path: String, ct: tokio_util::sync::CancellationToken) {
+    let interval_secs: u64 = std::env::var("CXMAIL_CAMPAIGN_TICK_SECS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(30);
+    if interval_secs == 0 {
+        tracing::info!("campaign runner disabled (CXMAIL_CAMPAIGN_TICK_SECS=0)");
+        return;
+    }
+    let period = std::time::Duration::from_secs(interval_secs.clamp(5, 3600));
+    tokio::spawn(async move {
+        tracing::info!(
+            "campaign runner started (tick={}s, db={})",
+            period.as_secs(),
+            db_path
+        );
+        // Short initial delay so startup finishes cleanly before first tick.
+        tokio::select! {
+            _ = ct.cancelled() => return,
+            _ = tokio::time::sleep(std::time::Duration::from_secs(5)) => {}
+        }
+        loop {
+            let now = chrono::Utc::now();
+            match cxmail_lib::email::campaign_runner::run_tick_on_db_path(
+                std::path::Path::new(&db_path),
+                &cxmail_lib::email::campaign_runner::LiveSmtpTransport,
+            )
+            .await
+            {
+                Ok(report) => {
+                    for note in &report.notifications {
+                        cxmail_lib::mcp_remote_campaigns::post_macos_notification(
+                            &note.title,
+                            &note.body,
+                        );
+                    }
+                    maybe_post_daily_digest(&db_path, now);
+                }
+                Err(e) => {
+                    tracing::warn!("campaign runner tick error: {}", e);
+                }
+            }
+            tokio::select! {
+                _ = ct.cancelled() => {
+                    tracing::info!("campaign runner stopped");
+                    return;
+                }
+                _ = tokio::time::sleep(period) => {}
+            }
+        }
+    });
+}
+
+fn maybe_post_daily_digest(db_path: &str, now_utc: chrono::DateTime<chrono::Utc>) {
+    use chrono::Timelike;
+    let local = now_utc.with_timezone(&chrono::Local);
+    if local.hour() < 18 {
+        return;
+    }
+    let today = local.format("%Y-%m-%d").to_string();
+    let Ok(conn) = rusqlite::Connection::open(db_path) else {
+        return;
+    };
+    let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
+    if cxmail_lib::db::campaigns::get_setting(&conn, "last_daily_digest_date")
+        .ok()
+        .flatten()
+        .as_deref()
+        == Some(today.as_str())
+    {
+        return;
+    }
+    let day_start = cxmail_lib::db::campaigns::local_day_start_utc(local.fixed_offset()).to_rfc3339();
+    let Ok(stats) = cxmail_lib::db::campaigns::daily_digest_stats(&conn, &day_start) else {
+        return;
+    };
+    let _ = cxmail_lib::db::campaigns::set_setting(&conn, "last_daily_digest_date", &today);
+    if stats.sent_today > 0
+        || stats.replies_today > 0
+        || stats.bounces_today > 0
+        || stats.unsubscribes_today > 0
+    {
+        let body = format!(
+            "Today: {} sent, {} replies, {} bounces, {} unsubscribes",
+            stats.sent_today, stats.replies_today, stats.bounces_today, stats.unsubscribes_today
+        );
+        cxmail_lib::mcp_remote_campaigns::post_macos_notification(
+            "CXMail Campaigns — Daily Digest",
+            &body,
+        );
+    }
 }
 
 /// Reject requests whose `Host` or `Origin` is not this loopback server.
@@ -441,7 +538,56 @@ async fn run_remote(db_path: &str, args: &[String]) -> (i32, String) {
             },
             None => err("uid must be a number".into()),
         },
-        _ => err("usage: cxmail-mcp remote preview-draft <account> <folder> <uid> | send-draft <account> <folder> <uid> <digest>".into()),
+        Some("campaign-list") if args.len() == 1 || args.len() == 2 => {
+            let status = args.get(1).map(String::as_str).filter(|s| !s.is_empty());
+            match cxmail_lib::mcp_remote_campaigns::list_campaigns(db_path, status) {
+                Ok(list) => (0, serde_json::to_string(&list).unwrap_or_default()),
+                Err(e) => err(e.to_string()),
+            }
+        }
+        Some("campaign-detail") if args.len() == 2 => {
+            match cxmail_lib::mcp_remote_campaigns::detail(db_path, &args[1]) {
+                Ok(d) => (0, serde_json::to_string(&d).unwrap_or_default()),
+                Err(e) => err(e.to_string()),
+            }
+        }
+        Some("campaign-preview") if args.len() == 2 || args.len() == 3 => {
+            let sample_count = args
+                .get(2)
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(3)
+                .clamp(1, 25);
+            match cxmail_lib::mcp_remote_campaigns::preview(db_path, &args[1], sample_count) {
+                Ok(p) => (0, serde_json::to_string(&p).unwrap_or_default()),
+                Err(e) => err(e.to_string()),
+            }
+        }
+        Some("campaign-approve") if args.len() == 4 => {
+            match cxmail_lib::mcp_remote_campaigns::approve(db_path, &args[1], &args[2], &args[3]) {
+                Ok(a) => (0, serde_json::to_string(&a).unwrap_or_default()),
+                Err(e) => err(e.to_string()),
+            }
+        }
+        Some("campaign-resume") if args.len() == 4 => {
+            match cxmail_lib::mcp_remote_campaigns::resume(db_path, &args[1], &args[2], &args[3]) {
+                Ok(a) => (0, serde_json::to_string(&a).unwrap_or_default()),
+                Err(e) => err(e.to_string()),
+            }
+        }
+        Some("campaign-pause") if args.len() == 2 || args.len() == 3 => {
+            let reason = args.get(2).map(String::as_str).filter(|s| !s.is_empty());
+            match cxmail_lib::mcp_remote_campaigns::pause(db_path, &args[1], reason) {
+                Ok(d) => (0, serde_json::to_string(&d).unwrap_or_default()),
+                Err(e) => err(e.to_string()),
+            }
+        }
+        Some("campaign-stop") if args.len() == 2 || args.len() == 3 => {
+            match cxmail_lib::mcp_remote_campaigns::stop(db_path, &args[1]) {
+                Ok(d) => (0, serde_json::to_string(&d).unwrap_or_default()),
+                Err(e) => err(e.to_string()),
+            }
+        }
+        _ => err("usage: cxmail-mcp remote preview-draft <account> <folder> <uid> | send-draft <account> <folder> <uid> <digest> | campaign-list [status] | campaign-detail <id> | campaign-preview <id> [n] | campaign-approve <id> <steps_sha256> <list_sha256> | campaign-resume <id> <steps_sha256> <list_sha256> | campaign-pause <id> [reason] | campaign-stop <id> [reason]".into()),
     }
 }
 

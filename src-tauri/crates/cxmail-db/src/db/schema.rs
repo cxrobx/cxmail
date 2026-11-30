@@ -1,7 +1,7 @@
 use chrono::{DateTime, FixedOffset, Utc};
 use rusqlite::{Connection, Result};
 
-const CURRENT_VERSION: i32 = 66;
+const CURRENT_VERSION: i32 = 67;
 
 /// Initialize the database, creating tables if needed and running migrations.
 pub fn initialize(conn: &Connection) -> Result<()> {
@@ -231,6 +231,9 @@ pub fn initialize(conn: &Connection) -> Result<()> {
         // Per-message risk reports, written on first MCP contact (message_risk.rs).
         super::message_risk::create_table(conn)?;
     }
+    if version < 67 {
+        migrate_v67_campaigns(conn)?;
+    }
 
     set_schema_version(conn, CURRENT_VERSION)?;
     Ok(())
@@ -369,6 +372,19 @@ pub(crate) fn migrate_v61_triage(conn: &Connection) -> Result<()> {
         )?;
     }
     super::triage::create_table(conn)
+}
+
+/// v67: CXMail Campaigns (`specs/campaigns.md`). Adds `accounts.campaign_sender`
+/// (default OFF so primary domains can never be used for cold outreach by
+/// accident) plus the campaign, step, recipient, send, approval, event,
+/// suppression, and settings tables. Additive and idempotent.
+pub(crate) fn migrate_v67_campaigns(conn: &Connection) -> Result<()> {
+    if !table_has_column(conn, "accounts", "campaign_sender")? {
+        conn.execute_batch(
+            "ALTER TABLE accounts ADD COLUMN campaign_sender INTEGER NOT NULL DEFAULT 0;",
+        )?;
+    }
+    super::campaigns::create_tables(conn)
 }
 
 pub(crate) fn migrate_v58_account_hidden_from_aggregates(conn: &Connection) -> Result<()> {
@@ -2717,6 +2733,80 @@ mod tests {
             )
             .unwrap();
         assert!(fks > 0, "a verdict must die with its message");
+    }
+
+    #[test]
+    fn migrate_v67_campaigns_is_additive_idempotent_and_default_off() {
+        let conn = Connection::open_in_memory().unwrap();
+        initialize(&conn).unwrap();
+        super::migrate_v67_campaigns(&conn).unwrap(); // idempotent
+        assert_eq!(get_schema_version(&conn).unwrap(), 67);
+        conn.execute(
+            "INSERT INTO accounts (id, email, provider, imap_host, smtp_host)
+             VALUES ('a', 'a@x.example', 'gmail', 'i', 's')",
+            [],
+        )
+        .unwrap();
+        let flag: i64 = conn
+            .query_row(
+                "SELECT campaign_sender FROM accounts WHERE id = 'a'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(flag, 0, "campaign_sender must default to OFF");
+        for tbl in [
+            "campaign_settings",
+            "suppressions",
+            "campaigns",
+            "campaign_steps",
+            "campaign_recipients",
+            "campaign_sends",
+            "campaign_approvals",
+            "campaign_events",
+        ] {
+            let exists: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?1",
+                    [tbl],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(exists, 1, "missing table {tbl}");
+        }
+    }
+
+    #[test]
+    #[ignore]
+    fn probe_external_db_migration() {
+        let path = std::env::var("CXMAIL_PROBE_DB")
+            .expect("set CXMAIL_PROBE_DB to a .backup copy of cxmail.db");
+        let conn = Connection::open(&path).expect("open probe db");
+        let before = get_schema_version(&conn).unwrap();
+        initialize(&conn).expect("first initialize");
+        initialize(&conn).expect("idempotent second initialize");
+        let after = get_schema_version(&conn).unwrap();
+        assert_eq!(after, super::CURRENT_VERSION);
+        let integrity: String = conn
+            .query_row("PRAGMA integrity_check", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(integrity, "ok");
+        let fk_issues: i64 = conn
+            .prepare("PRAGMA foreign_key_check")
+            .unwrap()
+            .query_map([], |_| Ok(1i64))
+            .unwrap()
+            .count() as i64;
+        assert_eq!(fk_issues, 0, "foreign_key_check must be clean");
+        let accounts = crate::db::accounts::list(&conn).unwrap();
+        assert!(
+            accounts.iter().all(|a| !a.campaign_sender),
+            "all existing accounts must default campaign_sender=false"
+        );
+        eprintln!(
+            "probe_external_db_migration OK: v{before} -> v{after}, {} accounts, integrity=ok, fk_issues=0",
+            accounts.len()
+        );
     }
 
     #[test]

@@ -138,3 +138,16 @@ CREATE INDEX idx_folders_account ON folders(account_id);
 5. **CASCADE deletes**: Removing an account cascades to all its folders, messages, bodies, and attachments.
 
 6. **Migration pattern**: Simple version number in `schema_version` table. On launch, check version and run any pending migrations sequentially.
+
+## Campaigns Tables (Schema v67)
+
+Migration v67 adds `accounts.campaign_sender INTEGER NOT NULL DEFAULT 0` (desktop-only opt-in flag; campaigns may only send from opted-in accounts) and eight campaign tables in `crates/cxmail-db/src/db/campaigns.rs`:
+
+- `campaign_settings (key PRIMARY KEY, value, updated_at)` — stores `postal_address` (required before approval) and `daily_digest_last_date`.
+- `suppressions (id, pattern UNIQUE, kind CHECK('address'|'domain'), source CHECK('unsubscribe'|'bounce'|'manual'|'agent'), reason, created_at)` — global suppression list across all campaigns.
+- `campaigns` — campaign metadata, declared `slots_json`, limits (`daily_cap`, `min_gap_seconds`, `max_gap_seconds`, `window_days`, `window_start_hour`, `window_end_hour`, `approval_ttl_days`), `status`, `needs_reapproval`, `reapproval_kind`, `pause_reason`.
+- `campaign_steps` — 1–3 ordered steps per campaign (`step_order`, `subject_template`, `body_template`, `delay_days`, internal `delay_seconds_override`).
+- `campaign_recipients` — per-campaign recipients (`email`, `slots_json`, `status`, `exclude_reason`, `approved_at`, plus reply message pointer columns).
+- `campaign_sends` — one row per `(campaign_id, recipient_id, step_order)` tracking `pending → sending → sent | failed | unknown`, `rendered_subject`, `message_id`, `claimed_at`, `sent_at` (claim-before-send, never retry ambiguity).
+- `campaign_approvals` — immutable human approval records bound to `(steps_sha256, list_sha256)`, limits, `expires_at`, `approver_surface` (`desktop` | `remote`), and `approval_kind` (`full` | `delta` | `resume`).
+- `campaign_events` — append-only audit log (`event_type`, `actor`, `detail_json`, `created_at`).

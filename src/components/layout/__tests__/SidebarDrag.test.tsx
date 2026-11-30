@@ -57,6 +57,7 @@ function makeAccount(n: number, groupName: string | null = null): Account {
     track_opens_enabled: false,
     hidden_from_aggregates: false,
     triage_enabled: false,
+  campaign_sender: false,
   };
 }
 

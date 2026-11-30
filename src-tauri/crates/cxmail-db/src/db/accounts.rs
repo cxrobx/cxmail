@@ -38,6 +38,10 @@ pub struct Account {
     /// where the sensitivity is (client correspondence), and that trade is the
     /// user's to make one account at a time.
     pub triage_enabled: bool,
+    /// Opt-in flag enabling this account to send campaigns. Set only from
+    /// Desktop Settings → Campaigns; defaults to OFF so primary domains are
+    /// never accidentally used for cold outreach.
+    pub campaign_sender: bool,
 }
 
 /// Insert a new account, or — if `account.email` already belongs to an
@@ -102,7 +106,7 @@ pub fn upsert(conn: &Connection, account: &Account) -> Result<String, AppError> 
 
 pub fn list(conn: &Connection) -> Result<Vec<Account>, AppError> {
     let mut stmt = conn.prepare(
-        "SELECT id, email, display_name, provider, imap_host, imap_port, smtp_host, smtp_port, imap_security, smtp_security, imap_username, smtp_username, color, is_active, sort_order, group_name, notify_enabled, track_opens_enabled, hidden_from_aggregates, triage_enabled FROM accounts ORDER BY sort_order, created_at",
+        "SELECT id, email, display_name, provider, imap_host, imap_port, smtp_host, smtp_port, imap_security, smtp_security, imap_username, smtp_username, color, is_active, sort_order, group_name, notify_enabled, track_opens_enabled, hidden_from_aggregates, triage_enabled, campaign_sender FROM accounts ORDER BY sort_order, created_at",
     )?;
     let accounts = stmt
         .query_map([], |row| {
@@ -127,6 +131,7 @@ pub fn list(conn: &Connection) -> Result<Vec<Account>, AppError> {
                 track_opens_enabled: row.get::<_, i32>(17)? != 0,
                 hidden_from_aggregates: row.get::<_, i32>(18)? != 0,
                 triage_enabled: row.get::<_, i32>(19)? != 0,
+                campaign_sender: row.get::<_, i32>(20)? != 0,
             })
         })?
         .collect::<Result<Vec<_>, _>>()?;
@@ -135,7 +140,7 @@ pub fn list(conn: &Connection) -> Result<Vec<Account>, AppError> {
 
 pub fn get_by_id(conn: &Connection, id: &str) -> Result<Option<Account>, AppError> {
     let mut stmt = conn.prepare(
-        "SELECT id, email, display_name, provider, imap_host, imap_port, smtp_host, smtp_port, imap_security, smtp_security, imap_username, smtp_username, color, is_active, sort_order, group_name, notify_enabled, track_opens_enabled, hidden_from_aggregates, triage_enabled FROM accounts WHERE id = ?1",
+        "SELECT id, email, display_name, provider, imap_host, imap_port, smtp_host, smtp_port, imap_security, smtp_security, imap_username, smtp_username, color, is_active, sort_order, group_name, notify_enabled, track_opens_enabled, hidden_from_aggregates, triage_enabled, campaign_sender FROM accounts WHERE id = ?1",
     )?;
     let mut rows = stmt.query_map(params![id], |row| {
         Ok(Account {
@@ -159,6 +164,7 @@ pub fn get_by_id(conn: &Connection, id: &str) -> Result<Option<Account>, AppErro
             track_opens_enabled: row.get::<_, i32>(17)? != 0,
             hidden_from_aggregates: row.get::<_, i32>(18)? != 0,
             triage_enabled: row.get::<_, i32>(19)? != 0,
+            campaign_sender: row.get::<_, i32>(20)? != 0,
         })
     })?;
     match rows.next() {
@@ -203,6 +209,18 @@ pub fn set_track_opens_enabled(conn: &Connection, id: &str, enabled: bool) -> Re
 pub fn set_triage_enabled(conn: &Connection, account_id: &str, enabled: bool) -> Result<(), AppError> {
     conn.execute(
         "UPDATE accounts SET triage_enabled = ?1 WHERE id = ?2",
+        rusqlite::params![enabled as i32, account_id],
+    )?;
+    Ok(())
+}
+
+pub fn set_campaign_sender(
+    conn: &Connection,
+    account_id: &str,
+    enabled: bool,
+) -> Result<(), AppError> {
+    conn.execute(
+        "UPDATE accounts SET campaign_sender = ?1 WHERE id = ?2",
         rusqlite::params![enabled as i32, account_id],
     )?;
     Ok(())
@@ -292,6 +310,7 @@ mod tests {
                 track_opens_enabled INTEGER NOT NULL DEFAULT 0,
                 hidden_from_aggregates INTEGER NOT NULL DEFAULT 0,
                 triage_enabled INTEGER NOT NULL DEFAULT 0,
+                campaign_sender INTEGER NOT NULL DEFAULT 0,
                 created_at  TEXT NOT NULL DEFAULT (datetime('now')),
                 updated_at  TEXT NOT NULL DEFAULT (datetime('now'))
             );
@@ -323,6 +342,7 @@ mod tests {
             track_opens_enabled: false,
             hidden_from_aggregates: false,
             triage_enabled: false,
+            campaign_sender: false,
         }
     }
 

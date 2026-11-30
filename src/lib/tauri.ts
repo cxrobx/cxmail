@@ -1,6 +1,18 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { ChatSeed, ChatStarted } from "@/types/chat";
 import type {
+  AddRecipientsResult,
+  CampaignApproval,
+  CampaignDetail,
+  CampaignPreview,
+  CampaignSidebarSummary,
+  CampaignSummary,
+  CreateCampaignInput,
+  RecipientInput,
+  Suppression,
+  UpdateCampaignInput,
+} from "@/types/campaigns";
+import type {
   Account,
   ImagePolicy,
   ImapAccountSettings,
@@ -761,5 +773,40 @@ export const api = {
       composing: boolean;
       view: string;
     }) => invoke<void>("publish_quickask_selection", { selection }),
+  },
+  campaigns: {
+    list: (statusFilter?: string | null) =>
+      invoke<CampaignSummary[]>("list_campaigns", { statusFilter: statusFilter ?? null }),
+    detail: (campaignId: string) =>
+      invoke<CampaignDetail>("get_campaign_detail", { campaignId }),
+    summary: () => invoke<CampaignSidebarSummary>("get_campaign_sidebar_summary"),
+    preview: (campaignId: string, sampleCount = 3) =>
+      invoke<CampaignPreview>("preview_campaign", { campaignId, sampleCount }),
+    create: (input: CreateCampaignInput) =>
+      invoke<CampaignDetail>("create_campaign", { input }),
+    update: (campaignId: string, input: UpdateCampaignInput) =>
+      invoke<CampaignDetail>("update_campaign", { campaignId, input }),
+    addRecipients: (campaignId: string, recipients: RecipientInput[]) =>
+      invoke<AddRecipientsResult>("add_campaign_recipients", { campaignId, recipients }),
+    removeRecipients: (campaignId: string, emails: string[]) =>
+      invoke<number>("remove_campaign_recipients", { campaignId, emails }),
+    approve: (campaignId: string, stepsSha256: string, listSha256: string) =>
+      invoke<CampaignApproval>("approve_campaign", { campaignId, stepsSha256, listSha256 }),
+    resume: (campaignId: string, stepsSha256: string, listSha256: string) =>
+      invoke<CampaignDetail>("resume_campaign", { campaignId, stepsSha256, listSha256 }),
+    pause: (campaignId: string, reason?: string | null) =>
+      invoke<CampaignDetail>("pause_campaign", { campaignId, reason: reason ?? null }),
+    stop: (campaignId: string) =>
+      invoke<CampaignDetail>("stop_campaign", { campaignId }),
+    setAccountCampaignSender: (accountId: string, enabled: boolean) =>
+      invoke<number>("set_account_campaign_sender", { accountId, enabled }),
+    getPostalAddress: () => invoke<string | null>("get_campaign_postal_address"),
+    setPostalAddress: (address: string) =>
+      invoke<void>("set_campaign_postal_address", { address }),
+    listSuppressions: (query?: string | null) =>
+      invoke<Suppression[]>("list_suppressions", { query: query ?? null }),
+    addSuppression: (target: string, reason?: string | null) =>
+      invoke<Suppression>("add_suppression", { target, reason: reason ?? null }),
+    removeSuppression: (id: number) => invoke<boolean>("remove_suppression", { id }),
   },
 } as const;

@@ -5,6 +5,7 @@ pub mod autoconfig;
 pub mod body_fetch;
 pub mod body_store;
 pub mod calendar;
+pub mod campaign_runner;
 pub mod categorize;
 pub mod chat_agent;
 pub mod draft_local;

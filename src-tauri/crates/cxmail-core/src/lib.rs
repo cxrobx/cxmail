@@ -8,6 +8,7 @@
 //! through it.
 
 pub mod bridge;
+pub mod campaigns;
 pub mod error;
 pub mod events;
 pub mod keychain;

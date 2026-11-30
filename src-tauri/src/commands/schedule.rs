@@ -156,6 +156,7 @@ mod tests {
             references: None,
             track_opens: None,
             attachments: vec![],
+            list_unsubscribe: None,
         }
     }
 

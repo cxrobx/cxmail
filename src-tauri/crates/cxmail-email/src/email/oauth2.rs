@@ -281,6 +281,7 @@ async fn exchange_code_and_create_account(
         track_opens_enabled: false,
         hidden_from_aggregates: false,
         triage_enabled: false,
+        campaign_sender: false,
     };
 
     let effective_id = {
@@ -889,6 +890,7 @@ async fn exchange_outlook_code_and_create_account(
         track_opens_enabled: false,
         hidden_from_aggregates: false,
         triage_enabled: false,
+        campaign_sender: false,
     };
 
     let effective_id = {
@@ -1139,6 +1141,7 @@ mod emission_tests {
             track_opens_enabled: false,
             hidden_from_aggregates: false,
             triage_enabled: false,
+        campaign_sender: false,
         };
 
         let direct: serde_json::Value =
@@ -1160,7 +1163,7 @@ mod emission_tests {
         );
         assert_eq!(
             via_sink.as_object().expect("an object").len(),
-            20,
+            21,
             "field count changed — check the frontend Account type still matches"
         );
     }

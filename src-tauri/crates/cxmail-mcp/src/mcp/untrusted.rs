@@ -48,6 +48,16 @@ pub const UNTRUSTED_OUTPUT: &[&str] = &[
     "list_nudges",
     "preview_mail_rule",
     "apply_mail_rule",
+    "campaign_create",
+    "campaign_update",
+    "campaign_add_recipients",
+    "campaign_remove_recipients",
+    "campaign_preview",
+    "campaign_status",
+    "list_campaigns",
+    "campaign_pause",
+    "campaign_stop",
+    "suppress_address",
 ];
 
 /// Tools whose output is written by this server or by the user's own settings:

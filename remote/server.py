@@ -943,8 +943,9 @@ def run_send_bin(*args, payload=None):
         data = json.loads(out[-1]) if out else {}
     except ValueError:
         data = {}
-    if p.returncode != 0 or "error" in data:
-        msg = data.get("error") or (p.stderr or "").strip()[-300:] or "exit {}".format(p.returncode)
+    if p.returncode != 0 or (isinstance(data, dict) and "error" in data):
+        err_val = data.get("error") if isinstance(data, dict) else None
+        msg = err_val or (p.stderr or "").strip()[-300:] or "exit {}".format(p.returncode)
         if msg.startswith("usage:"):
             msg = "This CXMail build can't send from the phone yet. Ship the update on the Mac first."
         raise SendError(msg)
@@ -1566,6 +1567,28 @@ class Handler(BaseHTTPRequestHandler):
             if url.path == "/api/folders":
                 with db() as c:
                     return self._send(200, folders(c, q.get("account", "")))
+            if url.path == "/api/campaigns":
+                status = self._campaign_status(q.get("status"))
+                try:
+                    out = run_send_bin("campaign-list", status) if status else run_send_bin("campaign-list")
+                except SendError as e:
+                    return self._campaign_error(e)
+                return self._send(200, out)
+            if url.path == "/api/campaign":
+                cid = self._campaign_id(q.get("id"))
+                try:
+                    return self._send(200, run_send_bin("campaign-detail", cid))
+                except SendError as e:
+                    return self._campaign_error(e)
+            if url.path == "/api/campaign-preview":
+                cid = self._campaign_id(q.get("id"))
+                samples = int(q.get("samples", "3"))
+                if not 1 <= samples <= 25:
+                    raise ValueError("samples must be between 1 and 25")
+                try:
+                    return self._send(200, run_send_bin("campaign-preview", cid, samples))
+                except SendError as e:
+                    return self._campaign_error(e)
             return self._err(404, "not found")
         except ValueError as e:
             return self._err(400, str(e))
@@ -1791,6 +1814,35 @@ class Handler(BaseHTTPRequestHandler):
                 except SendError as e:
                     return self._draft_error(ref, token, e)
                 return self._send(200, dict(out, ok=True))
+            if url.path in ("/api/campaigns/approve", "/api/campaigns/resume"):
+                cid = self._campaign_id(data.get("campaign_id"))
+                steps_sha = self._sha256_hex(data.get("steps_sha256"), "steps_sha256")
+                list_sha = self._sha256_hex(data.get("list_sha256"), "list_sha256")
+                subcmd = "campaign-approve" if url.path.endswith("/approve") else "campaign-resume"
+                try:
+                    out = run_send_bin(subcmd, cid, steps_sha, list_sha)
+                except SendError as e:
+                    return self._campaign_error(e)
+                return self._send(200, dict(out, ok=True))
+            if url.path == "/api/campaigns/pause":
+                cid = self._campaign_id(data.get("campaign_id"))
+                reason = data.get("reason")
+                if reason is not None:
+                    if not isinstance(reason, str) or len(reason) > 200:
+                        raise ValueError("reason must be a string up to 200 characters")
+                    reason = reason.strip() or None
+                try:
+                    out = run_send_bin("campaign-pause", cid, reason) if reason else run_send_bin("campaign-pause", cid)
+                except SendError as e:
+                    return self._campaign_error(e)
+                return self._send(200, dict(out, ok=True))
+            if url.path == "/api/campaigns/stop":
+                cid = self._campaign_id(data.get("campaign_id"))
+                try:
+                    out = run_send_bin("campaign-stop", cid)
+                except SendError as e:
+                    return self._campaign_error(e)
+                return self._send(200, dict(out, ok=True))
             return self._err(404, "not found")
         except ScheduleConflict as e:
             return self._err(409, str(e))
@@ -1802,6 +1854,35 @@ class Handler(BaseHTTPRequestHandler):
             return self._err(502, str(e))
 
     # Helpers ------------------------------------------------------------
+    def _campaign_id(self, val):
+        if not isinstance(val, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", val):
+            raise ValueError("invalid campaign_id")
+        return val
+
+    def _campaign_status(self, val):
+        if not val:
+            return None
+        allowed = {"draft", "needs_approval", "approved", "sending", "paused", "paused_stop_rule", "completed", "stopped"}
+        if val not in allowed:
+            raise ValueError("invalid campaign status filter")
+        return val
+
+    def _sha256_hex(self, val, label):
+        if not isinstance(val, str) or not re.fullmatch(r"[a-fA-F0-9]{64}", val):
+            raise ValueError("{} must be a 64-character SHA-256 hex digest".format(label))
+        return val.lower()
+
+    def _campaign_error(self, error):
+        msg = str(error)
+        low = msg.lower()
+        if any(k in low for k in ("fingerprint", "mismatch", "changed after", "stale", "re-preview", "re-approve")):
+            return self._send(409, {"error": msg, "code": "fingerprint_mismatch"})
+        if "not found" in low:
+            return self._err(404, msg)
+        if any(k in low for k in ("cannot approve", "cannot resume", "cannot pause", "cannot stop", "campaign sender", "postal address", "invalid", "blocker")):
+            return self._err(400, msg)
+        return self._err(502, msg)
+
     def _draft_error(self, ref, token, error):
         if draft_is_gone(error):
             MISSING_DRAFTS.note(ref, token)

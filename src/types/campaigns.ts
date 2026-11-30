@@ -1,0 +1,243 @@
+export type CampaignStatus =
+  | "draft"
+  | "approved"
+  | "sending"
+  | "paused"
+  | "completed"
+  | "stopped";
+
+export type RecipientStatus =
+  | "pending"
+  | "active"
+  | "replied"
+  | "bounced"
+  | "unsubscribed"
+  | "excluded"
+  | "done";
+
+export interface CampaignStep {
+  id: number;
+  campaign_id: string;
+  step_order: number;
+  subject_template: string | null;
+  body_template: string;
+  delay_days: number;
+  delay_seconds_override: number | null;
+}
+
+export interface CampaignRecipient {
+  id: number;
+  campaign_id: string;
+  email: string;
+  slots: Record<string, string>;
+  status: RecipientStatus | string;
+  exclude_reason: string | null;
+  current_step: number;
+  approved_at: string | null;
+  reply_account_id: string | null;
+  reply_folder_name: string | null;
+  reply_message_uid: number | null;
+  reply_thread_root_id: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CampaignApproval {
+  id: number;
+  campaign_id: string;
+  steps_sha256: string;
+  list_sha256: string;
+  account_id: string;
+  daily_cap: number;
+  min_gap_seconds: number;
+  max_gap_seconds: number;
+  window_days: string;
+  window_start_hour: number;
+  window_end_hour: number;
+  expires_at: string;
+  approver_surface: "desktop" | "remote" | string;
+  approval_kind: "initial" | "reapproval" | "delta" | string;
+  recipient_count: number;
+  created_at: string;
+}
+
+export interface CampaignEvent {
+  id: number;
+  campaign_id: string;
+  event_type: string;
+  actor: string;
+  detail: Record<string, unknown>;
+  created_at: string;
+}
+
+export interface CampaignCounts {
+  total: number;
+  eligible: number;
+  pending: number;
+  active: number;
+  replied: number;
+  bounced: number;
+  unsubscribed: number;
+  excluded: number;
+  done: number;
+  sent_messages: number;
+  sent_today_campaign: number;
+  sent_today_account: number;
+  unknown_sends: number;
+  delta_new_recipients: number;
+}
+
+export interface CampaignSummary {
+  id: string;
+  name: string;
+  account_id: string;
+  sender_email: string;
+  sender_is_campaign_account: boolean;
+  status: CampaignStatus | string;
+  slots: string[];
+  daily_cap: number;
+  min_gap_seconds: number;
+  max_gap_seconds: number;
+  window_days: string;
+  window_start_hour: number;
+  window_end_hour: number;
+  approval_ttl_days: number;
+  needs_reapproval: boolean;
+  reapproval_kind: string | null;
+  pause_reason: string | null;
+  created_by: string;
+  created_at: string;
+  updated_at: string;
+  step_count: number;
+  counts: CampaignCounts;
+  next_send_at: string | null;
+  latest_approval: CampaignApproval | null;
+}
+
+export interface CampaignDetail {
+  summary: CampaignSummary;
+  steps: CampaignStep[];
+  recipients: CampaignRecipient[];
+  events: CampaignEvent[];
+  steps_sha256: string;
+  list_sha256: string;
+}
+
+export interface CampaignSidebarSummary {
+  needs_approval: number;
+  paused_stop_rule: number;
+  sending: number;
+  total: number;
+}
+
+export interface RenderedSampleStep {
+  step_order: number;
+  delay_days: number;
+  subject: string;
+  body_plain: string;
+  body_html: string | null;
+  list_unsubscribe: string;
+  threaded_reply: boolean;
+}
+
+export interface RenderedSample {
+  label: string;
+  email: string;
+  slots: Record<string, string>;
+  is_delta_new: boolean;
+  steps: RenderedSampleStep[];
+}
+
+export interface ExclusionGroup {
+  reason: string;
+  count: number;
+  emails: string[];
+}
+
+export interface CampaignPreview {
+  campaign_id: string;
+  campaign_name: string;
+  status: string;
+  sender_account_id: string;
+  sender_email: string;
+  sender_display_name: string | null;
+  sender_is_campaign_account: boolean;
+  postal_address: string | null;
+  steps: CampaignStep[];
+  samples: RenderedSample[];
+  eligible_count: number;
+  delta_new_count: number;
+  previously_approved_count: number;
+  excluded_total: number;
+  exclusions: ExclusionGroup[];
+  daily_cap: number;
+  sends_today_account: number;
+  min_gap_seconds: number;
+  max_gap_seconds: number;
+  window_days: string;
+  window_start_hour: number;
+  window_end_hour: number;
+  approval_ttl_days: number;
+  estimated_expiry: string;
+  steps_sha256: string;
+  list_sha256: string;
+  needs_reapproval: boolean;
+  reapproval_kind: string | null;
+  blockers: string[];
+}
+
+export interface Suppression {
+  id: number;
+  pattern: string;
+  kind: "address" | "domain" | string;
+  source: "unsubscribe" | "bounce" | "manual" | "agent" | string;
+  reason: string | null;
+  created_at: string;
+}
+
+export interface StepInput {
+  step_order: number;
+  subject_template: string | null;
+  body_template: string;
+  delay_days: number;
+  delay_seconds_override?: number | null;
+}
+
+export interface CreateCampaignInput {
+  name: string;
+  account_id: string;
+  slots: string[];
+  steps: StepInput[];
+  daily_cap?: number | null;
+  min_gap_seconds?: number | null;
+  max_gap_seconds?: number | null;
+  window_days?: string | null;
+  window_start_hour?: number | null;
+  window_end_hour?: number | null;
+  approval_ttl_days?: number | null;
+}
+
+export interface UpdateCampaignInput {
+  name?: string | null;
+  slots?: string[] | null;
+  steps?: StepInput[] | null;
+  daily_cap?: number | null;
+  min_gap_seconds?: number | null;
+  max_gap_seconds?: number | null;
+  window_days?: string | null;
+  window_start_hour?: number | null;
+  window_end_hour?: number | null;
+  approval_ttl_days?: number | null;
+}
+
+export interface RecipientInput {
+  email: string;
+  slots: Record<string, string>;
+}
+
+export interface AddRecipientsResult {
+  added: number;
+  excluded: { email: string; reason: string }[];
+  triggered_reapproval: boolean;
+  list_sha256: string;
+}

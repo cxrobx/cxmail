@@ -113,6 +113,7 @@ const sampleAccount = {
   track_opens_enabled: false,
   hidden_from_aggregates: false,
   triage_enabled: false,
+  campaign_sender: false,
 };
 
 describe("titlebar drag region — markup layer", () => {

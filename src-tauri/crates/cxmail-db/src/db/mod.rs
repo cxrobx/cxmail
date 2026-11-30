@@ -1,6 +1,7 @@
 pub mod accounts;
 pub mod action_queue;
 pub mod calendar;
+pub mod campaigns;
 pub mod categories;
 pub mod claude_repos;
 pub mod draft_blobs;

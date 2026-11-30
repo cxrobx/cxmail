@@ -8,6 +8,8 @@
 pub mod mcp;
 /// Send a reviewed draft for CXMail Remote. Deliberately not an MCP tool.
 pub mod remote_send;
+/// Human-only campaign review & control for CXMail Remote. Deliberately not MCP tools.
+pub mod remote_campaigns;
 pub mod risk_eval;
 
 // Re-exported at their historical paths so `server.rs` keeps saying

@@ -33,7 +33,7 @@ export interface ComposePrefill {
   body?: string;
 }
 
-type SpecialView = null | "needs_you" | "snoozed" | "scheduled" | "followups" | "calendar";
+type SpecialView = null | "needs_you" | "snoozed" | "scheduled" | "followups" | "calendar" | "campaigns";
 
 function cacheKey(accountId: string | null, folder: string | null, category?: EmailCategory | null): string {
   return `${accountId ?? "unified"}:${folder ?? "INBOX"}:${category ?? "all"}`;
