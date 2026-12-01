@@ -1,0 +1,386 @@
+import SwiftUI
+
+// Shapes mirror `cxmail-db/src/db/campaigns.rs` and `cxmail-mcp/src/remote_campaigns.rs`,
+// decoded with `.convertFromSnakeCase`. Everything except identity is optional or
+// defaulted, so a newer or older mini never makes the phone fail to decode.
+
+struct CampaignCounts: Decodable, Hashable {
+    var totalRecipients = 0, eligible = 0, pending = 0, active = 0, done = 0
+    var replied = 0, bounced = 0, unsubscribed = 0, excluded = 0
+    var sendsSent = 0, sendsUnknown = 0, sendsFailed = 0
+    var sendsTodayCampaign = 0, sendsTodayAccount = 0, deltaNewRecipients = 0
+
+    init() {}
+    private enum CodingKeys: String, CodingKey {
+        case totalRecipients, eligible, pending, active, done, replied, bounced, unsubscribed, excluded
+        case sendsSent, sendsUnknown, sendsFailed, sendsTodayCampaign, sendsTodayAccount, deltaNewRecipients
+    }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        func n(_ key: CodingKeys) -> Int { (try? c.decodeIfPresent(Int.self, forKey: key)).flatMap { $0 } ?? 0 }
+        totalRecipients = n(.totalRecipients); eligible = n(.eligible); pending = n(.pending); active = n(.active)
+        done = n(.done); replied = n(.replied); bounced = n(.bounced); unsubscribed = n(.unsubscribed)
+        excluded = n(.excluded); sendsSent = n(.sendsSent); sendsUnknown = n(.sendsUnknown); sendsFailed = n(.sendsFailed)
+        sendsTodayCampaign = n(.sendsTodayCampaign); sendsTodayAccount = n(.sendsTodayAccount)
+        deltaNewRecipients = n(.deltaNewRecipients)
+    }
+}
+
+struct CampaignApproval: Decodable, Hashable {
+    var id: Int?
+    var stepsSha256: String?
+    var listSha256: String?
+    var accountId: String?
+    var dailyCap: Int?
+    var expiresAt: String?
+    var approverSurface: String?
+    var approvalKind: String?
+    var recipientCount: Int?
+    var createdAt: String?
+}
+
+/// The limits every campaign and preview carry; shared formatting lives here.
+protocol CampaignLimits {
+    var dailyCap: Int? { get }
+    var minGapSeconds: Int? { get }
+    var maxGapSeconds: Int? { get }
+    var windowDays: String? { get }
+    var windowStartHour: Int? { get }
+    var windowEndHour: Int? { get }
+}
+
+extension CampaignLimits {
+    var windowText: String { CampaignFormat.window(days: windowDays, start: windowStartHour, end: windowEndHour) }
+    var gapText: String { CampaignFormat.gap(min: minGapSeconds, max: maxGapSeconds) }
+}
+
+struct CampaignSummary: Decodable, Hashable, Identifiable, CampaignLimits {
+    var id: String
+    var name: String
+    var accountId: String?
+    var senderEmail: String?
+    var senderIsCampaignAccount: Bool?
+    var status: String
+    var slots: [String]?
+    var dailyCap: Int?
+    var minGapSeconds: Int?
+    var maxGapSeconds: Int?
+    var windowDays: String?
+    var windowStartHour: Int?
+    var windowEndHour: Int?
+    var approvalTtlDays: Int?
+    var needsReapproval: Bool?
+    var reapprovalKind: String?
+    var pauseReason: String?
+    var createdBy: String?
+    var createdAt: String?
+    var updatedAt: String?
+    var stepCount: Int?
+    var counts: CampaignCounts?
+    var nextSendAt: String?
+    var latestApproval: CampaignApproval?
+
+    var tally: CampaignCounts { counts ?? CampaignCounts() }
+    var reapproval: Bool { needsReapproval ?? false }
+    var isActive: Bool { status == "approved" || status == "sending" }
+    var isFinished: Bool { status == "completed" || status == "stopped" }
+    /// Same rule as the PWA and the desktop sidebar badge.
+    var pausedByStopRule: Bool {
+        guard status == "paused", let reason = pauseReason else { return false }
+        if ["bounce_threshold", "unsubscribe_threshold", "fingerprint_mismatch", "approval_expired"].contains(reason) { return true }
+        return reason.range(of: "bounce|unsubscribe|stop_rule|rate|threshold", options: [.regularExpression, .caseInsensitive]) != nil
+    }
+    var needsApproval: Bool { reapproval || (status == "draft" && (stepCount ?? 0) > 0 && tally.eligible > 0) }
+    var needsAttention: Bool { needsApproval || pausedByStopRule }
+    /// Approve when a draft or changed; resume when an approved campaign was paused.
+    var reviewMode: CampaignReviewMode? {
+        if status == "draft" || reapproval { return .approve }
+        if status == "paused" { return .resume }
+        return nil
+    }
+    var section: CampaignSection {
+        if needsApproval { return .review }
+        if isActive { return .active }
+        if status == "paused" { return .paused }
+        if isFinished { return .finished }
+        return .drafts
+    }
+    var badge: CampaignStatusBadge {
+        if pausedByStopRule { return .init(title: "Paused by a stop rule", symbol: "exclamationmark.octagon.fill", tint: .red) }
+        if reapproval { return .init(title: "Needs re-approval", symbol: "exclamationmark.circle.fill", tint: .orange) }
+        if needsApproval { return .init(title: "Needs approval", symbol: "exclamationmark.circle.fill", tint: .orange) }
+        switch status {
+        case "draft": return .init(title: "Draft", symbol: "pencil.circle", tint: .secondary)
+        case "approved": return .init(title: "Approved", symbol: "checkmark.circle.fill", tint: .green)
+        case "sending": return .init(title: "Sending", symbol: "paperplane.circle.fill", tint: .green)
+        case "paused": return .init(title: "Paused", symbol: "pause.circle.fill", tint: .orange)
+        case "completed": return .init(title: "Completed", symbol: "checkmark.circle", tint: .secondary)
+        case "stopped": return .init(title: "Stopped", symbol: "stop.circle", tint: .secondary)
+        default: return .init(title: status.replacingOccurrences(of: "_", with: " ").capitalized, symbol: "circle", tint: .secondary)
+        }
+    }
+}
+
+struct CampaignStatusBadge: Hashable {
+    var title: String
+    var symbol: String
+    var tint: Color
+}
+
+enum CampaignReviewMode: String, Hashable {
+    case approve, resume
+}
+
+enum CampaignSection: Int, CaseIterable, Identifiable {
+    case review, active, paused, drafts, finished
+    var id: Int { rawValue }
+    var title: String {
+        switch self {
+        case .review: "Needs review"
+        case .active: "Active"
+        case .paused: "Paused"
+        case .drafts: "Drafts"
+        case .finished: "Finished"
+        }
+    }
+}
+
+struct CampaignStep: Decodable, Hashable, Identifiable {
+    var id: Int?
+    var stepOrder: Int
+    var subjectTemplate: String?
+    var bodyTemplate: String?
+    var delayDays: Int?
+    var delaySecondsOverride: Int?
+    var stableID: Int { id ?? stepOrder }
+}
+
+struct CampaignRecipient: Decodable, Hashable, Identifiable {
+    var id: Int
+    var email: String
+    var slots: [String: String]?
+    var status: String?
+    var excludeReason: String?
+    var stepsSent: Int?
+    var lastSentAt: String?
+}
+
+struct CampaignEvent: Decodable, Hashable, Identifiable {
+    var id: Int
+    var eventType: String
+    var actor: String?
+    var createdAt: String?
+}
+
+struct CampaignDetail: Decodable, Hashable {
+    var summary: CampaignSummary
+    var steps: [CampaignStep]?
+    var recipients: [CampaignRecipient]?
+    var events: [CampaignEvent]?
+    var stepsSha256: String?
+    var listSha256: String?
+}
+
+struct RenderedSampleStep: Decodable, Hashable {
+    var stepOrder: Int
+    var delayDays: Int?
+    var subject: String?
+    var bodyPlain: String?
+    var threadedReply: Bool?
+}
+
+struct RenderedSample: Decodable, Hashable {
+    var label: String?
+    var email: String
+    var isDeltaNew: Bool?
+    var steps: [RenderedSampleStep]?
+}
+
+struct ExclusionGroup: Decodable, Hashable {
+    var reason: String
+    var count: Int?
+    var emails: [String]?
+}
+
+struct CampaignPreview: Decodable, Hashable, CampaignLimits {
+    var campaignId: String
+    var campaignName: String?
+    var status: String?
+    var senderAccountId: String?
+    var senderEmail: String?
+    var senderDisplayName: String?
+    var senderIsCampaignAccount: Bool?
+    var postalAddress: String?
+    var steps: [CampaignStep]?
+    var samples: [RenderedSample]?
+    var eligibleCount: Int?
+    var deltaNewCount: Int?
+    var previouslyApprovedCount: Int?
+    var excludedTotal: Int?
+    var exclusions: [ExclusionGroup]?
+    var dailyCap: Int?
+    var sendsTodayAccount: Int?
+    var minGapSeconds: Int?
+    var maxGapSeconds: Int?
+    var windowDays: String?
+    var windowStartHour: Int?
+    var windowEndHour: Int?
+    var approvalTtlDays: Int?
+    var estimatedExpiry: String?
+    var stepsSha256: String?
+    var listSha256: String?
+    var needsReapproval: Bool?
+    var reapprovalKind: String?
+    var blockers: [String]?
+
+    /// Only a preview carrying both 64-hex fingerprints can be approved.
+    var fingerprints: (steps: String, list: String)? {
+        guard let s = stepsSha256, let l = listSha256,
+              CampaignFormat.isDigest(s), CampaignFormat.isDigest(l) else { return nil }
+        return (s, l)
+    }
+    var stepTotal: Int { max(steps?.count ?? 0, samples?.first?.steps?.count ?? 0) }
+}
+
+struct CampaignSenderAccount: Decodable, Hashable, Identifiable {
+    var id: String
+    var email: String
+    var displayName: String?
+    var campaignSender: Bool
+}
+
+struct CampaignSettings: Decodable, Hashable {
+    var postalAddress: String?
+    var accounts: [CampaignSenderAccount]?
+    var senders: Int { (accounts ?? []).filter(\.campaignSender).count }
+    var hasPostalAddress: Bool { !(postalAddress ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    var complete: Bool { senders > 0 && hasPostalAddress }
+    var statusLine: String {
+        let accounts = senders == 0 ? "No sending account yet" : senders == 1 ? "1 sending account" : "\(senders) sending accounts"
+        return accounts + " · " + (hasPostalAddress ? "postal address set" : "postal address missing")
+    }
+}
+
+struct CampaignSenderChange: Decodable, Hashable {
+    var accountId: String?
+    var email: String?
+    var campaignSender: Bool
+    var pausedCampaigns: Int?
+}
+
+struct CampaignPostalAddress: Decodable, Hashable {
+    var postalAddress: String?
+}
+
+/// Navigation inside the Campaigns sheet. One path drives both the compact
+/// stack and the wide split, so a layout change keeps the user's place.
+enum CampaignRoute: Hashable {
+    case settings
+    case campaign(String)
+    case review(String, CampaignReviewMode)
+
+    /// `cxmail://campaigns[/settings | /<id>[/approve | /resume]]`
+    static func path(from url: URL) -> [CampaignRoute]? {
+        guard url.scheme == "cxmail", url.host == "campaigns" else { return nil }
+        let parts = url.pathComponents.filter { $0 != "/" }
+        guard let first = parts.first else { return [] }
+        if first == "settings" { return parts.count == 1 ? [.settings] : nil }
+        guard first.range(of: #"^[A-Za-z0-9_-]{1,128}$"#, options: .regularExpression) != nil else { return nil }
+        if parts.count == 1 { return [.campaign(first)] }
+        if parts.count == 2, let mode = CampaignReviewMode(rawValue: parts[1]) { return [.campaign(first), .review(first, mode)] }
+        return nil
+    }
+}
+
+enum CampaignFormat {
+    static func isDigest(_ value: String) -> Bool {
+        value.count == 64 && value.allSatisfy { $0.isHexDigit }
+    }
+    /// `window_days` is ISO weekday numbers, 1 = Monday.
+    static func window(days: String?, start: Int?, end: Int?) -> String {
+        let numbers = (days ?? "").split(separator: ",").compactMap { Int($0.trimmingCharacters(in: .whitespaces)) }
+        let set = Set(numbers)
+        let names = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+        let dayText: String
+        if set.isEmpty || set == Set(1...7) { dayText = "Every day" }
+        else if set == Set(1...5) { dayText = "Weekdays" }
+        else if set == Set([6, 7]) { dayText = "Weekends" }
+        else { dayText = numbers.sorted().compactMap { (1...7).contains($0) ? names[$0 - 1] : nil }.joined(separator: ", ") }
+        guard let start, let end else { return dayText }
+        return "\(dayText), \(hour(start))–\(hour(end))"
+    }
+    static func hour(_ value: Int) -> String {
+        let h = ((value % 24) + 24) % 24
+        let date = Calendar.current.date(bySettingHour: h, minute: 0, second: 0, of: Date(timeIntervalSince1970: 86_400 * 3)) ?? .now
+        return date.formatted(.dateTime.hour())
+    }
+    static func gap(min: Int?, max: Int?) -> String {
+        guard let min, let max else { return "—" }
+        func text(_ s: Int) -> String { s < 120 ? "\(s) s" : s % 60 == 0 ? "\(s / 60) min" : String(format: "%.1f min", Double(s) / 60) }
+        return min == max ? text(min) : "\(text(min))–\(text(max))"
+    }
+    /// SQLite `datetime('now')` (UTC, no zone) or RFC 3339.
+    static func date(_ value: String?) -> Date? {
+        guard let value, !value.isEmpty else { return nil }
+        let iso = ISO8601DateFormatter()
+        iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let d = iso.date(from: value) { return d }
+        iso.formatOptions = [.withInternetDateTime]
+        if let d = iso.date(from: value) { return d }
+        let sql = DateFormatter()
+        sql.locale = Locale(identifier: "en_US_POSIX"); sql.timeZone = TimeZone(identifier: "UTC")
+        sql.dateFormat = "yyyy-MM-dd HH:mm:ss"
+        return sql.date(from: String(value.prefix(19)))
+    }
+    static func pauseReason(_ reason: String) -> String {
+        switch reason {
+        case "needs_reapproval", "fingerprint_mismatch": "Changed after approval"
+        case "sender_disabled": "Sending account switched off"
+        case "bounce_threshold": "Bounce rate too high"
+        case "unsubscribe_threshold": "Unsubscribe rate too high"
+        case "approval_expired": "Approval expired"
+        case "remote_pause": "Paused from iPhone"
+        default: reason.replacingOccurrences(of: "_", with: " ").capitalizedSentence
+        }
+    }
+    static func exclusion(_ reason: String) -> String {
+        if reason.hasPrefix("missing_slot:") { return "Missing \(reason.dropFirst("missing_slot:".count).replacingOccurrences(of: "_", with: " "))" }
+        switch reason {
+        case "suppressed_address": return "Suppressed address"
+        case "suppressed_domain": return "Suppressed domain"
+        case "duplicate": return "Duplicate"
+        case "invalid_address": return "Invalid address"
+        case "previously_emailed": return "Already emailed from this account"
+        default: return reason.replacingOccurrences(of: "_", with: " ").capitalizedSentence
+        }
+    }
+    static func event(_ type: String) -> String {
+        switch type {
+        case "campaign_created": "Created"
+        case "campaign_updated": "Edited"
+        case "campaign_updated_reapproval_required": "Edited, needs re-approval"
+        case "campaign_approved": "Approved"
+        case "campaign_delta_approved": "New recipients approved"
+        case "campaign_resumed": "Resumed"
+        case "campaign_paused": "Paused"
+        case "campaign_stopped": "Stopped"
+        case "campaign_completed": "Completed"
+        case "approval_expired": "Approval expired"
+        case "recipient_replied": "Recipient replied"
+        case "recipient_bounced": "Recipient bounced"
+        case "recipient_unsubscribed": "Recipient unsubscribed"
+        case "recipient_suppressed_pre_send": "Suppressed before sending"
+        case "send_failed": "Send failed"
+        case "send_unknown": "Send outcome unknown"
+        default: type.replacingOccurrences(of: "_", with: " ").capitalizedSentence
+        }
+    }
+    static func recipientStatus(_ status: String?) -> String {
+        guard let status, !status.isEmpty else { return "Pending" }
+        return status.capitalizedSentence
+    }
+}
+
+private extension String {
+    var capitalizedSentence: String { prefix(1).uppercased() + dropFirst() }
+}

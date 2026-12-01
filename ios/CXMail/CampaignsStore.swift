@@ -1,0 +1,157 @@
+import Foundation
+import Observation
+
+enum LoadState: Equatable {
+    case idle, loading, loaded, failed(String)
+    var error: String? { if case .failed(let message) = self { message } else { nil } }
+}
+
+/// Campaign state, kept apart from MailStore so list refreshes and toggles
+/// never invalidate the mailbox. Approval and resume are human actions: every
+/// mutation is one request, never retried automatically.
+@MainActor @Observable
+final class CampaignsStore {
+    let api: APIClient
+    var presented = false
+    /// Single source of navigation for both the compact stack and the wide split.
+    var path: [CampaignRoute] = []
+
+    var campaigns: [CampaignSummary] = []
+    var listState: LoadState = .idle
+    var settings: CampaignSettings?
+    var settingsState: LoadState = .idle
+    var details: [String: CampaignDetail] = [:]
+    var detailStates: [String: LoadState] = [:]
+    /// Accounts whose sender switch is waiting on the mini.
+    var pendingSenders: Set<String> = []
+    /// An approve/resume/pause/stop is in flight: the sheet can't be swiped away.
+    var mutating = false
+
+    init(api: APIClient) { self.api = api }
+
+    var attentionCount: Int { campaigns.filter(\.needsAttention).count }
+    var sections: [(CampaignSection, [CampaignSummary])] {
+        let grouped = Dictionary(grouping: campaigns, by: \.section)
+        return CampaignSection.allCases.compactMap { section in
+            guard let rows = grouped[section], !rows.isEmpty else { return nil }
+            return (section, rows)
+        }
+    }
+
+    func open(_ path: [CampaignRoute] = []) {
+        self.path = path
+        presented = true
+    }
+
+    func friendly(_ error: Error) -> String {
+        if error is URLError { return "Can’t reach the mini. Check Tailscale and that CXMail is running." }
+        return error.localizedDescription
+    }
+    private static func cancelled(_ error: Error) -> Bool {
+        error is CancellationError || (error as? URLError)?.code == .cancelled
+    }
+
+    /// Campaign list and settings. The settings request failing never hides the list.
+    func load() async {
+        listState = .loading
+        if settings == nil { settingsState = .loading }
+        async let list: [CampaignSummary] = api.get("/api/campaigns")
+        async let setup: CampaignSettings = api.get("/api/campaign-settings")
+        do {
+            campaigns = try await list
+            listState = .loaded
+        } catch {
+            if Self.cancelled(error) { listState = campaigns.isEmpty ? .idle : .loaded }
+            else { listState = .failed(friendly(error)) }
+        }
+        do { settings = try await setup; settingsState = .loaded }
+        catch { if !Self.cancelled(error) { settingsState = .failed(friendly(error)) } }
+    }
+
+    /// Quiet refresh for the mailbox badge; failures leave the last count.
+    func refreshBadge() async {
+        guard let list: [CampaignSummary] = try? await api.get("/api/campaigns") else { return }
+        campaigns = list
+        if listState == .idle { listState = .loaded }
+    }
+
+    func loadSettings() async {
+        if settings == nil { settingsState = .loading }
+        do { settings = try await api.get("/api/campaign-settings"); settingsState = .loaded }
+        catch { if !Self.cancelled(error) { settingsState = .failed(friendly(error)) } }
+    }
+
+    func loadDetail(_ id: String) async {
+        detailStates[id] = .loading
+        do {
+            let detail: CampaignDetail = try await api.get("/api/campaign", query: [.init(name: "id", value: id)])
+            details[id] = detail
+            detailStates[id] = .loaded
+            if let index = campaigns.firstIndex(where: { $0.id == id }) { campaigns[index] = detail.summary }
+        } catch {
+            if Self.cancelled(error) { detailStates[id] = details[id] == nil ? .idle : .loaded }
+            else { detailStates[id] = .failed(friendly(error)) }
+        }
+    }
+
+    func preview(_ id: String) async throws -> CampaignPreview {
+        try await api.get("/api/campaign-preview", query: [.init(name: "id", value: id), .init(name: "samples", value: "3")])
+    }
+
+    /// Sends exactly the fingerprints of the preview the person was shown.
+    func review(_ preview: CampaignPreview, mode: CampaignReviewMode) async throws {
+        guard let prints = preview.fingerprints else { throw MailError.unexpected }
+        let body: [String: Any] = ["campaign_id": preview.campaignId, "steps_sha256": prints.steps, "list_sha256": prints.list]
+        mutating = true; defer { mutating = false }
+        _ = try await api.data(mode == .approve ? "/api/campaigns/approve" : "/api/campaigns/resume", body: body)
+        await afterMutation(preview.campaignId)
+    }
+
+    func pause(_ id: String) async throws {
+        mutating = true; defer { mutating = false }
+        _ = try await api.data("/api/campaigns/pause", body: ["campaign_id": id, "reason": "remote_pause"])
+        await afterMutation(id)
+    }
+
+    func stop(_ id: String) async throws {
+        mutating = true; defer { mutating = false }
+        _ = try await api.data("/api/campaigns/stop", body: ["campaign_id": id])
+        await afterMutation(id)
+    }
+
+    private func afterMutation(_ id: String) async {
+        await loadDetail(id)
+        await refreshBadge()
+    }
+
+    /// Optimistic switch. Returns a notice for the footer, or throws after rolling back.
+    @discardableResult
+    func setSender(_ account: CampaignSenderAccount, enabled: Bool) async throws -> CampaignSenderChange {
+        guard !pendingSenders.contains(account.id) else { throw CancellationError() }
+        pendingSenders.insert(account.id)
+        defer { pendingSenders.remove(account.id) }
+        apply(account.id, enabled)
+        do {
+            let change: CampaignSenderChange = try await api.post("/api/campaign-settings/sender", body: ["account_id": account.id, "enabled": enabled])
+            apply(account.id, change.campaignSender)
+            if (change.pausedCampaigns ?? 0) > 0 { await refreshBadge() }
+            return change
+        } catch {
+            apply(account.id, !enabled)
+            throw error
+        }
+    }
+    private func apply(_ id: String, _ on: Bool) {
+        guard var current = settings, var accounts = current.accounts,
+              let index = accounts.firstIndex(where: { $0.id == id }) else { return }
+        accounts[index].campaignSender = on
+        current.accounts = accounts
+        settings = current
+    }
+
+    func savePostalAddress(_ address: String) async throws -> String? {
+        let result: CampaignPostalAddress = try await api.post("/api/campaign-settings/postal-address", body: ["address": address])
+        if var current = settings { current.postalAddress = result.postalAddress; settings = current }
+        return result.postalAddress
+    }
+}

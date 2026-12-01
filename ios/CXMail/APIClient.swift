@@ -1,7 +1,7 @@
 import Foundation
 
 enum MailError: LocalizedError {
-    case configuration, server(String), unexpected, draftUnavailable, reviewExpired, searchExpired, searchBusy
+    case configuration, server(String), unexpected, draftUnavailable, reviewExpired, searchExpired, searchBusy, campaignChanged
     var errorDescription: String? {
         switch self {
         case .configuration: "The mini’s HTTPS address is missing. Rebuild with scripts/configure.sh."
@@ -11,6 +11,7 @@ enum MailError: LocalizedError {
         case .searchBusy: "Search is busy. Try again shortly."
         case .reviewExpired: "The draft review expired or the draft changed. Refresh before sending."
         case .draftUnavailable: "That draft changed or was removed. Choose its latest version from Drafts."
+        case .campaignChanged: "This campaign changed after you opened it. Review the new version."
         }
     }
 }
@@ -64,6 +65,8 @@ final class APIClient {
     static func timeout(for path: String) -> TimeInterval {
         if path == "/api/search" { return 45 }
         if path == "/api/message" { return 210 }
+        // Campaign calls run the signed helper, which the mini allows 120s.
+        if path.hasPrefix("/api/campaign") { return 150 }
         if ["/api/send", "/api/schedule", "/api/draft-preview", "/api/draft-edit", "/api/draft-attachment", "/api/body", "/api/image-trust"].contains(path) { return 150 }
         return path == "/api/chat/events" ? 35 : 100
     }
@@ -99,6 +102,7 @@ final class APIClient {
             if response.statusCode == 429 && error?["code"] as? String == "search_busy" { throw MailError.searchBusy }
             if response.statusCode == 409 && error?["code"] as? String == "review_expired" { throw MailError.reviewExpired }
             if response.statusCode == 410 && error?["code"] as? String == "draft_gone" { throw MailError.draftUnavailable }
+            if response.statusCode == 409 && error?["code"] as? String == "fingerprint_mismatch" { throw MailError.campaignChanged }
             if response.statusCode == 403 { throw MailError.server("Access denied. Connect Tailscale using the mini’s allowed account.") }
             throw MailError.server(error?["error"] as? String ?? "The mini returned HTTP \(response.statusCode).")
         }

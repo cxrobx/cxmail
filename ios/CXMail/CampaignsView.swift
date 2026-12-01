@@ -1,0 +1,841 @@
+import SwiftUI
+
+/// The Campaigns sheet. Closed phone: a push stack. A window wide enough for
+/// two mail columns: list | detail. Both read one path in CampaignsStore.
+struct CampaignsSheet: View {
+    @AppStorage(AppAppearance.storageKey) private var appearance: AppAppearance = .system
+    @Bindable var store: CampaignsStore
+
+    var body: some View {
+        GeometryReader { geometry in
+            if DuoLayout.resolve(width: geometry.size.width, height: geometry.size.height, fold: nil).split {
+                NavigationSplitView {
+                    CampaignListView(store: store, selection: Binding(
+                        get: { store.path.first },
+                        set: { store.path = $0.map { [$0] } ?? [] }))
+                        .navigationSplitViewColumnWidth(min: 300, ideal: 340, max: 380)
+                } detail: {
+                    NavigationStack(path: Binding(
+                        get: { Array(store.path.dropFirst()) },
+                        set: { store.path = Array(store.path.prefix(1)) + $0 })) {
+                        Group {
+                            if let first = store.path.first { CampaignDestination(store: store, route: first) }
+                            else {
+                                ContentUnavailableView("Choose a campaign", systemImage: "megaphone",
+                                    description: Text("Its progress, steps and approval appear here."))
+                                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                    .background(Color("MailCanvas"))
+                            }
+                        }
+                        .navigationDestination(for: CampaignRoute.self) { CampaignDestination(store: store, route: $0) }
+                    }
+                }
+                .navigationSplitViewStyle(.balanced)
+            } else {
+                NavigationStack(path: $store.path) {
+                    CampaignListView(store: store, selection: nil)
+                        .navigationDestination(for: CampaignRoute.self) { CampaignDestination(store: store, route: $0) }
+                }
+            }
+        }
+        .tint(Color.accentColor)
+        .preferredColorScheme(appearance.colorScheme)
+        .interactiveDismissDisabled(store.mutating)
+        .task { await store.load() }
+    }
+}
+
+struct CampaignDestination: View {
+    let store: CampaignsStore
+    let route: CampaignRoute
+    var body: some View {
+        switch route {
+        case .settings: CampaignSettingsView(store: store)
+        case .campaign(let id): CampaignDetailView(store: store, id: id).id(route)
+        case .review(let id, let mode): CampaignReviewView(store: store, id: id, mode: mode).id(route)
+        }
+    }
+}
+
+// MARK: - List
+
+struct CampaignListView: View {
+    @Bindable var store: CampaignsStore
+    var selection: Binding<CampaignRoute?>?
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        Group {
+            if let selection { List(selection: selection) { rows } }
+            else { List { rows } }
+        }
+        .listStyle(.insetGrouped)
+        .scrollContentBackground(.hidden)
+        .background(Color("MailCanvas"))
+        .navigationTitle("Campaigns")
+        .navigationBarTitleDisplayMode(.large)
+        .toolbar {
+            ToolbarItem(placement: .confirmationAction) {
+                Button("Done") { dismiss() }.accessibilityIdentifier("closeCampaigns")
+            }
+        }
+        .refreshable { await store.load() }
+    }
+
+    /// The native sidebar selection: a solid accent row whose content follows
+    /// `backgroundProminence`, so text and status colors stay legible.
+    private func background(_ route: CampaignRoute) -> Color {
+        selection?.wrappedValue == route ? Color.accentColor : Color.mailSurface
+    }
+
+    @ViewBuilder private var rows: some View {
+        Section {
+            NavigationLink(value: CampaignRoute.settings) { setupRow }
+                .accessibilityIdentifier("campaignSettings")
+                .listRowBackground(background(.settings))
+        }
+        if let error = store.listState.error {
+            Section {
+                VStack(alignment: .leading, spacing: 8) {
+                    Label("Couldn’t load campaigns", systemImage: "wifi.exclamationmark").font(.headline)
+                    Text(error).font(.subheadline).foregroundStyle(.secondary)
+                    Button("Try again") { Task { await store.load() } }.accessibilityIdentifier("retryCampaigns")
+                }
+                .padding(.vertical, 4)
+                .listRowBackground(Color.mailSurface)
+            }
+        }
+        if store.campaigns.isEmpty {
+            if store.listState == .loading || store.listState == .idle {
+                Section {
+                    ForEach(0..<3, id: \.self) { _ in
+                        CampaignRow(campaign: Self.placeholder).redacted(reason: .placeholder).accessibilityHidden(true)
+                            .listRowBackground(Color.mailSurface)
+                    }
+                }
+            } else if store.listState == .loaded {
+                ContentUnavailableView("No campaigns", systemImage: "megaphone",
+                    description: Text("Ask Claude to draft one. You approve it here before anything is sent."))
+                    .listRowBackground(Color.clear)
+            }
+        }
+        ForEach(store.sections, id: \.0) { section, campaigns in
+            Section(section.title) {
+                ForEach(campaigns) { campaign in
+                    NavigationLink(value: CampaignRoute.campaign(campaign.id)) { CampaignRow(campaign: campaign) }
+                        .accessibilityIdentifier("campaign-\(campaign.id)")
+                        .listRowBackground(background(.campaign(campaign.id)))
+                }
+            }
+        }
+    }
+
+    private var setupRow: some View {
+        let settings = store.settings
+        let incomplete = settings.map { !$0.complete } ?? false
+        return Label {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Campaign settings")
+                Text(settings?.statusLine ?? (store.settingsState.error == nil ? "Checking setup…" : "Sending accounts and postal address"))
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+        } icon: {
+            CampaignSetupIcon(incomplete: incomplete)
+        }
+    }
+
+    static let placeholder = CampaignSummary(id: "placeholder", name: "A campaign name", senderEmail: "sender@example.com", status: "sending")
+}
+
+private struct CampaignSetupIcon: View {
+    let incomplete: Bool
+    @Environment(\.backgroundProminence) private var prominence
+    var body: some View {
+        Image(systemName: incomplete ? "exclamationmark.triangle.fill" : "gearshape")
+            .foregroundStyle(prominence == .increased ? AnyShapeStyle(.primary)
+                             : incomplete ? AnyShapeStyle(Color.orange) : AnyShapeStyle(.secondary))
+    }
+}
+
+struct CampaignRow: View {
+    let campaign: CampaignSummary
+    @Environment(\.backgroundProminence) private var prominence
+    var body: some View {
+        let badge = campaign.badge
+        VStack(alignment: .leading, spacing: 4) {
+            Text(campaign.name).font(.headline).lineLimit(2)
+            if let sender = campaign.senderEmail {
+                Text(sender).font(.subheadline).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+            }
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    status(badge)
+                    Spacer(minLength: 8)
+                    stats
+                }
+                VStack(alignment: .leading, spacing: 2) { status(badge); stats }
+            }
+        }
+        .padding(.vertical, 4)
+        .accessibilityElement(children: .combine)
+    }
+    /// An HStack, not a Label: inside a List row a Label adopts the row's icon column.
+    private func status(_ badge: CampaignStatusBadge) -> some View {
+        HStack(spacing: 4) {
+            Image(systemName: badge.symbol).imageScale(.small)
+            Text(badge.title)
+        }
+        .font(.footnote.weight(.medium))
+        .foregroundStyle(prominence == .increased ? AnyShapeStyle(.primary) : AnyShapeStyle(badge.tint))
+    }
+    private var stats: some View {
+        Text("\(campaign.tally.sendsSent) sent · \(campaign.tally.eligible) eligible")
+            .font(.footnote).foregroundStyle(.secondary).monospacedDigit()
+    }
+}
+
+// MARK: - Detail
+
+struct CampaignDetailView: View {
+    @Bindable var store: CampaignsStore
+    let id: String
+    @State private var confirmStop = false
+    @State private var busy = false
+    @State private var actionError: String?
+    @State private var changedTick = 0
+
+    private var detail: CampaignDetail? { store.details[id] }
+    private var summary: CampaignSummary? { detail?.summary ?? store.campaigns.first { $0.id == id } }
+    private var state: LoadState { store.detailStates[id] ?? .idle }
+
+    var body: some View {
+        MailForm {
+            if let summary {
+                header(summary)
+                if let error = actionError {
+                    Section {
+                        Label(error, systemImage: "exclamationmark.circle").foregroundStyle(.red).accessibilityIdentifier("campaignActionError")
+                        Button("Refresh status") { actionError = nil; Task { await store.loadDetail(id) } }
+                    }
+                }
+                if let error = state.error, detail != nil {
+                    Section { Label(error, systemImage: "wifi.exclamationmark").foregroundStyle(.secondary) }
+                }
+                if let mode = summary.reviewMode {
+                    Section {
+                        NavigationLink(value: CampaignRoute.review(id, mode)) {
+                            Label(reviewTitle(summary, mode), systemImage: "checkmark.seal")
+                                .fontWeight(.semibold).foregroundStyle(Color.accentColor)
+                        }
+                        .accessibilityIdentifier("reviewCampaign")
+                        .disabled(busy)
+                    } footer: {
+                        Text("You’ll see rendered samples, every exclusion and the exact fingerprints before anything is sent.")
+                    }
+                }
+                progress(summary)
+                limits(summary)
+                if let detail {
+                    steps(detail.steps ?? [])
+                    recipients(summary, detail.recipients ?? [])
+                    activity(detail.events ?? [])
+                } else if let error = state.error {
+                    Section {
+                        Label(error, systemImage: "wifi.exclamationmark").foregroundStyle(.secondary)
+                        Button("Try again") { Task { await store.loadDetail(id) } }
+                    }
+                } else {
+                    Section("Steps") { placeholderRows }
+                }
+            } else if let error = state.error {
+                ContentUnavailableView {
+                    Label("Couldn’t load campaign", systemImage: "wifi.exclamationmark")
+                } description: { Text(error) } actions: {
+                    Button("Try again") { Task { await store.loadDetail(id) } }
+                }
+                .listRowBackground(Color.clear)
+            } else {
+                Section { placeholderRows }
+                Section { placeholderRows }
+            }
+        }
+        .navigationTitle(summary?.name ?? "Campaign")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if let summary, summary.isActive || !summary.isFinished {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Menu {
+                        if summary.isActive {
+                            Button("Pause sending", systemImage: "pause") { Task { await pause() } }
+                                .accessibilityIdentifier("pauseCampaign")
+                        }
+                        if !summary.isFinished {
+                            Button("Stop campaign…", systemImage: "stop.circle", role: .destructive) { confirmStop = true }
+                                .accessibilityIdentifier("stopCampaign")
+                        }
+                    } label: {
+                        if busy { ProgressView() } else { Label("Campaign actions", systemImage: "ellipsis.circle") }
+                    }
+                    .disabled(busy)
+                    .accessibilityIdentifier("campaignActions")
+                }
+            }
+        }
+        .task(id: id) { await store.loadDetail(id) }
+        .refreshable { await store.loadDetail(id) }
+        .confirmationDialog("Stop this campaign?", isPresented: $confirmStop, titleVisibility: .visible) {
+            Button("Stop campaign", role: .destructive) { Task { await stop() } }
+                .accessibilityIdentifier("confirmStopCampaign")
+            Button("Keep campaign", role: .cancel) { }
+        } message: {
+            Text("Nothing more will be sent from \(summary?.name ?? "this campaign"). Stopping can’t be undone.")
+        }
+        .sensoryFeedback(.impact, trigger: changedTick)
+    }
+
+    private func reviewTitle(_ summary: CampaignSummary, _ mode: CampaignReviewMode) -> String {
+        mode == .resume ? "Review & resume" : summary.reapproval ? "Review & re-approve" : "Review & approve"
+    }
+
+    @ViewBuilder private func header(_ summary: CampaignSummary) -> some View {
+        let badge = summary.badge
+        Section {
+            Label(badge.title, systemImage: badge.symbol)
+                .font(.headline).foregroundStyle(badge.tint)
+                .accessibilityIdentifier("campaignStatus")
+            if let sender = summary.senderEmail {
+                LabeledContent("From") { Text(sender).textSelection(.enabled).lineLimit(1).truncationMode(.middle) }
+            }
+            if summary.status == "paused", let reason = summary.pauseReason, !summary.reapproval {
+                LabeledContent("Reason", value: CampaignFormat.pauseReason(reason))
+            }
+            if summary.isActive, let next = CampaignFormat.date(summary.nextSendAt) {
+                LabeledContent("Next send") { Text(next, format: .relative(presentation: .named)).monospacedDigit() }
+            }
+        }
+        if summary.reapproval {
+            Section {
+                VStack(alignment: .leading, spacing: 4) {
+                    Label("Changed after approval", systemImage: "exclamationmark.triangle.fill")
+                        .font(.headline).foregroundStyle(.orange)
+                    Text(summary.reapprovalKind == "delta"
+                         ? "New recipients were added. Nothing sends until you review and approve them."
+                         : "Its steps or recipient list changed. Nothing sends until you review and approve the new version.")
+                        .font(.subheadline).foregroundStyle(.secondary)
+                }
+                .padding(.vertical, 2)
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("reapprovalBanner")
+            }
+        }
+        if summary.tally.sendsUnknown > 0 {
+            Section {
+                Label("\(summary.tally.sendsUnknown) send\(summary.tally.sendsUnknown == 1 ? "" : "s") ended with an unknown outcome and won’t be retried. Check Sent before acting.",
+                      systemImage: "questionmark.circle")
+                    .foregroundStyle(.red)
+            }
+        }
+    }
+
+    @ViewBuilder private func progress(_ summary: CampaignSummary) -> some View {
+        let t = summary.tally
+        Section("Progress") {
+            count("Sent", t.sendsSent)
+            count("Eligible", t.eligible)
+            count("Replied", t.replied)
+            count("Bounced", t.bounced)
+            count("Unsubscribed", t.unsubscribed)
+            count("Excluded", t.excluded)
+            if t.sendsFailed > 0 { count("Failed", t.sendsFailed) }
+            LabeledContent("Sent today") {
+                Text("\(t.sendsTodayCampaign) · \(t.sendsTodayAccount) from account").monospacedDigit()
+            }
+        }
+    }
+
+    private func count(_ title: String, _ value: Int) -> some View {
+        LabeledContent(title) { Text(value, format: .number).monospacedDigit() }
+    }
+
+    @ViewBuilder private func limits(_ summary: CampaignSummary) -> some View {
+        Section("Limits") {
+            if let cap = summary.dailyCap {
+                LabeledContent("Daily cap") { Text("\(cap) a day").monospacedDigit() }
+            }
+            LabeledContent("Gap between sends") { Text(summary.gapText).monospacedDigit() }
+            LabeledContent("Sending window", value: summary.windowText)
+            if let ttl = summary.approvalTtlDays {
+                LabeledContent("Approval lasts") { Text("\(ttl) days").monospacedDigit() }
+            }
+            if let expires = CampaignFormat.date(summary.latestApproval?.expiresAt), !summary.isFinished {
+                LabeledContent("Approval expires") { Text(expires, format: .dateTime.month(.abbreviated).day().hour().minute()).monospacedDigit() }
+            }
+        }
+    }
+
+    @ViewBuilder private func steps(_ steps: [CampaignStep]) -> some View {
+        Section("Steps") {
+            if steps.isEmpty { Text("No steps yet").foregroundStyle(.secondary) }
+            ForEach(steps.sorted { $0.stepOrder < $1.stepOrder }, id: \.stableID) { step in
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(alignment: .firstTextBaseline) {
+                        Text("Step \(step.stepOrder)").font(.subheadline.weight(.semibold))
+                        Spacer()
+                        Text(step.stepOrder == 1 ? "Sent first" : "\(step.delayDays ?? 0) day\(step.delayDays == 1 ? "" : "s") later")
+                            .font(.footnote).foregroundStyle(.secondary).monospacedDigit()
+                    }
+                    Text(step.subjectTemplate.flatMap { $0.isEmpty ? nil : $0 } ?? "Reply in the same thread")
+                        .font(.subheadline)
+                    if let body = step.bodyTemplate, !body.isEmpty {
+                        Text(body).font(.footnote).foregroundStyle(.secondary).lineLimit(4)
+                    }
+                }
+                .textSelection(.enabled)
+                .padding(.vertical, 2)
+            }
+        }
+    }
+
+    @ViewBuilder private func recipients(_ summary: CampaignSummary, _ rows: [CampaignRecipient]) -> some View {
+        let t = summary.tally
+        let shown = 20
+        Section {
+            count("Total", t.totalRecipients)
+            count("Waiting", t.pending)
+            count("In progress", t.active)
+            count("Finished", t.done)
+            if !rows.isEmpty {
+                DisclosureGroup("Show recipients") {
+                    ForEach(rows.prefix(shown)) { row in
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(alignment: .firstTextBaseline) {
+                                Text(row.email).lineLimit(1).truncationMode(.middle).textSelection(.enabled)
+                                Spacer(minLength: 8)
+                                Text(CampaignFormat.recipientStatus(row.status)).font(.footnote).foregroundStyle(.secondary)
+                            }
+                            if let reason = row.excludeReason {
+                                Text(CampaignFormat.exclusion(reason)).font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
+                .accessibilityIdentifier("showRecipients")
+            }
+        } header: { Text("Recipients") } footer: {
+            if rows.count > shown { Text("Showing \(shown) of \(rows.count).").monospacedDigit() }
+        }
+    }
+
+    @ViewBuilder private func activity(_ events: [CampaignEvent]) -> some View {
+        if !events.isEmpty {
+            Section("Recent activity") {
+                ForEach(events.prefix(12)) { event in
+                    HStack(alignment: .firstTextBaseline) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(CampaignFormat.event(event.eventType)).font(.subheadline)
+                            if let actor = event.actor { Text(actor.capitalized).font(.caption).foregroundStyle(.secondary) }
+                        }
+                        Spacer(minLength: 8)
+                        if let date = CampaignFormat.date(event.createdAt) {
+                            Text(date, format: .dateTime.month(.abbreviated).day().hour().minute())
+                                .font(.footnote).foregroundStyle(.secondary).monospacedDigit()
+                        }
+                    }
+                    .accessibilityElement(children: .combine)
+                }
+            }
+        }
+    }
+
+    private var placeholderRows: some View {
+        ForEach(0..<3, id: \.self) { _ in
+            LabeledContent("Placeholder", value: "000").redacted(reason: .placeholder).accessibilityHidden(true)
+        }
+    }
+
+    private func pause() async {
+        guard !busy else { return }
+        busy = true; actionError = nil
+        defer { busy = false }
+        do { try await store.pause(id); changedTick += 1 }
+        catch { actionError = store.friendly(error) + " Refresh before trying again." }
+    }
+
+    private func stop() async {
+        guard !busy else { return }
+        busy = true; actionError = nil
+        defer { busy = false }
+        do { try await store.stop(id); changedTick += 1 }
+        catch { actionError = store.friendly(error) + " Refresh before trying again." }
+    }
+}
+
+// MARK: - Review & approve
+
+struct CampaignReviewView: View {
+    @Bindable var store: CampaignsStore
+    let id: String
+    let mode: CampaignReviewMode
+    @State private var preview: CampaignPreview?
+    @State private var state: LoadState = .idle
+    @State private var confirming: CampaignPreview?
+    @State private var saving = false
+    /// After an ambiguous failure, the preview must be reloaded before another attempt.
+    @State private var attempted = false
+    @State private var error: String?
+    @State private var changed = false
+    @State private var approvedTick = 0
+
+    private var blocked: Bool { !(preview?.blockers ?? []).isEmpty }
+    private var canSubmit: Bool { preview?.fingerprints != nil && !blocked && !saving && !attempted && state != .loading }
+    private var actionTitle: String { mode == .approve ? "Approve" : "Resume" }
+
+    var body: some View {
+        MailForm {
+            if changed {
+                Section {
+                    Label("This campaign changed after you opened it. Review the new version.", systemImage: "arrow.triangle.2.circlepath")
+                        .foregroundStyle(.orange)
+                        .accessibilityIdentifier("campaignChanged")
+                }
+            }
+            if let error {
+                Section {
+                    Label(error, systemImage: "exclamationmark.circle").foregroundStyle(.red).accessibilityIdentifier("campaignReviewError")
+                    Button("Reload preview") { Task { await load() } }.accessibilityIdentifier("reloadCampaignPreview")
+                }
+            }
+            if let preview { content(preview) }
+            else if let failure = state.error {
+                ContentUnavailableView {
+                    Label("Couldn’t render the preview", systemImage: "wifi.exclamationmark")
+                } description: { Text(failure) } actions: {
+                    Button("Try again") { Task { await load() } }
+                }
+                .listRowBackground(Color.clear)
+            } else {
+                Section {
+                    ForEach(0..<4, id: \.self) { _ in LabeledContent("Placeholder", value: "00000").redacted(reason: .placeholder) }
+                } footer: { Text("Rendering samples on the mini…") }
+                Section {
+                    Text(String(repeating: "Rendered sample text ", count: 8)).redacted(reason: .placeholder)
+                }.accessibilityHidden(true)
+            }
+        }
+        .navigationTitle(mode == .approve ? "Review & approve" : "Review & resume")
+        .navigationBarTitleDisplayMode(.inline)
+        .navigationBarBackButtonHidden(saving)
+        // The draft review's compact trailing glass capsule, in the safe content
+        // area: a scrolled Duo navigation bar drops its trailing items.
+        .safeAreaInset(edge: .bottom) {
+            HStack {
+                Spacer(minLength: 0)
+                Button { confirming = preview } label: {
+                    HStack(spacing: 6) {
+                        if saving { ProgressView() } else { Image(systemName: "checkmark.seal.fill") }
+                        Text(saving ? (mode == .approve ? "Approving…" : "Resuming…") : actionTitle)
+                    }
+                    .font(.headline)
+                    .padding(.horizontal, 16)
+                    .frame(minHeight: 44)
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(canSubmit || saving ? Color.accentColor : Color.secondary)
+                .disabled(!canSubmit)
+                .accessibilityHint("Shows a final confirmation before anything is sent")
+                .accessibilityIdentifier("approveCampaign")
+                .padding(4).mailGlass(capsule: true)
+            }
+            .padding(.horizontal, 16).padding(.vertical, 8)
+        }
+        .task { if preview == nil { await load() } }
+        .refreshable { if !saving { await load() } }
+        .confirmationDialog(mode == .approve ? "Approve and start sending?" : "Resume sending?",
+                            isPresented: Binding(get: { confirming != nil }, set: { if !$0 { confirming = nil } }),
+                            titleVisibility: .visible, presenting: confirming) { shown in
+            Button(mode == .approve ? "Approve and start" : "Resume sending") { Task { await submit(shown) } }
+                .accessibilityIdentifier("confirmApproveCampaign")
+            Button("Cancel", role: .cancel) { }
+        } message: { shown in
+            Text(confirmation(shown))
+        }
+        .sensoryFeedback(.success, trigger: approvedTick)
+    }
+
+    @ViewBuilder private func content(_ p: CampaignPreview) -> some View {
+        if let blockers = p.blockers, !blockers.isEmpty {
+            Section {
+                ForEach(blockers, id: \.self) { blocker in
+                    Label(blocker, systemImage: "xmark.octagon.fill").foregroundStyle(.red)
+                        .accessibilityIdentifier("campaignBlocker")
+                }
+            } header: { Text("Can’t \(mode == .approve ? "approve" : "resume") yet") }
+            footer: {
+                if blockers.contains(where: { $0.localizedCaseInsensitiveContains("postal") || $0.localizedCaseInsensitiveContains("campaign account") }) {
+                    Text("Fix these in Campaign settings.")
+                }
+            }
+        }
+        Section {
+            if let name = p.campaignName { Text(name).font(.headline) }
+            LabeledContent("From") {
+                // One Text, so stacked XXXL layout aligns both lines together.
+                Text([p.senderDisplayName, p.senderEmail ?? "Unknown sender"].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n"))
+                    .textSelection(.enabled)
+            }
+            LabeledContent("Recipients") {
+                Text(recipientsText(p)).monospacedDigit()
+            }
+            if p.stepTotal > 0 {
+                LabeledContent("Up to") { Text("\(emails(p)) emails in \(p.stepTotal) step\(p.stepTotal == 1 ? "" : "s")").monospacedDigit() }
+            }
+            if let cap = p.dailyCap {
+                LabeledContent("Daily cap") { Text("\(cap) a day · \(p.sendsTodayAccount ?? 0) sent today").monospacedDigit() }
+            }
+            LabeledContent("Gap between sends") { Text(p.gapText).monospacedDigit() }
+            LabeledContent("Sending window", value: p.windowText)
+            if let expiry = CampaignFormat.date(p.estimatedExpiry) {
+                LabeledContent("Approval expires") {
+                    Text(expiry, format: .dateTime.month(.abbreviated).day().hour().minute()).monospacedDigit()
+                }
+            }
+        } footer: {
+            if let ttl = p.approvalTtlDays { Text("Sending pauses after \(ttl) days until you approve again.") }
+        }
+        if let address = p.postalAddress, !address.isEmpty {
+            Section("Postal footer") { Text(address).font(.subheadline).textSelection(.enabled) }
+        }
+        ForEach(Array((p.samples ?? []).enumerated()), id: \.offset) { index, sample in
+            Section {
+                LabeledContent("To") { Text(sample.email).lineLimit(1).truncationMode(.middle).textSelection(.enabled) }
+                ForEach(sample.steps ?? [], id: \.stepOrder) { step in
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(alignment: .firstTextBaseline) {
+                            Text("Step \(step.stepOrder)").font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
+                            if step.threadedReply == true { Text("Reply in thread").font(.footnote).foregroundStyle(.secondary) }
+                            Spacer()
+                            if step.stepOrder > 1, let delay = step.delayDays {
+                                Text("\(delay) day\(delay == 1 ? "" : "s") later").font(.footnote).foregroundStyle(.secondary).monospacedDigit()
+                            }
+                        }
+                        Text(step.subject ?? "").font(.subheadline.weight(.semibold))
+                        Text(step.bodyPlain ?? "").font(.callout)
+                    }
+                    .textSelection(.enabled)
+                    .padding(.vertical, 4)
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier("sample-\(index)-step-\(step.stepOrder)")
+                }
+            } header: {
+                Text("Sample \(index + 1) · \(sampleLabel(sample.label))\(sample.isDeltaNew == true ? " · new" : "")")
+            }
+        }
+        if (p.excludedTotal ?? 0) > 0 {
+            Section {
+                DisclosureGroup {
+                    ForEach(p.exclusions ?? [], id: \.reason) { group in
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack {
+                                Text(CampaignFormat.exclusion(group.reason)).font(.subheadline)
+                                Spacer()
+                                Text(group.count ?? group.emails?.count ?? 0, format: .number).font(.subheadline).monospacedDigit().foregroundStyle(.secondary)
+                            }
+                            if let emails = group.emails, !emails.isEmpty {
+                                Text(emails.prefix(15).joined(separator: ", ") + (emails.count > 15 ? " and \(emails.count - 15) more" : ""))
+                                    .font(.footnote).foregroundStyle(.secondary).textSelection(.enabled)
+                            }
+                        }
+                    }
+                } label: {
+                    Text("\(p.excludedTotal ?? 0) excluded").monospacedDigit()
+                }
+                .accessibilityIdentifier("campaignExclusions")
+            } footer: { Text("Excluded people get nothing from this campaign.") }
+        }
+        Section {
+            fingerprint("Steps", p.stepsSha256)
+            fingerprint("Recipient list", p.listSha256)
+        } header: { Text("Approval fingerprints") } footer: {
+            Text("Your approval covers exactly these. If the steps or list change, the mini refuses it and you review again.")
+        }
+    }
+
+    private func fingerprint(_ title: String, _ value: String?) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title).font(.caption).foregroundStyle(.secondary)
+            Text(value ?? "Missing").font(.caption.monospaced()).textSelection(.enabled)
+                .accessibilityIdentifier("fingerprint-\(title == "Steps" ? "steps" : "list")")
+        }
+        .padding(.vertical, 2)
+    }
+
+    private func sampleLabel(_ label: String?) -> String {
+        guard let label, !label.isEmpty else { return "Recipient" }
+        return label.prefix(1).uppercased() + label.dropFirst()
+    }
+    private func recipientsText(_ p: CampaignPreview) -> String {
+        let eligible = p.eligibleCount ?? 0
+        if let new = p.deltaNewCount, new > 0, new != eligible { return "\(eligible) eligible · \(new) new" }
+        return "\(eligible) eligible"
+    }
+    private func emails(_ p: CampaignPreview) -> Int { (p.eligibleCount ?? 0) * max(1, p.stepTotal) }
+
+    private func confirmation(_ p: CampaignPreview) -> String {
+        let sender = p.senderEmail ?? "the campaign account"
+        let cap = p.dailyCap.map { "at most \($0) a day" } ?? "within its daily cap"
+        let window = p.windowText.prefix(1).lowercased() + p.windowText.dropFirst()
+        if mode == .resume {
+            return "Sending resumes from \(sender) to the remaining eligible recipients, \(cap), \(window). Only this exact version is approved."
+        }
+        return "Up to \(emails(p)) emails to \(p.eligibleCount ?? 0) people from \(sender), \(cap), \(window). Only this exact version is approved."
+    }
+
+    private func load() async {
+        state = .loading
+        do {
+            preview = try await store.preview(id)
+            state = .loaded; attempted = false; error = nil
+        } catch {
+            state = .failed(store.friendly(error))
+        }
+    }
+
+    private func submit(_ shown: CampaignPreview) async {
+        guard !saving, !attempted, shown == preview else { return }
+        saving = true; error = nil
+        defer { saving = false }
+        do {
+            try await store.review(shown, mode: mode)
+            approvedTick += 1
+            if store.path.last == .review(id, mode) { store.path.removeLast() }
+        } catch MailError.campaignChanged {
+            // Never resend the stale fingerprints: show the new version instead.
+            changed = true
+            preview = nil
+            await load()
+        } catch {
+            attempted = true
+            self.error = store.friendly(error) + " Check the campaign’s status before trying again."
+        }
+    }
+}
+
+// MARK: - Settings
+
+struct CampaignSettingsView: View {
+    @Bindable var store: CampaignsStore
+    @State private var address = ""
+    @State private var seeded = false
+    @State private var saving = false
+    @State private var addressError: String?
+    @State private var senderError: String?
+    @State private var notice: String?
+    @State private var savedTick = 0
+    @State private var toggleTick = 0
+
+    private var saved: String { store.settings?.postalAddress ?? "" }
+    private var changed: Bool { address.trimmingCharacters(in: .whitespacesAndNewlines) != saved.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    var body: some View {
+        MailForm {
+            if let settings = store.settings {
+                Section {
+                    let accounts = settings.accounts ?? []
+                    if accounts.isEmpty { Text("No accounts on the mini").foregroundStyle(.secondary) }
+                    ForEach(accounts) { account in
+                        Toggle(isOn: Binding(get: { account.campaignSender }, set: { on in Task { await flip(account, on) } })) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(account.email).lineLimit(1).truncationMode(.middle)
+                                if let name = account.displayName, !name.isEmpty {
+                                    Text(name).font(.footnote).foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                        .disabled(store.pendingSenders.contains(account.id))
+                        .accessibilityIdentifier("campaignSender-\(account.id)")
+                    }
+                } header: { Text("Sending accounts") } footer: {
+                    VStack(alignment: .leading, spacing: 6) {
+                        if let senderError {
+                            Label(senderError, systemImage: "exclamationmark.circle").foregroundStyle(.red)
+                                .accessibilityIdentifier("campaignSenderError")
+                        }
+                        if let notice { Text(notice).foregroundStyle(.orange).accessibilityIdentifier("campaignSenderNotice") }
+                        Text("Only accounts switched on here can send campaigns. Each campaign still needs your approval.")
+                    }
+                }
+                Section {
+                    TextField("Street, city, state and ZIP", text: $address, axis: .vertical)
+                        .lineLimit(3...6)
+                        .textContentType(.fullStreetAddress)
+                        .disabled(saving)
+                        .accessibilityIdentifier("postalAddress")
+                } header: { Text("Postal address") } footer: {
+                    VStack(alignment: .leading, spacing: 6) {
+                        if let addressError {
+                            Label(addressError, systemImage: "exclamationmark.circle").foregroundStyle(.red)
+                        }
+                        Text("Printed at the bottom of every campaign email. Required before you can approve one.")
+                    }
+                }
+            } else if let error = store.settingsState.error {
+                ContentUnavailableView {
+                    Label("Couldn’t load settings", systemImage: "wifi.exclamationmark")
+                } description: { Text(error) } actions: {
+                    Button("Try again") { Task { await store.loadSettings() } }
+                }
+                .listRowBackground(Color.clear)
+            } else {
+                Section("Sending accounts") {
+                    ForEach(0..<2, id: \.self) { _ in Toggle("account@example.com", isOn: .constant(false)).redacted(reason: .placeholder) }
+                }.accessibilityHidden(true)
+            }
+        }
+        .navigationTitle("Campaign settings")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .confirmationAction) {
+                Button { Task { await save() } } label: {
+                    if saving { ProgressView() } else { Text("Save").fontWeight(.semibold) }
+                }
+                .disabled(!changed || saving || store.settings == nil)
+                .accessibilityIdentifier("savePostalAddress")
+            }
+        }
+        .task {
+            await store.loadSettings()
+            if !seeded, store.settings != nil { address = saved; seeded = true }
+        }
+        .onChange(of: store.settings?.postalAddress) { _, _ in
+            if !seeded, store.settings != nil { address = saved; seeded = true }
+        }
+        .sensoryFeedback(.success, trigger: savedTick)
+        .sensoryFeedback(.selection, trigger: toggleTick)
+    }
+
+    private func flip(_ account: CampaignSenderAccount, _ on: Bool) async {
+        senderError = nil; notice = nil; toggleTick += 1
+        do {
+            let change = try await store.setSender(account, enabled: on)
+            if !on, let paused = change.pausedCampaigns, paused > 0 {
+                notice = "\(account.email) is off. \(paused) active campaign\(paused == 1 ? " was" : "s were") paused."
+            }
+        } catch is CancellationError {
+        } catch {
+            senderError = "Couldn’t switch \(account.email) \(on ? "on" : "off"). " + store.friendly(error)
+        }
+    }
+
+    private func save() async {
+        guard changed, !saving else { return }
+        saving = true; addressError = nil
+        defer { saving = false }
+        do {
+            address = try await store.savePostalAddress(address) ?? ""
+            savedTick += 1
+        } catch {
+            addressError = store.friendly(error)
+        }
+    }
+}

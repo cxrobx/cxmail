@@ -25,6 +25,7 @@
         "CXMailUITests/CXMailUITests/testSearchKeyboardInActualWideWindow",
         "CXMailUITests/CXMailUITests/testTrustedSenderImagesAndAuthenticationDetails",
         "CXMailUITests/CXMailUITests/testWideSearchKeepsKeyboardAndTypedQuery",
+        "CXMailUITests/CampaignsUITests/testCampaignsSplitInOpenDuoWindow",
         "CXMailUITests/DraftLinkUITests"
       ]
     }

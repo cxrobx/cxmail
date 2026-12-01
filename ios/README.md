@@ -105,6 +105,22 @@ draft stop delivery. Pending schedules can be cancelled without deleting the
 draft. An uncertain outcome requires checking Sent before any manual retry.
 These companion schedules are separate from desktop compose-window schedules.
 
+## Campaigns
+
+The megaphone left of Settings in the mailbox bar opens Campaigns as a sheet
+(`cxmail://campaigns`, `/settings`, `/<id>`, `/<id>/approve|resume`). Its badge
+counts campaigns needing approval or re-approval and those paused by a stop rule,
+the same rule as the PWA. Closed, the sheet pushes list → detail → review; when
+the sheet is wide enough for two mail columns it becomes list | detail.
+Campaign settings switch sending accounts (optimistic, rolled back on failure)
+and edit the CAN-SPAM postal address. Review shows the limits, expiry, every
+blocker, three rendered samples, exclusions and both SHA-256 fingerprints; the
+compact trailing glass Approve/Resume capsule asks for confirmation and posts the
+fingerprints of the preview on screen. A `409 fingerprint_mismatch` reloads the
+new version instead of resending; no campaign mutation retries itself. Pause and
+Stop live in the detail's actions menu; Stop needs a destructive confirmation.
+Agents can draft campaigns but only these human screens approve them.
+
 ## Chat
 
 The mailbox has separate glass chat and compose icons. The chat uses T3's input

@@ -789,7 +789,7 @@ function renderCampaignList(err) {
   for (const c of shown) {
     const [label, tone] = campaignPill(c);
     const cnt = c.counts || {};
-    const stats = (cnt.sent_messages || 0) + " sent · " + (cnt.eligible || 0) + " eligible"
+    const stats = (cnt.sends_sent || 0) + " sent · " + (cnt.eligible || 0) + " eligible"
       + (cnt.replied ? " · " + cnt.replied + " replied" : "")
       + (cnt.bounced ? " · " + cnt.bounced + " bounced" : "");
     box.append(h("a", { class: "msg", href: "#/campaign/" + encodeURIComponent(c.id) },
@@ -907,7 +907,7 @@ function renderCampaignDetail(d) {
         h("h1", { style: "margin:0" }, s.name),
         h("span", { class: "cpill" + (pillTone ? " " + pillTone : "") }, pillLabel)),
       h("div", { class: "meta", style: "margin-top:6px" }, "From ", h("b", {}, s.sender_email), " · cap ", s.daily_cap, "/day · gap ", s.min_gap_seconds, "–", s.max_gap_seconds, "s"),
-      h("div", { class: "meta" }, "Window: ", fmtWindow(s), " · today ", cnt.sent_today_campaign || 0, " (", cnt.sent_today_account || 0, " on account)"))];
+      h("div", { class: "meta" }, "Window: ", fmtWindow(s), " · today ", cnt.sends_today_campaign || 0, " (", cnt.sends_today_account || 0, " on account)"))];
 
   if (s.pause_reason) {
     parts.push(h("div", { class: "banner" + (pillTone === "err" ? "" : " warn") }, "Paused: " + s.pause_reason));
@@ -915,13 +915,13 @@ function renderCampaignDetail(d) {
   if (s.needs_reapproval) {
     parts.push(h("div", { class: "banner warn" }, "Campaign changed after approval (" + (s.reapproval_kind || "update") + "). Review samples and fingerprints to re-approve."));
   }
-  if (cnt.unknown_sends > 0) {
-    parts.push(h("div", { class: "banner" }, cnt.unknown_sends + " send(s) ended in unknown delivery state and will not be retried automatically."));
+  if (cnt.sends_unknown > 0) {
+    parts.push(h("div", { class: "banner" }, cnt.sends_unknown + " send(s) ended in unknown delivery state and will not be retried automatically."));
   }
 
   parts.push(h("div", { class: "cstats" },
     h("div", { class: "cstat" }, h("b", {}, String(cnt.eligible || 0)), h("span", {}, "Eligible")),
-    h("div", { class: "cstat" }, h("b", {}, String(cnt.sent_messages || 0)), h("span", {}, "Sent")),
+    h("div", { class: "cstat" }, h("b", {}, String(cnt.sends_sent || 0)), h("span", {}, "Sent")),
     h("div", { class: "cstat" }, h("b", {}, String(cnt.replied || 0)), h("span", {}, "Replied")),
     h("div", { class: "cstat" }, h("b", {}, String(cnt.unsubscribed || 0)), h("span", {}, "Unsub")),
     h("div", { class: "cstat" }, h("b", {}, String(cnt.bounced || 0)), h("span", {}, "Bounced")),

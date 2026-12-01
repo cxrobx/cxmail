@@ -229,6 +229,7 @@ import UIKit
             scheduled = [row]; result = row
         case "/api/scheduled/cancel":
             if !scheduled.isEmpty { scheduled[0]["status"] = "cancelled" }
+        case _ where path.hasPrefix("/api/campaign"): result = try campaignResponse(path, q: q, body: body)
         case "/api/chat/start": chatStarts += 1; revision = 0; result = ["ok": true, "chat": 1]
         case "/api/chat/events":
             if q["after"] == "0" { result = ["chat": 1, "seq": 1, "alive": true, "events": [["event": ["type": "ready"]]]] }
@@ -274,6 +275,187 @@ import UIKit
         default: break
         }
         return try JSONSerialization.data(withJSONObject: result)
+    }
+}
+
+// MARK: - Campaigns (shapes from cxmail-db campaigns.rs / remote_campaigns.rs)
+
+extension Fixtures {
+    static var campaignSenders: [String: Bool] = ProcessInfo.processInfo.arguments.contains("--campaign-setup-incomplete")
+        ? ["work": false, "personal": false, "outreach": false]
+        : ["work": false, "personal": false, "outreach": true]
+    static var postalAddress: String? = ProcessInfo.processInfo.arguments.contains("--campaign-setup-incomplete")
+        ? nil : "Bluebird Studio\n100 Example Avenue, Suite 4\nSpringfield, ST 00000"
+    static var campaignApprovals = 0
+    static var campaignChangedOnce = false
+    static var campaignListRevision = 1
+    static let stepsDigest = String(repeating: "3f", count: 32)
+    static var listDigest: String { String(format: "%064lx", 0xa1b2c3 + campaignListRevision) }
+    /// Mutable status for each fictional campaign.
+    static var campaigns: [String: [String: Any]] = [
+        "cmp_open_house": ["name": "Spring open house invitations", "status": "draft", "needs_reapproval": false,
+                           "counts": ["total_recipients": 46, "eligible": 42, "pending": 42, "excluded": 4]],
+        "cmp_partners": ["name": "Partner follow-ups", "status": "sending", "needs_reapproval": false,
+                         "counts": ["total_recipients": 128, "eligible": 120, "pending": 40, "active": 52, "done": 21, "replied": 7,
+                                    "bounced": 1, "unsubscribed": 2, "excluded": 8, "sends_sent": 64, "sends_today_campaign": 12, "sends_today_account": 18]],
+        "cmp_newsletter": ["name": "Gallery newsletter intro", "status": "paused", "pause_reason": "bounce_threshold", "needs_reapproval": false,
+                           "counts": ["total_recipients": 60, "eligible": 57, "pending": 30, "active": 20, "bounced": 3, "excluded": 3, "sends_sent": 22]],
+        "cmp_workshop": ["name": "Autumn workshop invites", "status": "completed", "needs_reapproval": false,
+                         "counts": ["total_recipients": 95, "eligible": 90, "done": 79, "replied": 11, "excluded": 5, "sends_sent": 90]],
+    ]
+    static let campaignOrder = ["cmp_open_house", "cmp_partners", "cmp_newsletter", "cmp_workshop"]
+
+    static func campaignSummary(_ id: String) -> [String: Any] {
+        let c = campaigns[id] ?? [:]
+        var counts: [String: Any] = ["total_recipients": 0, "eligible": 0, "pending": 0, "active": 0, "done": 0, "replied": 0,
+            "bounced": 0, "unsubscribed": 0, "excluded": 0, "sends_sent": 0, "sends_unknown": 0, "sends_failed": 0,
+            "sends_today_campaign": 0, "sends_today_account": 0, "delta_new_recipients": 0]
+        counts.merge(c["counts"] as? [String: Any] ?? [:]) { _, new in new }
+        let status = c["status"] as? String ?? "draft"
+        let active = status == "approved" || status == "sending"
+        let approved = status != "draft"
+        return ["id": id, "name": c["name"] as? String ?? id, "account_id": "outreach", "sender_email": "outreach@try.example.com",
+                "sender_is_campaign_account": campaignSenders["outreach"] ?? false, "status": status,
+                "slots": ["first_name", "company"], "daily_cap": 30, "min_gap_seconds": 90, "max_gap_seconds": 180,
+                "window_days": "1,2,3,4,5", "window_start_hour": 8, "window_end_hour": 18, "approval_ttl_days": 14,
+                "needs_reapproval": c["needs_reapproval"] as? Bool ?? false, "reapproval_kind": NSNull(),
+                "pause_reason": c["pause_reason"] ?? NSNull(), "created_by": "agent",
+                "created_at": "2026-11-24 15:02:11", "updated_at": "2026-11-29 09:14:40", "step_count": 2, "counts": counts,
+                "next_send_at": active ? ISO8601DateFormatter().string(from: Date().addingTimeInterval(240)) as Any : NSNull() as Any,
+                "latest_approval": approved ? ["id": 1, "campaign_id": id, "steps_sha256": stepsDigest, "list_sha256": listDigest,
+                    "account_id": "outreach", "daily_cap": 30, "min_gap_seconds": 90, "max_gap_seconds": 180, "window_days": "1,2,3,4,5",
+                    "window_start_hour": 8, "window_end_hour": 18, "expires_at": "2026-12-08 09:00:00", "approver_surface": "remote",
+                    "approval_kind": "full", "recipient_count": counts["eligible"] ?? 0, "created_at": "2026-11-24 16:00:00"] as [String: Any] as Any : NSNull() as Any]
+    }
+
+    static func campaignSteps(_ id: String) -> [[String: Any]] {
+        [["id": 1, "campaign_id": id, "step_order": 1, "subject_template": "A quick invitation for {{company}}",
+          "body_template": "Hi {{first_name}},\n\nWe’re opening the studio for an afternoon of short demos and coffee. I thought the team at {{company}} might enjoy it.\n\nWould a visit next Thursday work?\n\nMorgan", "delay_days": 0, "delay_seconds_override": NSNull()],
+         ["id": 2, "campaign_id": id, "step_order": 2, "subject_template": NSNull(),
+          "body_template": "Hi {{first_name}}, just bringing this back to the top of your inbox. Happy to hold a spot for {{company}}.", "delay_days": 3, "delay_seconds_override": NSNull()]]
+    }
+
+    static let campaignPeople: [(String, String, String)] = [
+        ("avery@northwind.example", "Avery", "Northwind Studio"), ("blake@harbor.example", "Blake", "Harbor & Pine"),
+        ("casey@lumen.example", "Casey", "Lumen Works"), ("devon@fieldnote.example", "Devon", "Fieldnote"),
+        ("emery@quill.example", "Emery", "Quill Press"), ("frankie@orchard.example", "Frankie", "Orchard Labs"),
+    ]
+
+    static func campaignDetail(_ id: String) -> [String: Any] {
+        let statuses = ["pending", "active", "replied", "done", "bounced", "excluded"]
+        let recipients: [[String: Any]] = campaignPeople.enumerated().map { index, person in
+            let status = id == "cmp_open_house" ? (index == 5 ? "excluded" : "pending") : statuses[index]
+            return ["id": index + 1, "campaign_id": id, "email": person.0, "slots": ["first_name": person.1, "company": person.2],
+                    "status": status, "exclude_reason": status == "excluded" ? "suppressed_domain" as Any : NSNull() as Any,
+                    "approved_at": NSNull(), "steps_sent": status == "pending" ? 0 : 1, "last_sent_at": NSNull(),
+                    "reply_account_id": NSNull(), "reply_folder_name": NSNull(), "reply_message_uid": NSNull(),
+                    "reply_thread_root_id": NSNull(), "created_at": "2026-11-24 15:05:00"]
+        }
+        var events: [[String: Any]] = [["id": 1, "campaign_id": id, "event_type": "campaign_created", "actor": "agent",
+                                        "detail": ["recipient_count": 46], "created_at": "2026-11-24 15:02:11"]]
+        if (campaigns[id]?["status"] as? String) != "draft" {
+            events.insert(["id": 2, "campaign_id": id, "event_type": "campaign_approved", "actor": "remote", "detail": [:], "created_at": "2026-11-24 16:00:00"], at: 0)
+        }
+        if id == "cmp_newsletter" {
+            events.insert(["id": 3, "campaign_id": id, "event_type": "campaign_paused", "actor": "runner",
+                           "detail": ["reason": "bounce_threshold"], "created_at": "2026-11-28 11:40:00"], at: 0)
+        }
+        return ["summary": campaignSummary(id), "steps": campaignSteps(id), "recipients": recipients, "events": events,
+                "steps_sha256": stepsDigest, "list_sha256": listDigest]
+    }
+
+    static func campaignPreview(_ id: String) -> [String: Any] {
+        let summary = campaignSummary(id)
+        let counts = summary["counts"] as? [String: Any] ?? [:]
+        let eligible = counts["eligible"] as? Int ?? 0
+        let samples: [[String: Any]] = [("first", 0), ("last", 4), ("random", 2)].map { label, index in
+            let person = campaignPeople[index]
+            return ["label": label, "email": person.0, "slots": ["first_name": person.1, "company": person.2], "is_delta_new": false,
+                    "steps": [["step_order": 1, "delay_days": 0, "subject": "A quick invitation for \(person.2)",
+                               "body_plain": "Hi \(person.1),\n\nWe’re opening the studio for an afternoon of short demos and coffee. I thought the team at \(person.2) might enjoy it.\n\nWould a visit next Thursday work?\n\nMorgan\n\n—\nReply “unsubscribe” and you won’t hear from us again.\nBluebird Studio · 100 Example Avenue, Suite 4 · Springfield, ST 00000",
+                               "body_html": NSNull(), "list_unsubscribe": "<mailto:outreach@try.example.com?subject=unsubscribe>", "threaded_reply": false],
+                              ["step_order": 2, "delay_days": 3, "subject": "Re: A quick invitation for \(person.2)",
+                               "body_plain": "Hi \(person.1), just bringing this back to the top of your inbox. Happy to hold a spot for \(person.2).",
+                               "body_html": NSNull(), "list_unsubscribe": "<mailto:outreach@try.example.com?subject=unsubscribe>", "threaded_reply": true]]]
+        }
+        var blockers: [String] = []
+        if postalAddress == nil { blockers.append("A postal address is required by CAN-SPAM before any campaign can be approved.") }
+        if campaignSenders["outreach"] != true {
+            blockers.append("Sender account outreach@try.example.com is not marked as a campaign account in Settings → Campaigns.")
+        }
+        if eligible == 0 { blockers.append("No eligible recipients to send to.") }
+        return ["campaign_id": id, "campaign_name": summary["name"] ?? id, "status": summary["status"] ?? "draft",
+                "sender_account_id": "outreach", "sender_email": "outreach@try.example.com", "sender_display_name": "Morgan at Bluebird",
+                "sender_is_campaign_account": campaignSenders["outreach"] ?? false, "postal_address": postalAddress as Any? ?? NSNull(),
+                "steps": campaignSteps(id), "samples": samples, "eligible_count": eligible, "delta_new_count": 0,
+                "previously_approved_count": 0, "excluded_total": 4,
+                "exclusions": [["reason": "suppressed_domain", "count": 2, "emails": ["frankie@orchard.example", "gray@orchard.example"]],
+                               ["reason": "missing_slot:company", "count": 1, "emails": ["harper@example.net"]],
+                               ["reason": "duplicate", "count": 1, "emails": ["avery@northwind.example"]]],
+                "daily_cap": 30, "sends_today_account": 18, "min_gap_seconds": 90, "max_gap_seconds": 180,
+                "window_days": "1,2,3,4,5", "window_start_hour": 8, "window_end_hour": 18, "approval_ttl_days": 14,
+                "estimated_expiry": ISO8601DateFormatter().string(from: Date().addingTimeInterval(14 * 86_400)),
+                "steps_sha256": stepsDigest, "list_sha256": listDigest, "needs_reapproval": summary["needs_reapproval"] ?? false,
+                "reapproval_kind": NSNull(), "blockers": blockers]
+    }
+
+    static func campaignResponse(_ path: String, q: [String: String], body: [String: Any]?) throws -> Any {
+        let id = q["id"] ?? body?["campaign_id"] as? String ?? ""
+        func require() throws { if campaigns[id] == nil { throw MailError.server("campaign '\(id)' not found") } }
+        switch path {
+        case "/api/campaigns":
+            return ProcessInfo.processInfo.arguments.contains("--no-campaigns") ? [[String: Any]]() : campaignOrder.map(campaignSummary)
+        case "/api/campaign": try require(); return campaignDetail(id)
+        case "/api/campaign-preview": try require(); return campaignPreview(id)
+        case "/api/campaigns/approve", "/api/campaigns/resume":
+            try require()
+            if ProcessInfo.processInfo.arguments.contains("--campaign-changed") && !campaignChangedOnce {
+                // An agent added a recipient after the phone rendered its preview.
+                campaignChangedOnce = true; campaignListRevision += 1
+                throw MailError.campaignChanged
+            }
+            guard body?["steps_sha256"] as? String == stepsDigest, body?["list_sha256"] as? String == listDigest
+            else { throw MailError.campaignChanged }
+            campaignApprovals += 1
+            let resume = path.hasSuffix("/resume")
+            campaigns[id]?["status"] = resume ? "sending" : "approved"
+            campaigns[id]?["needs_reapproval"] = false
+            campaigns[id]?["pause_reason"] = nil
+            return resume ? campaignDetail(id) : (campaignSummary(id)["latest_approval"] ?? [:])
+        case "/api/campaigns/pause":
+            try require()
+            campaigns[id]?["status"] = "paused"
+            campaigns[id]?["pause_reason"] = body?["reason"] as? String ?? "remote_pause"
+            return campaignDetail(id)
+        case "/api/campaigns/stop":
+            try require()
+            campaigns[id]?["status"] = "stopped"
+            return campaignDetail(id)
+        case "/api/campaign-settings":
+            let emails = ["work": ("me@example.com", "Chris"), "personal": ("personal@example.com", "Chris"), "outreach": ("outreach@try.example.com", "Morgan at Bluebird")]
+            return ["postal_address": postalAddress as Any? ?? NSNull(),
+                    "accounts": ["work", "personal", "outreach"].map { ["id": $0, "email": emails[$0]!.0, "display_name": emails[$0]!.1, "campaign_sender": campaignSenders[$0] ?? false] }]
+        case "/api/campaign-settings/sender":
+            let account = body?["account_id"] as? String ?? ""
+            let enabled = body?["enabled"] as? Bool ?? false
+            guard campaignSenders[account] != nil else { throw MailError.server("account '\(account)' not found") }
+            if ProcessInfo.processInfo.arguments.contains("--campaign-sender-fails") { throw URLError(.timedOut) }
+            campaignSenders[account] = enabled
+            var paused = 0
+            if !enabled && account == "outreach" {
+                for key in campaignOrder where ["approved", "sending"].contains(campaigns[key]?["status"] as? String ?? "") {
+                    campaigns[key]?["status"] = "paused"; campaigns[key]?["pause_reason"] = "sender_disabled"; paused += 1
+                }
+            }
+            let email = ["work": "me@example.com", "personal": "personal@example.com", "outreach": "outreach@try.example.com"][account] ?? ""
+            return ["account_id": account, "email": email, "campaign_sender": enabled, "paused_campaigns": paused, "ok": true]
+        case "/api/campaign-settings/postal-address":
+            let trimmed = (body?["address"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            postalAddress = trimmed.isEmpty ? nil : trimmed
+            return ["postal_address": postalAddress as Any? ?? NSNull(), "ok": true]
+        default:
+            throw MailError.server("not found")
+        }
     }
 }
 #endif

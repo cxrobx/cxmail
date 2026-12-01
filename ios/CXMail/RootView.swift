@@ -5,9 +5,14 @@ struct RootView: View {
     @Bindable var store: MailStore
     @State private var settings = false
     @State private var chat: ChatStore
+    @State private var campaigns: CampaignsStore
     @Environment(\.scenePhase) private var phase
 
-    init(store: MailStore) { self.store = store; _chat = State(initialValue: ChatStore(api: store.api)) }
+    init(store: MailStore) {
+        self.store = store
+        _chat = State(initialValue: ChatStore(api: store.api))
+        _campaigns = State(initialValue: CampaignsStore(api: store.api))
+    }
     var body: some View {
         TabView(selection: $store.tab) {
             ForEach(MailTab.allCases) { tab in
@@ -18,6 +23,7 @@ struct RootView: View {
         }
         .tint(Color.accentColor)
         .preferredColorScheme(appearance.colorScheme)
+        .environment(campaigns)
         .safeAreaInset(edge: .top, spacing: 0) {
             if store.pendingDraftLink != nil {
                 VStack(alignment: .leading, spacing: 8) {
@@ -38,9 +44,15 @@ struct RootView: View {
             if store.api.fixture, let index = args.firstIndex(of: "--draft-link"), args.indices.contains(index + 1), let url = URL(string: args[index + 1]) {
                 store.receiveDraftLink(url)
             }
+            // Deep-link a fixture launch without the system "Open in" prompt.
+            if store.api.fixture, let index = args.firstIndex(of: "--open-url"), args.indices.contains(index + 1),
+               let url = URL(string: args[index + 1]), let path = CampaignRoute.path(from: url) {
+                campaigns.open(path)
+            }
             #endif
         }
         .task { await PushNotifications.shared.connect(store.api) }
+        .task { await campaigns.refreshBadge() }
         .onChange(of: PushNotifications.shared.pendingAction, initial: true) { _, action in
             guard let action else { return }
             PushNotifications.shared.pendingAction = nil
@@ -54,12 +66,15 @@ struct RootView: View {
             await store.load()
         }
         .onChange(of: phase) { _, value in
-            if value == .active { Task { await store.load(); await PushNotifications.shared.connect(store.api) }; if store.chatPresented || store.chatDocked { chat.resume() } }
+            if value == .active { Task { await store.load(); await PushNotifications.shared.connect(store.api); await campaigns.refreshBadge() }; if store.chatPresented || store.chatDocked { chat.resume() } }
             else { chat.pause(); if let draft = store.composer { store.remember(draft) } }
         }
         .onChange(of: store.tab) { _, _ in store.selected = nil }
         .onChange(of: store.chatPresented) { _, showing in if showing { store.chatDocked = false } }
         .sheet(isPresented: $settings) { SettingsView(store: store) }
+        .sheet(isPresented: $campaigns.presented, onDismiss: { Task { await campaigns.refreshBadge() } }) {
+            CampaignsSheet(store: campaigns).presentationSizing(.page)
+        }
         .sheet(item: $store.composer) { draft in ComposerView(store: store, initial: draft) }
         .sheet(item: $store.review) { ref in ReviewView(store: store, ref: ref) }
         .sheet(isPresented: $store.chatPresented, onDismiss: { if !store.chatDocked { chat.pause() } }) {
@@ -74,6 +89,7 @@ struct RootView: View {
         .onOpenURL { url in
             if DraftLink.parse(url) != nil { settings = false; store.receiveDraftLink(url); return }
             guard url.scheme == "cxmail" else { return }
+            if let path = CampaignRoute.path(from: url) { settings = false; campaigns.open(path); return }
             if url.host == "compose" { store.newDraft() }
             if let tab = MailTab(rawValue: url.host ?? "") { store.tab = tab }
         }
@@ -213,6 +229,7 @@ struct MailboxView: View {
     var searchFocused: FocusState<Bool>.Binding
     var keyboardVisible: Bool
     var largeTitle = false
+    @Environment(CampaignsStore.self) private var campaigns
     @State private var scheduled = false
     let categories = ["all", "primary", "starred", "updates", "promotions", "social"]
     var body: some View {
@@ -319,7 +336,7 @@ struct MailboxView: View {
         .refreshable { await store.load() }
         .safeAreaInset(edge: .top, spacing: 0) { mailboxControls }
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            if !keyboardVisible && store.composer == nil && store.review == nil && !store.chatPresented && !settings {
+            if !keyboardVisible && store.composer == nil && store.review == nil && !store.chatPresented && !settings && !campaigns.presented {
                 HStack(spacing: 12) {
                     Button { store.chatPresented = true } label: {
                         Image(systemName: "bubble.left.and.bubble.right").font(.title3).frame(width: 48, height: 48)
@@ -351,6 +368,7 @@ struct MailboxView: View {
                     }.font(.subheadline.weight(.medium)).frame(minHeight: 44)
                 }.accessibilityLabel("Choose account").accessibilityIdentifier("accountMenu")
                 Spacer(minLength: 0)
+                campaignsButton
                 Button { settings = true } label: { Image(systemName: "gearshape").frame(minWidth: 44, minHeight: 44) }.accessibilityLabel("Settings")
             }.padding(.leading, 16).padding(.trailing, 4)
             if tab == .inbox {
@@ -374,6 +392,30 @@ struct MailboxView: View {
         .buttonStyle(.plain)
         .mailGlass()
         .padding(.horizontal, 12).padding(.top, 4).padding(.bottom, 8)
+    }
+    /// Campaigns live beside Settings, not as a sixth tab (which would overflow into More).
+    private var campaignsButton: some View {
+        let count = campaigns.attentionCount
+        return Button { campaigns.open() } label: {
+            Image(systemName: "megaphone")
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+                .overlay(alignment: .topTrailing) {
+                    if count > 0 {
+                        Text(count, format: .number)
+                            .font(.caption2.weight(.semibold)).monospacedDigit()
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 4)
+                            .frame(minWidth: 16, minHeight: 16)
+                            .background(Color.red, in: Capsule())
+                            .offset(x: -2, y: 4)
+                            .accessibilityHidden(true)
+                    }
+                }
+        }
+        .accessibilityLabel("Campaigns")
+        .accessibilityValue(count > 0 ? "\(count) need\(count == 1 ? "s" : "") attention" : "")
+        .accessibilityIdentifier("campaigns")
     }
     static let placeholder = MailMessage(account: "", folder: "", uid: 0, subject: "A note about next week", fromName: "Your correspondent", date: "", snippet: "A preview of your message will appear here.", read: false, starred: false, attachments: false)
 }

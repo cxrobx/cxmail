@@ -1,0 +1,173 @@
+import XCTest
+@testable import CXMail
+
+/// JSON copied from the Rust structs' serde output (snake_case), including the
+/// nulls the mini really sends, so decoding never breaks on live data.
+@MainActor
+final class CampaignTests: XCTestCase {
+    static let summaryJSON = """
+    {"id":"c-1","name":"Open house","account_id":"acct-1","sender_email":"outreach@try.example.com",
+     "sender_is_campaign_account":true,"status":"paused","slots":["first_name"],"daily_cap":30,
+     "min_gap_seconds":90,"max_gap_seconds":180,"window_days":"1,2,3,4,5","window_start_hour":8,
+     "window_end_hour":18,"approval_ttl_days":14,"needs_reapproval":false,"reapproval_kind":null,
+     "pause_reason":"bounce_threshold","created_by":"agent","created_at":"2026-11-29 10:00:00",
+     "updated_at":"2026-11-29 10:05:00","step_count":2,
+     "counts":{"total_recipients":10,"eligible":8,"pending":3,"active":2,"done":1,"replied":1,"bounced":3,
+               "unsubscribed":0,"excluded":2,"sends_sent":6,"sends_unknown":1,"sends_failed":0,
+               "sends_today_campaign":2,"sends_today_account":4,"delta_new_recipients":0},
+     "next_send_at":null,
+     "latest_approval":{"id":3,"campaign_id":"c-1","steps_sha256":"\(String(repeating: "a", count: 64))",
+       "list_sha256":"\(String(repeating: "b", count: 64))","account_id":"acct-1","daily_cap":30,
+       "min_gap_seconds":90,"max_gap_seconds":180,"window_days":"1,2,3,4,5","window_start_hour":8,
+       "window_end_hour":18,"expires_at":"2026-12-13 10:00:00","approver_surface":"remote",
+       "approval_kind":"full","recipient_count":8,"created_at":"2026-11-29 10:00:00"}}
+    """
+
+    func decode<T: Decodable>(_ type: T.Type, _ json: String) throws -> T {
+        try APIClient.decoder.decode(T.self, from: Data(json.utf8))
+    }
+
+    func testSummaryDecodesRustShapeAndStopRuleNeedsAttention() throws {
+        let list = try decode([CampaignSummary].self, "[\(Self.summaryJSON)]")
+        let c = try XCTUnwrap(list.first)
+        XCTAssertEqual(c.tally.sendsSent, 6)
+        XCTAssertEqual(c.tally.sendsUnknown, 1)
+        XCTAssertEqual(c.latestApproval?.stepsSha256, String(repeating: "a", count: 64))
+        XCTAssertTrue(c.pausedByStopRule)
+        XCTAssertTrue(c.needsAttention)
+        XCTAssertEqual(c.section, .paused)
+        XCTAssertEqual(c.reviewMode, .resume)
+        XCTAssertEqual(c.windowText.hasPrefix("Weekdays"), true)
+    }
+
+    func testMinimalSummaryNeverFailsDecoding() throws {
+        let c = try decode(CampaignSummary.self, #"{"id":"c-2","name":"Bare","status":"draft","counts":{}}"#)
+        XCTAssertEqual(c.tally.eligible, 0)
+        XCTAssertFalse(c.needsAttention, "A draft with no eligible recipients has nothing to approve yet")
+        XCTAssertEqual(c.section, .drafts)
+        XCTAssertEqual(c.reviewMode, .approve)
+    }
+
+    func testAttentionMatchesPWARule() throws {
+        var c = try decode(CampaignSummary.self, Self.summaryJSON)
+        c.status = "draft"; c.pauseReason = nil
+        XCTAssertTrue(c.needsApproval, "Draft with steps and eligible recipients needs approval")
+        c.status = "sending"; c.needsReapproval = true
+        XCTAssertTrue(c.needsAttention); XCTAssertEqual(c.reviewMode, .approve, "Changed campaigns re-approve, never resume")
+        c.needsReapproval = false
+        XCTAssertFalse(c.needsAttention); XCTAssertNil(c.reviewMode)
+        c.status = "paused"; c.pauseReason = "remote_pause"
+        XCTAssertFalse(c.needsAttention, "A manual pause is not a stop rule")
+        c.pauseReason = "approval_expired"
+        XCTAssertTrue(c.pausedByStopRule)
+        c.status = "stopped"; XCTAssertEqual(c.section, .finished)
+    }
+
+    func testDetailDecodesStepsRecipientsAndEvents() throws {
+        let json = """
+        {"summary":\(Self.summaryJSON),
+         "steps":[{"id":1,"campaign_id":"c-1","step_order":1,"subject_template":"Hi {{first_name}}","body_template":"Body","delay_days":0,"delay_seconds_override":null},
+                  {"id":2,"campaign_id":"c-1","step_order":2,"subject_template":null,"body_template":"Bump","delay_days":3,"delay_seconds_override":null}],
+         "recipients":[{"id":7,"campaign_id":"c-1","email":"a@example.org","slots":{"first_name":"Avery"},"status":"excluded",
+                        "exclude_reason":"missing_slot:company","approved_at":null,"steps_sent":0,"last_sent_at":null,
+                        "reply_account_id":null,"reply_folder_name":null,"reply_message_uid":null,"reply_thread_root_id":null,
+                        "created_at":"2026-11-29 10:00:00"}],
+         "events":[{"id":9,"campaign_id":"c-1","event_type":"campaign_paused","actor":"runner","detail":{"reason":"bounce_threshold"},"created_at":"2026-11-29 11:00:00"}],
+         "steps_sha256":"\(String(repeating: "a", count: 64))","list_sha256":"\(String(repeating: "b", count: 64))"}
+        """
+        let d = try decode(CampaignDetail.self, json)
+        XCTAssertEqual(d.steps?.count, 2)
+        XCTAssertNil(d.steps?[1].subjectTemplate)
+        XCTAssertEqual(d.recipients?.first?.slots?["first_name"], "Avery")
+        XCTAssertEqual(CampaignFormat.exclusion(d.recipients?.first?.excludeReason ?? ""), "Missing company")
+        XCTAssertEqual(CampaignFormat.event(d.events?.first?.eventType ?? ""), "Paused")
+        XCTAssertNotNil(CampaignFormat.date(d.events?.first?.createdAt), "SQLite datetime('now') must parse")
+    }
+
+    func testPreviewDecodesAndRequiresBothFingerprints() throws {
+        let json = """
+        {"campaign_id":"c-1","campaign_name":"Open house","status":"draft","sender_account_id":"acct-1",
+         "sender_email":"outreach@try.example.com","sender_display_name":null,"sender_is_campaign_account":true,
+         "postal_address":"1 Example Way","steps":[],
+         "samples":[{"label":"first","email":"a@example.org","slots":{},"is_delta_new":false,
+                     "steps":[{"step_order":1,"delay_days":0,"subject":"Hi","body_plain":"Hello","body_html":null,
+                               "list_unsubscribe":"<mailto:x@example.org>","threaded_reply":false}]}],
+         "eligible_count":8,"delta_new_count":0,"previously_approved_count":0,"excluded_total":2,
+         "exclusions":[{"reason":"duplicate","count":2,"emails":["b@example.org","b@example.org"]}],
+         "daily_cap":30,"sends_today_account":0,"min_gap_seconds":90,"max_gap_seconds":180,"window_days":"1,2,3,4,5",
+         "window_start_hour":8,"window_end_hour":18,"approval_ttl_days":14,"estimated_expiry":"2026-12-13T10:00:00.123+00:00",
+         "steps_sha256":"\(String(repeating: "a", count: 64))","list_sha256":"\(String(repeating: "b", count: 64))",
+         "needs_reapproval":false,"reapproval_kind":null,"blockers":[]}
+        """
+        var p = try decode(CampaignPreview.self, json)
+        XCTAssertEqual(p.samples?.first?.steps?.first?.bodyPlain, "Hello")
+        XCTAssertEqual(p.exclusions?.first?.count, 2)
+        XCTAssertNotNil(CampaignFormat.date(p.estimatedExpiry), "RFC 3339 with fractional seconds must parse")
+        XCTAssertNotNil(p.fingerprints)
+        p.listSha256 = "short"
+        XCTAssertNil(p.fingerprints, "Never approve without both full digests")
+    }
+
+    func testSettingsAndMutationResultsDecode() throws {
+        let s = try decode(CampaignSettings.self, #"{"postal_address":null,"accounts":[{"id":"a","email":"a@example.com","display_name":null,"campaign_sender":true}]}"#)
+        XCTAssertEqual(s.statusLine, "1 sending account · postal address missing")
+        XCTAssertFalse(s.complete)
+        let change = try decode(CampaignSenderChange.self, #"{"account_id":"a","email":"a@example.com","campaign_sender":false,"paused_campaigns":2,"ok":true}"#)
+        XCTAssertEqual(change.pausedCampaigns, 2)
+        let address = try decode(CampaignPostalAddress.self, #"{"postal_address":"1 Example Way","ok":true}"#)
+        XCTAssertEqual(address.postalAddress, "1 Example Way")
+    }
+
+    func testDeepLinksAreStrict() {
+        XCTAssertEqual(CampaignRoute.path(from: URL(string: "cxmail://campaigns")!), [])
+        XCTAssertEqual(CampaignRoute.path(from: URL(string: "cxmail://campaigns/settings")!), [.settings])
+        XCTAssertEqual(CampaignRoute.path(from: URL(string: "cxmail://campaigns/c-1/approve")!), [.campaign("c-1"), .review("c-1", .approve)])
+        XCTAssertNil(CampaignRoute.path(from: URL(string: "cxmail://campaigns/c-1/launch")!))
+        XCTAssertNil(CampaignRoute.path(from: URL(string: "cxmail://campaigns/a%20b")!))
+        XCTAssertNil(CampaignRoute.path(from: URL(string: "https://campaigns/c-1")!))
+    }
+
+    func testFormatting() {
+        XCTAssertEqual(CampaignFormat.gap(min: 90, max: 180), "90 s–3 min")
+        XCTAssertTrue(CampaignFormat.window(days: "6,7", start: nil, end: nil) == "Weekends")
+        XCTAssertTrue(CampaignFormat.window(days: "1,3", start: nil, end: nil) == "Mon, Wed")
+        XCTAssertEqual(CampaignFormat.pauseReason("sender_disabled"), "Sending account switched off")
+    }
+
+    func testFingerprintMismatchIsTypedAndNeverRetried() async throws {
+        let config = URLSessionConfiguration.ephemeral; config.protocolClasses = [FailingProtocol.self]
+        let api = APIClient(baseURL: URL(string: "https://mini.example.ts.net"), session: URLSession(configuration: config))
+        let store = CampaignsStore(api: api)
+        FailingProtocol.calls = 0; FailingProtocol.responseCode = 409
+        FailingProtocol.responseBody = #"{"error":"fingerprint_mismatch: campaign changed","code":"fingerprint_mismatch"}"#
+        defer { FailingProtocol.responseCode = 502; FailingProtocol.responseBody = #"{"error":"The mini is unavailable"}"# }
+        let preview = CampaignPreview(campaignId: "c-1", stepsSha256: String(repeating: "a", count: 64), listSha256: String(repeating: "b", count: 64))
+        do { try await store.review(preview, mode: .approve); XCTFail("Must fail") }
+        catch MailError.campaignChanged { } catch { XCTFail("Expected campaignChanged, got \(error)") }
+        XCTAssertEqual(FailingProtocol.calls, 1, "Approval must never retry itself")
+        XCTAssertGreaterThan(APIClient.timeout(for: "/api/campaigns/approve"), 120, "Outlast the helper's 120s")
+    }
+
+    func testSenderSwitchRollsBackOnFailure() async throws {
+        let config = URLSessionConfiguration.ephemeral; config.protocolClasses = [FailingProtocol.self]
+        let api = APIClient(baseURL: URL(string: "https://mini.example.ts.net"), session: URLSession(configuration: config))
+        let store = CampaignsStore(api: api)
+        let account = CampaignSenderAccount(id: "a", email: "a@example.com", displayName: nil, campaignSender: false)
+        store.settings = CampaignSettings(postalAddress: nil, accounts: [account])
+        FailingProtocol.calls = 0
+        do { try await store.setSender(account, enabled: true); XCTFail("Must fail") } catch { }
+        XCTAssertEqual(store.settings?.accounts?.first?.campaignSender, false, "A failed switch rolls back")
+        XCTAssertTrue(store.pendingSenders.isEmpty)
+        XCTAssertEqual(FailingProtocol.calls, 1)
+    }
+
+    func testFixtureApprovalRequiresCurrentFingerprints() async throws {
+        let store = CampaignsStore(api: APIClient(baseURL: URL(string: "https://mini.example.ts.net"), fixture: true))
+        var preview = try await store.preview("cmp_open_house")
+        XCTAssertEqual(preview.samples?.count, 3)
+        XCTAssertTrue(preview.blockers?.isEmpty ?? false)
+        preview.listSha256 = String(repeating: "0", count: 64)
+        do { try await store.review(preview, mode: .approve); XCTFail("Stale fingerprints must be refused") }
+        catch MailError.campaignChanged { }
+    }
+}
