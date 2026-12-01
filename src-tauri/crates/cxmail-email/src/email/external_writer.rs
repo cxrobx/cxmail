@@ -501,7 +501,7 @@ mod tests {
         for bad in ["--dangerously-skip-permissions", "-m", "a b", "a;b", "", "модель"] {
             assert!(validate_model_id(bad).is_err(), "{bad:?} must be refused");
         }
-        for good in ["gemini-3.7-flash-high", "claude-sonnet-4-6", "gpt-oss-120b-medium"] {
+        for good in ["gemini-3.7-flash-high", "claude-sonnet-5-5", "gpt-oss-120b-medium"] {
             assert!(validate_model_id(good).is_ok(), "{good:?} must pass");
         }
     }
@@ -510,14 +510,14 @@ mod tests {
     fn models_output_parses_ids_and_skips_chatter() {
         let out = "Fetching available models...\n\
                    gemini-3.7-flash-high\tGemini 3.7 Flash (High)\n\
-                   claude-sonnet-4-6\tClaude Sonnet 4.6 (Thinking)\n\
+                   claude-sonnet-5-5\tClaude Sonnet 5.5 (Thinking)\n\
                    some warning with no tab\n";
         let models = parse_models_output(out);
         assert_eq!(
             models,
             vec![
                 ("gemini-3.7-flash-high".to_string(), "Gemini 3.7 Flash (High)".to_string()),
-                ("claude-sonnet-4-6".to_string(), "Claude Sonnet 4.6 (Thinking)".to_string()),
+                ("claude-sonnet-5-5".to_string(), "Claude Sonnet 5.5 (Thinking)".to_string()),
             ]
         );
     }

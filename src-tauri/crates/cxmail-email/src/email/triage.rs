@@ -69,8 +69,8 @@ pub fn effective_model_from(configured: Option<&str>) -> String {
     configured
         .map(str::trim)
         .filter(|m| !m.is_empty())
-        .unwrap_or(DEFAULT_TRIAGE_MODEL)
-        .to_string()
+        .map(crate::email::inference::current_model_id)
+        .unwrap_or_else(|| DEFAULT_TRIAGE_MODEL.to_string())
 }
 
 pub fn effective_effort_from(configured: Option<&str>) -> String {
@@ -408,7 +408,8 @@ mod tests {
     fn model_and_effort_fall_back_to_the_defaults() {
         assert_eq!(effective_model_from(None), DEFAULT_TRIAGE_MODEL);
         assert_eq!(effective_model_from(Some("  ")), DEFAULT_TRIAGE_MODEL);
-        assert_eq!(effective_model_from(Some("gpt-5.4-mini")), "gpt-5.4-mini");
+        assert_eq!(effective_model_from(Some("gpt-5.4-mini")), "gpt-6-luna"); // model-pin-ok: migration input
+        assert_eq!(effective_model_from(Some("gpt-6.1-terra")), "gpt-6.1-terra");
 
         assert_eq!(effective_effort_from(None), "medium");
         assert_eq!(effective_effort_from(Some("HIGH")), "high");

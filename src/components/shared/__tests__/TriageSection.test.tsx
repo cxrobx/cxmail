@@ -12,7 +12,7 @@ import { useUIStore, TRANSPARENCY_DEFAULT } from "@/stores/uiStore";
 
 const status = (mode: string) => ({
   mode,
-  model: "gpt-5.6-luna",
+  model: "gpt-6-luna",
   effort: "max",
   input_tokens: 0,
   output_tokens: 0,
@@ -116,34 +116,34 @@ describe("TriageSection", () => {
     // and a model picked to classify cheaply must not also write the email.
     vi.spyOn(api.ai, "getTriageStatus").mockResolvedValue(status("on"));
     vi.spyOn(api.accounts, "list").mockResolvedValue([]);
-    const setModel = vi.spyOn(api.ai, "setTriageModel").mockResolvedValue("gpt-5.4-mini");
+    const setModel = vi.spyOn(api.ai, "setTriageModel").mockResolvedValue("gpt-6.1-terra");
 
     render(<TriageSection />);
     const field = (await screen.findByLabelText("Triage model")) as HTMLInputElement;
-    expect(field.value).toBe("gpt-5.6-luna");
-    fireEvent.blur(field, { target: { value: "gpt-5.4-mini" } });
-    await waitFor(() => expect(setModel).toHaveBeenCalledWith("gpt-5.4-mini"));
+    expect(field.value).toBe("gpt-6-luna");
+    fireEvent.blur(field, { target: { value: "gpt-6.1-terra" } });
+    await waitFor(() => expect(setModel).toHaveBeenCalledWith("gpt-6.1-terra"));
   });
 
-  it("suggests gpt-6.1-sol, and a saved gpt-6-sol still shows and is left alone", async () => {
+  it("suggests gpt-6.2-sol, and a saved gpt-6.1-sol still shows and is left alone", async () => {
     // The field is free text; the datalist is only suggestions. A setting saved
-    // before 6.1 shipped is still a valid id at OpenAI, so it must display as
+    // before 6.2 shipped is still a valid id at OpenAI, so it must display as
     // saved and must not be rewritten just because the suggestion moved on.
-    vi.spyOn(api.ai, "getTriageStatus").mockResolvedValue({ ...status("on"), model: "gpt-6-sol" });
+    vi.spyOn(api.ai, "getTriageStatus").mockResolvedValue({ ...status("on"), model: "gpt-6.1-sol" });
     vi.spyOn(api.accounts, "list").mockResolvedValue([]);
-    const setModel = vi.spyOn(api.ai, "setTriageModel").mockResolvedValue("gpt-6-sol");
+    const setModel = vi.spyOn(api.ai, "setTriageModel").mockResolvedValue("gpt-6.1-sol");
 
     const { container } = render(<TriageSection />);
     const field = (await screen.findByLabelText("Triage model")) as HTMLInputElement;
-    expect(field.value).toBe("gpt-6-sol");
+    expect(field.value).toBe("gpt-6.1-sol");
     fireEvent.blur(field);
     expect(setModel).not.toHaveBeenCalled();
 
     const suggestions = Array.from(
       container.querySelectorAll("#cx-triage-models option"),
     ).map((o) => (o as HTMLOptionElement).value);
-    expect(suggestions).toContain("gpt-6.1-sol");
-    expect(suggestions).not.toContain("gpt-6-sol");
+    expect(suggestions).toContain("gpt-6.2-sol");
+    expect(suggestions).not.toContain("gpt-6.1-sol");
     expect(suggestions).toContain("gpt-6-luna");
     expect(suggestions).toContain("decisions");
   });

@@ -12,8 +12,8 @@ const OPENAI_KEY: &str = "ai:openai:key";
 const ANTHROPIC_KEY: &str = "ai:anthropic:key";
 const COMPATIBLE_KEY: &str = "ai:compatible:key";
 
-const DEFAULT_OPENAI_MODEL: &str = "gpt-5.4-mini";
-const DEFAULT_ANTHROPIC_MODEL: &str = "claude-sonnet-5";
+const DEFAULT_OPENAI_MODEL: &str = "gpt-6-luna";
+const DEFAULT_ANTHROPIC_MODEL: &str = "claude-sonnet-5-5";
 const DEFAULT_COMPATIBLE_MODEL: &str = "qwen3.5:4b";
 /// Earlier Compatible defaults, read as "use the current default" (see `resolve_model`).
 const LEGACY_COMPATIBLE_MODELS: &[&str] = &["llama3.2", "llama3.2:latest"];
@@ -596,7 +596,8 @@ fn anthropic_body(
     // tasks, so disable thinking and rely on prompt instructions for tone.
     // Opus 4.7+ has the same sampling-parameter restriction.
     if anthropic_uses_fixed_sampling(model) {
-        body["thinking"] = serde_json::json!({ "type": "disabled" });
+        // No `thinking` field: `disabled` is refused by Opus/Fable 5.x and
+        // Sonnet 5.5, and leaving it out gives a plain text reply on all of them.
     } else {
         body["temperature"] = serde_json::json!(temperature);
     }
@@ -655,13 +656,42 @@ fn anthropic_json_reply(value: &serde_json::Value) -> Result<serde_json::Value, 
         .map_err(|e| AppError::AiService(format!("reply is not the requested JSON: {e}")))
 }
 
+/// Only the older Claude generations still take `temperature`; every current
+/// model (Sonnet 5, the 5.5 family, Fable) rejects it as deprecated.
 fn anthropic_uses_fixed_sampling(model: &str) -> bool {
-    model == "claude-sonnet-5"
-        || model.starts_with("claude-sonnet-5-")
-        || model == "claude-opus-4-7"
-        || model.starts_with("claude-opus-4-7-")
-        || model == "claude-opus-4-8"
-        || model.starts_with("claude-opus-4-8-")
+    let older = model.starts_with("claude-3")
+        || model.starts_with("claude-haiku-4")
+        || model.starts_with("claude-sonnet-4")
+        || (model.starts_with("claude-opus-4")
+            && !model.starts_with("claude-opus-4-7") // model-pin-ok: generation check
+            && !model.starts_with("claude-opus-4-8")); // model-pin-ok: generation check
+    !older
+}
+
+/// Maps a saved model id from a retired generation to the current model for
+/// its tier, so a choice saved before the models moved keeps working instead
+/// of failing every call. Anything else (custom, local, `decisions`) is kept.
+pub fn current_model_id(model: &str) -> String {
+    let m = model.trim();
+    if m.starts_with("gpt-5") {
+        if m.contains("mini") || m.contains("nano") || m.contains("luna") {
+            return "gpt-6-luna".into();
+        }
+        if m.contains("terra") {
+            return "gpt-6.1-terra".into();
+        }
+        return "gpt-6.2-sol".into();
+    }
+    for (family, current) in [
+        ("claude-haiku-", "claude-haiku-5-5"),
+        ("claude-sonnet-", "claude-sonnet-5-5"),
+        ("claude-opus-", "claude-opus-5-5"),
+    ] {
+        if m.starts_with(family) && !m.starts_with(current) && !m.starts_with(&format!("{family}5")) {
+            return current.into();
+        }
+    }
+    m.to_string()
 }
 
 fn openai_compatible_body(
@@ -747,6 +777,7 @@ fn resolve_model(provider: ProviderKind, stored: Option<String>) -> String {
             provider != ProviderKind::Compatible
                 || !LEGACY_COMPATIBLE_MODELS.contains(&value.trim())
         })
+        .map(|value| current_model_id(&value))
         .unwrap_or_else(|| provider.default_model().to_string())
 }
 
@@ -939,7 +970,7 @@ mod tests {
         );
         let openai = openai_compatible_body(
             ProviderKind::Openai,
-            "gpt-5.4-mini",
+            "gpt-6-luna",
             "system",
             "user",
             100,
@@ -988,18 +1019,35 @@ mod tests {
     }
 
     #[test]
-    fn sonnet_five_omits_rejected_sampling_parameters() {
-        let body = anthropic_body("claude-sonnet-5", "system", "user", 500, 0.7);
-        assert!(body.get("temperature").is_none());
-        assert_eq!(body["thinking"]["type"], "disabled");
-        assert_eq!(body["max_tokens"], 500);
+    fn current_models_omit_rejected_sampling_parameters() {
+        for model in ["claude-sonnet-5", "claude-sonnet-5-5", "claude-opus-5-5", "claude-haiku-5-5", "claude-fable-5-2"] {
+            let body = anthropic_body(model, "system", "user", 500, 0.7);
+            assert!(body.get("temperature").is_none(), "{model}");
+            assert!(body.get("thinking").is_none(), "{model}");
+            assert_eq!(body["max_tokens"], 500);
+        }
     }
 
     #[test]
     fn earlier_sonnet_models_keep_temperature_control() {
-        let body = anthropic_body("claude-sonnet-4-6", "system", "user", 500, 0.7);
+        let body = anthropic_body("claude-sonnet-4-6", "system", "user", 500, 0.7); // model-pin-ok: legacy branch
         let temperature = body["temperature"].as_f64().unwrap();
         assert!((temperature - 0.7).abs() < 0.000_001);
         assert!(body.get("thinking").is_none());
+    }
+
+    #[test]
+    fn saved_retired_models_move_to_their_current_tier() {
+        let saved = |v: &str| Some(v.to_string());
+        assert_eq!(resolve_model(ProviderKind::Openai, saved("gpt-5.4-mini")), "gpt-6-luna"); // model-pin-ok: migration input
+        assert_eq!(resolve_model(ProviderKind::Openai, saved("gpt-5.6-terra")), "gpt-6.1-terra"); // model-pin-ok: migration input
+        assert_eq!(resolve_model(ProviderKind::Openai, saved("gpt-5.4")), "gpt-6.2-sol"); // model-pin-ok: migration input
+        assert_eq!(resolve_model(ProviderKind::Openai, saved("gpt-6.1-terra")), "gpt-6.1-terra");
+        assert_eq!(resolve_model(ProviderKind::Anthropic, saved("claude-sonnet-5")), "claude-sonnet-5"); // still served; kept as chosen
+        assert_eq!(resolve_model(ProviderKind::Anthropic, saved("claude-opus-4-8")), "claude-opus-5-5"); // model-pin-ok: migration input
+        assert_eq!(resolve_model(ProviderKind::Anthropic, saved("claude-haiku-5-5")), "claude-haiku-5-5");
+        assert_eq!(resolve_model(ProviderKind::Anthropic, saved("claude-fable-5-2")), "claude-fable-5-2");
+        assert_eq!(current_model_id("decisions"), "decisions");
+        assert_eq!(current_model_id("qwen3.5:4b"), "qwen3.5:4b");
     }
 }

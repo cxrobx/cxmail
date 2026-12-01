@@ -27,10 +27,8 @@ const MODEL_SUGGESTIONS = [
   // Not a model: selects OpenAI's Decisions API (the default since 2026-10-06).
   "decisions",
   "gpt-6-luna",
-  "gpt-5.6-terra",
-  "gpt-6.1-sol",
-  "gpt-5.4-mini",
-  "gpt-5.4-nano",
+  "gpt-6.1-terra",
+  "gpt-6.2-sol",
 ];
 
 const MODES: { value: string; label: string; hint: string }[] = [

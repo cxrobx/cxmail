@@ -502,7 +502,7 @@ pub fn set_openai_key_from_env() -> anyhow::Result<()> {
     };
     let saved = inference::save_settings(SaveProviderSettings {
         provider: ProviderKind::Openai,
-        model: if model.trim().is_empty() { "gpt-5.4-mini".into() } else { model },
+        model: if model.trim().is_empty() { "gpt-6-luna".into() } else { model },
         base_url: if base_url.trim().is_empty() { "https://api.openai.com/v1".into() } else { base_url },
         api_key: Some(key),
         clear_api_key: false,
