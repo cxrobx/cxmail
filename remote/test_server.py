@@ -37,7 +37,7 @@ echo "$@" >> %s
 case "$2" in
   preview-draft) echo '{"account_id":"'$3'","folder":"'$4'","uid":'$5',"from":{"name":null,"email":"me@example.com"},"to":[{"name":"Ann","email":"ann@example.org"}],"cc":[],"bcc":[{"name":null,"email":"b@example.org"}],"subject":"Hi","sanitized_html":"<p>body</p>","plain_text":"body","attachments":["plan.docx"],"sendable":true,"blocked_reason":null,"digest":"%s"}' ;;
   draft-attachment) echo '{"data":"UEsDBA=="}' ;;
-  send-draft) if [ "$6" = "%s" ]; then echo '{"message_id":"<x@cxmail.app>","draft_removed":true,"note":null}'; else echo '{"error":"The draft changed after you reviewed it."}'; exit 1; fi ;;
+  send-draft) if [ "$6" = "%s" ]; then echo '{"message_id":"<x@cxmail.app>","draft_removed":true,"note":null,"timings_ms":[["imap_connect",5],["smtp_send",7]]}'; else echo '{"error":"The draft changed after you reviewed it."}'; exit 1; fi ;;
   campaign-list) echo '[{"id":"camp-1","name":"Q2 Pilot","account_id":"a1","sender_email":"me@example.com","status":"draft","step_count":2,"daily_cap":20,"counts":{"eligible":3,"sends_sent":0}}]' ;;
   campaign-detail) if [ "$3" = "camp-1" ]; then echo '{"summary":{"id":"camp-1","name":"Q2 Pilot","account_id":"a1","sender_email":"me@example.com","status":"draft","step_count":2,"daily_cap":20,"min_gap_seconds":90,"max_gap_seconds":180,"window_days":"1,2,3,4,5","window_start_hour":8,"window_end_hour":18,"counts":{"eligible":3,"sends_sent":0}},"steps":[],"recipients":[],"events":[],"steps_sha256":"%s","list_sha256":"%s"}'; else echo '{"error":"campaign not found"}'; exit 1; fi ;;
   campaign-preview) echo '{"campaign_id":"'$3'","campaign_name":"Q2 Pilot","status":"draft","sender_email":"me@example.com","eligible_count":3,"excluded_total":1,"exclusions":[],"samples":[],"steps":[],"daily_cap":20,"sends_today_account":0,"min_gap_seconds":90,"max_gap_seconds":180,"window_days":"1,2,3,4,5","window_start_hour":8,"window_end_hour":18,"approval_ttl_days":14,"estimated_expiry":"2026-12-13","steps_sha256":"%s","list_sha256":"%s","blockers":[]}' ;;
@@ -871,6 +871,7 @@ class Api(unittest.TestCase):
         self.assertIn("default-src 'none'", headers["Content-Security-Policy"])
         out = self.j("/api/send", body={"account": "a1", "folder": "[Gmail]/Drafts", "uid": 3, "digest": p["digest"]})
         self.assertTrue(out["ok"] and out["draft_removed"])
+        self.assertNotIn("timings_ms", out)  # logged on the Mac, never sent to the phone
         self.assertEqual(open(CALLS).read().splitlines()[-1], "remote send-draft a1 [Gmail]/Drafts 3 " + DIGEST)
         self.assertEqual(self.j("/api/drafts"), [])  # gone before the app syncs
 

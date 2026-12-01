@@ -923,6 +923,26 @@ def draft_is_gone(error):
 
 def run_send_bin(*args, payload=None):
     """Run `cxmail-mcp remote ...`; returns its JSON or raises SendError."""
+    started = time.monotonic()
+    try:
+        return _run_send_bin(args, payload)
+    finally:
+        if args and args[0] == "send-draft":
+            # The phone spins for this whole call. Log it whatever happened
+            # (the per-step split is logged by log_send_timings on success).
+            sys.stderr.write("send-draft: {} ms total\n".format(int((time.monotonic() - started) * 1000)))
+
+
+def log_send_timings(out):
+    """Log and drop the helper's per-step send timings; the phone doesn't use them."""
+    steps = out.pop("timings_ms", None) if isinstance(out, dict) else None
+    if isinstance(steps, list) and steps:
+        parts = ["{} {}".format(name, ms) for name, ms in steps if isinstance(name, str)]
+        sys.stderr.write("send-draft steps (ms): {}\n".format(", ".join(parts)))
+    return out
+
+
+def _run_send_bin(args, payload):
     try:
         p = subprocess.run(
             [SEND_BIN, "remote"] + [str(a) for a in args],
@@ -949,7 +969,7 @@ def run_send_bin(*args, payload=None):
         if msg.startswith("usage:"):
             msg = "This CXMail build can't send from the phone yet. Ship the update on the Mac first."
         raise SendError(msg)
-    return data
+    return log_send_timings(data) if args and args[0] == "send-draft" else data
 
 
 def schedules():

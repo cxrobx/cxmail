@@ -62,6 +62,28 @@ pub struct SendOutcome {
     /// mail is NOT re-sent in that case: the draft just stays in Drafts.
     pub draft_removed: bool,
     pub note: Option<String>,
+    /// Milliseconds per step, in order (`[["imap_connect", 812], ...]`).
+    /// CXMail Remote logs it and strips it before replying; it exists so a
+    /// slow Send can be pinned on a step instead of guessed at.
+    pub timings_ms: Vec<(&'static str, u64)>,
+}
+
+/// Wall-clock time per step of a send, for the latency log.
+struct Stages {
+    last: std::time::Instant,
+    out: Vec<(&'static str, u64)>,
+}
+
+impl Stages {
+    fn new() -> Self {
+        Self { last: std::time::Instant::now(), out: Vec::new() }
+    }
+
+    fn mark(&mut self, step: &'static str) {
+        let now = std::time::Instant::now();
+        self.out.push((step, now.duration_since(self.last).as_millis() as u64));
+        self.last = now;
+    }
 }
 
 pub fn digest(raw: &[u8]) -> String {
@@ -167,6 +189,16 @@ async fn fetch_draft(
     folder: &str,
     uid: u32,
 ) -> Result<(Fetched, imap::ImapSession), AppError> {
+    fetch_draft_timed(db_path, account_id, folder, uid, &mut Stages::new()).await
+}
+
+async fn fetch_draft_timed(
+    db_path: &str,
+    account_id: &str,
+    folder: &str,
+    uid: u32,
+    stages: &mut Stages,
+) -> Result<(Fetched, imap::ImapSession), AppError> {
     let account = {
         let conn = rusqlite::Connection::open(db_path)?;
         let account = db::accounts::get_by_id(&conn, account_id)?
@@ -179,7 +211,9 @@ async fn fetch_draft(
         }
         account
     };
+    stages.mark("load_account");
     let mut session = imap::connect_for_account(&account).await?;
+    stages.mark("imap_connect");
     let (uidvalidity, _) = imap::select_folder(&mut session, folder).await?;
     if !selected_uid_exists(&mut session, uid).await? {
         let _ = imap::disconnect(session, &account.email).await;
@@ -187,7 +221,9 @@ async fn fetch_draft(
             "That draft is gone: it was sent, deleted, or edited (an edit saves it under a new UID). Reopen Drafts.".into(),
         ));
     }
+    stages.mark("imap_select");
     let raw = imap::fetch_body(&mut session, uid).await?;
+    stages.mark("imap_fetch");
     // Gotcha #9: the parser can panic on hostile HTML.
     let parsed = std::panic::catch_unwind(|| parser::parse_message_without_attachment_text(&raw))
         .map_err(|_| AppError::Parse("The draft could not be parsed.".into()))?;
@@ -483,7 +519,8 @@ pub async fn send_draft(
     uid: u32,
     approved_digest: &str,
 ) -> Result<SendOutcome, AppError> {
-    let (f, mut session) = fetch_draft(db_path, account_id, folder, uid).await?;
+    let mut stages = Stages::new();
+    let (f, mut session) = fetch_draft_timed(db_path, account_id, folder, uid, &mut stages).await?;
     // Everything that can refuse happens before SMTP, and the IMAP session is
     // released on every refusal.
     let prepared = (|| {
@@ -502,6 +539,7 @@ pub async fn send_draft(
         let from = db::identities::resolve_send_as(&addresses, Some(&f.parsed.from_email))?;
         outgoing_from_draft(&f.parsed, &from).map_err(AppError::General)
     })();
+    stages.mark("prepare");
     let email = match prepared {
         Ok(e) => e,
         Err(e) => {
@@ -518,6 +556,7 @@ pub async fn send_draft(
             return Err(e);
         }
     };
+    stages.mark("smtp_send");
 
     // Retire the draft the way the draft-replace path does: flag one UID and
     // expunge only that UID (never a mailbox-wide EXPUNGE).
@@ -526,15 +565,20 @@ pub async fn send_draft(
         imap::uid_expunge(&mut session, uid).await
     }
     .await;
+    stages.mark("draft_delete");
     let _ = imap::disconnect(session, &f.account.email).await;
+    stages.mark("imap_logout");
 
     notify(&Envelope::new("email-mutated", account_id, folder, uid).with_tool("remote_send_draft")).await;
+    stages.mark("notify_app");
+    let timings_ms = stages.out;
 
     Ok(match removed {
         Ok(()) => SendOutcome {
             message_id,
             draft_removed: true,
             note: None,
+            timings_ms,
         },
         Err(e) => SendOutcome {
             message_id,
@@ -542,6 +586,7 @@ pub async fn send_draft(
             note: Some(format!(
                 "Sent. The draft could not be removed ({e}), so delete it from Drafts yourself; it will not be sent again."
             )),
+            timings_ms,
         },
     })
 }
