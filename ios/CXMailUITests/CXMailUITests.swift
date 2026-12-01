@@ -720,9 +720,20 @@ final class CXMailUITests: XCTestCase {
         let hide=app.buttons["hideSearchKeyboard"]
         XCTAssertTrue(hide.waitForExistence(timeout:5))
         XCTAssertTrue(hide.isHittable)
-        XCTAssertFalse(app.buttons["openChat"].exists, "Chat must hide while the keyboard is exposed")
-        XCTAssertFalse(app.buttons["compose"].exists, "New message must hide while the keyboard is exposed")
-        XCTAssertLessThanOrEqual(hide.frame.maxY,app.keyboards.firstMatch.frame.minY+1)
+        // An iPad simulator booted without Simulator.app behaves as if a hardware keyboard
+        // is attached: the software keyboard is laid out below the window (zero visible
+        // height) and UIKit never posts keyboardWillShow, so there is no exposed keyboard
+        // to hide behind. The compact Duo profile exercises these checks with a real one.
+        let keyboard=app.keyboards.firstMatch.frame
+        if keyboard.height > 0 && keyboard.minY < app.frame.maxY {
+            XCTAssertFalse(app.buttons["openChat"].exists, "Chat must hide while the keyboard is exposed")
+            XCTAssertFalse(app.buttons["compose"].exists, "New message must hide while the keyboard is exposed")
+            XCTAssertLessThanOrEqual(hide.frame.maxY,keyboard.minY+1)
+        } else {
+            XCTAssertGreaterThan(app.frame.width, 867, "Only the wide iPad harness may run without an exposed software keyboard")
+            let note=XCTAttachment(string: "Software keyboard off-screen (hardware-keyboard mode), frame \(keyboard); keyboard-exposed checks skipped here")
+            note.name="Keyboard not exposed"; note.lifetime = .keepAlways; add(note)
+        }
         if expectSideRail {
             XCTAssertGreaterThan(hide.frame.midX, app.frame.midX, "Keyboard dismissal belongs on the trailing side of the whole window")
             XCTAssertGreaterThan(hide.frame.midX, app.buttons["Settings"].frame.maxX,
