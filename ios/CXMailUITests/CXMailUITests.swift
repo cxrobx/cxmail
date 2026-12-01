@@ -880,11 +880,15 @@ final class CXMailUITests: XCTestCase {
         guard app.frame.width >= 669 else { throw XCTSkip("Requires a viewport large enough for open-tall Duo geometry.") }
         app.terminate(); launch(["--duo-tall"])
         let show = app.buttons["showInbox"]
-        XCTAssertTrue(show.waitForExistence(timeout: 5)); XCTAssertTrue(show.isHittable)
-        XCTAssertFalse(app.buttons["message-11"].isHittable, "Portrait must start with the inbox drawer closed")
-        capture("Portrait starts with closed inbox")
-        show.tap(); openMessage()
+        // With no message selected the drawer opens on its own and cannot be hidden.
+        XCTAssertTrue(app.buttons["message-11"].waitForExistence(timeout: 5)); XCTAssertTrue(app.buttons["message-11"].isHittable, "Portrait must open the inbox while nothing is selected")
+        XCTAssertFalse(app.buttons["hideInbox"].exists, "The inbox cannot be hidden until a message is chosen")
+        capture("Portrait starts with open inbox")
+        openMessage()
         XCTAssertTrue(app.webViews.staticTexts["Hi Chris,"].waitForExistence(timeout: 15))
+        XCTAssertTrue(show.waitForExistence(timeout: 5))
+        let closed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "hittable == false"), object: app.buttons["message-11"])
+        XCTAssertEqual(XCTWaiter.wait(for: [closed], timeout: 5), .completed, "Choosing a message closes the drawer")
         let detail = app.webViews.firstMatch.frame
         XCTAssertGreaterThan(detail.width, 600, "Portrait keeps the message at full width")
         let hierarchy = XCTAttachment(string: app.debugDescription); hierarchy.name = "Portrait toolbar geometry"; hierarchy.lifetime = .keepAlways; add(hierarchy)
@@ -906,5 +910,12 @@ final class CXMailUITests: XCTestCase {
         XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 5), .completed, "Wait for the native drawer transition before tapping its trailing control")
         hide.tap(); XCTAssertTrue(show.isHittable)
         capture("Portrait message after closing drawer")
+        // Another tab clears the selection, so its inbox opens rather than a blank pane.
+        app.buttons["Drafts"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["Settings"].waitForExistence(timeout: 5))
+        let reopened = XCTNSPredicateExpectation(predicate: NSPredicate(format: "hittable == true"), object: app.buttons["Settings"])
+        XCTAssertEqual(XCTWaiter.wait(for: [reopened], timeout: 5), .completed, "A tab with no selection shows its inbox")
+        XCTAssertFalse(app.buttons["hideInbox"].exists)
+        capture("Portrait tab switch reopens inbox")
     }
 }

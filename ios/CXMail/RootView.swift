@@ -136,12 +136,12 @@ struct MailWorkspace: View {
                         } else { MailboxView(store: store, tab: tab, split: true, settings: $settings, searchFocused: $searchFocused, keyboardVisible: keyboardVisible) }
                     }
                 } else if layout.split || layout.overlay {
-                    NavigationSplitView(columnVisibility: $columns) {
+                    NavigationSplitView(columnVisibility: columnBinding) {
                         MailboxView(store: store, tab: tab, split: true, settings: $settings, searchFocused: $searchFocused, keyboardVisible: keyboardVisible, largeTitle: layout.overlay)
                             .padding(.trailing, max(0, layout.gap - 1))
                             .toolbar(removing: .sidebarToggle)
                             .toolbar {
-                                if layout.overlay {
+                                if layout.overlay && hasSelection {
                                     ToolbarItem(placement: .topBarLeading) {
                                         Button("Hide inbox", systemImage: "sidebar.left") { setColumns(.detailOnly) }
                                             .accessibilityIdentifier("hideInbox")
@@ -184,12 +184,15 @@ struct MailWorkspace: View {
                 }
             }
             .onChange(of: layout, initial: true) { _, new in
-                columns = new.overlay ? .detailOnly : .all
+                columns = new.overlay && hasSelection ? .detailOnly : .all
             }
             .onChange(of: geometry.size.width >= 640, initial: true) { _, value in updateDockAvailability(value) }
             .onChange(of: store.tab) { _, _ in updateDockAvailability(geometry.size.width >= 640) }
             .onChange(of: store.selected) { _, ref in
-                if layout.overlay, ref != nil { setColumns(.detailOnly) }
+                // With nothing selected the inbox stays open; a blank
+                // "Choose a message" pane reads as a broken tab.
+                if layout.overlay { setColumns(ref != nil && store.tab == tab ? .detailOnly : .all) }
+                else if ref == nil { setColumns(.all) }
             }
         }
         // Choose navigation from the window, not keyboard-reduced space.
@@ -198,6 +201,20 @@ struct MailWorkspace: View {
         .ignoresSafeArea(.keyboard, edges: tab == .search && !store.chatDocked ? .bottom : [])
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in keyboardVisible = true }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in keyboardVisible = false }
+    }
+    private var hasSelection: Bool { store.tab == tab && store.selected != nil }
+    /// The drawer can only close once a message is open; a dismissal tap or
+    /// swipe with nothing selected reopens it so the inbox stays on screen.
+    private var columnBinding: Binding<NavigationSplitViewVisibility> {
+        Binding(get: { columns }, set: { value in
+            columns = value
+            // Accept, then reopen: a refused write leaves the split view
+            // holding its own collapsed state with nothing to redraw it.
+            if value == .detailOnly && !hasSelection { reopenInbox() }
+        })
+    }
+    private func reopenInbox() {
+        Task { @MainActor in if !hasSelection && columns == .detailOnly { setColumns(.all) } }
     }
     private func setColumns(_ value: NavigationSplitViewVisibility) {
         withAnimation(reduceMotion ? nil : .default) { columns = value }
