@@ -156,6 +156,10 @@ pub struct ComposeDraftParams {
     )]
     pub quote_original: Option<bool>,
     #[schemars(
+        description = "Optional signature selector. Omit (or pass \"auto\") to use the account/alias default for this context: `new` for new threads, `reply` for replies, `styled` for `layout: \"rich\"` / `\"card\"` (styled layouts default to NO signature unless configured otherwise). Pass \"none\" to suppress the signature, or pass a named preset from `list_accounts` (e.g. \"Full\", \"Short\"). Unknown preset names are refused before writing."
+    )]
+    pub signature: Option<String>,
+    #[schemars(
         description = "Optional absolute file paths to attach. Each file is read from disk and embedded in the draft. Per-file 25 MB cap. Paths must be absolute and stay inside your home directory."
     )]
     pub attachments: Option<Vec<String>>,
@@ -237,6 +241,10 @@ pub struct EditDraftParams {
         description = "When replying, whether to append the quoted original message below the signature, Gmail-style (default true). Set false only for designed one-off emails where quoted history is unwanted. Never paste thread history into `body` yourself — it is added automatically, and pasting it puts the user's signature BELOW the quote."
     )]
     pub quote_original: Option<bool>,
+    #[schemars(
+        description = "Optional signature selector. Omit (or pass \"auto\") to use the account/alias default for this context: `new` for new threads, `reply` for replies, `styled` for `layout: \"rich\"` / `\"card\"` (styled layouts default to NO signature unless configured otherwise). Pass \"none\" to suppress the signature, or pass a named preset from `list_accounts` (e.g. \"Full\", \"Short\"). Unknown preset names are refused before writing."
+    )]
+    pub signature: Option<String>,
     #[schemars(
         description = "Optional absolute file paths to attach. Each file is read from disk and embedded in the draft (replacing any attachments on the prior draft). Per-file 25 MB cap. Paths must be absolute and stay inside your home directory."
     )]
@@ -826,15 +834,6 @@ pub struct SendCalendarInvitesParams {
     pub confirmed: Option<bool>,
 }
 
-/// Look up the default identity's signature HTML for an account.
-fn get_signature_html(conn: &rusqlite::Connection, account_id: &str) -> Option<String> {
-    db::identities::list_by_account(conn, account_id)
-        .ok()
-        .and_then(|ids| ids.into_iter().find(|i| i.is_default))
-        .and_then(|i| i.signature_html)
-        .filter(|s| !s.is_empty())
-}
-
 /// The address a draft goes out FROM, and the signature that belongs to it.
 ///
 /// Precedence: an explicit `from` param → the send-as the message being
@@ -941,18 +940,86 @@ fn current_draft_from_address(
         .filter(|e| !e.trim().is_empty())
 }
 
-/// The signature to use for a draft sent from `from`: the alias's own when it
-/// has one, otherwise the account's default identity signature. An alias
-/// without a signature inherits rather than sending unsigned.
+/// Determine the signature context from layout and reply target.
+fn signature_context(
+    layout: Option<&str>,
+    is_reply: bool,
+) -> db::signatures::SignatureContext {
+    if layout.is_some() {
+        db::signatures::SignatureContext::Styled
+    } else if is_reply {
+        db::signatures::SignatureContext::Reply
+    } else {
+        db::signatures::SignatureContext::New
+    }
+}
+
+/// Resolve the contextual signature for a draft, failing fast with
+/// `invalid_params` when a caller names an unknown preset.
+fn resolve_draft_signature(
+    conn: &rusqlite::Connection,
+    account_id: &str,
+    from: &db::identities::SendAsAddress,
+    context: db::signatures::SignatureContext,
+    requested: Option<&str>,
+) -> Result<Option<db::signatures::ResolvedSignature>, McpError> {
+    let selection = db::signatures::SignatureSelection::parse(requested);
+    db::signatures::resolve(conn, account_id, from, context, selection)
+        .map_err(|e| McpError::invalid_params(format!("{e} Nothing was written."), None))
+}
+
+/// Concise note describing the signature outcome when it is non-obvious
+/// (explicit override, styled skip, or no signature configured for context).
+fn signature_note(
+    resolved: Option<&db::signatures::ResolvedSignature>,
+    context: db::signatures::SignatureContext,
+    requested: Option<&str>,
+) -> String {
+    let selection = db::signatures::SignatureSelection::parse(requested);
+    match (selection, resolved) {
+        (db::signatures::SignatureSelection::Named(_), Some(sig)) => {
+            format!("\n✍ Signature: {} (as requested).", sig.name)
+        }
+        (db::signatures::SignatureSelection::None, None) => {
+            "\n✍ Signature: none (as requested).".to_string()
+        }
+        (db::signatures::SignatureSelection::Auto, Some(sig)) => {
+            if context == db::signatures::SignatureContext::Styled {
+                format!("\n✍ Signature: {} (styled default).", sig.name)
+            } else {
+                String::new()
+            }
+        }
+        (db::signatures::SignatureSelection::Auto, None) => match context {
+            db::signatures::SignatureContext::Styled => {
+                "\n✍ Signature: skipped (styled layout default; pass signature=\"<name>\" to include one)."
+                    .to_string()
+            }
+            db::signatures::SignatureContext::New | db::signatures::SignatureContext::Reply => {
+                "\n✍ Signature: none (no signature configured for this context).".to_string()
+            }
+        },
+        _ => String::new(),
+    }
+}
+
+/// Legacy helper kept for tests: resolves the default `New` signature for `from`.
+#[cfg(test)]
 fn signature_for_send_as(
     conn: &rusqlite::Connection,
     account_id: &str,
     from: &db::identities::SendAsAddress,
 ) -> Option<String> {
-    from.signature_html
-        .clone()
-        .filter(|s| !s.trim().is_empty())
-        .or_else(|| get_signature_html(conn, account_id))
+    db::signatures::resolve(
+        conn,
+        account_id,
+        from,
+        db::signatures::SignatureContext::New,
+        db::signatures::SignatureSelection::Auto,
+    )
+    .ok()
+    .flatten()
+    .map(|s| s.html)
 }
 
 /// Preview the same identity and signature the draft writer resolves, without saving.
@@ -968,9 +1035,22 @@ pub(crate) fn compose_identity(
     let target = reply.map(|(folder, uid)| ReplyTarget::Coordinates { folder: folder.to_owned(), uid });
     let from = resolve_draft_from(conn, &account, None, target.as_ref(), None)
         .map_err(|error| AppError::General(error.to_string()))?;
-    let html = signature_for_send_as(conn, account_id, &from)
-        .map(|signature| sanitize_html_lossy(&append_signature("", &signature)));
-    Ok(serde_json::json!({"from": from.email, "html": html}))
+    let context = signature_context(None, reply.is_some());
+    let resolved = db::signatures::resolve(
+        conn,
+        account_id,
+        &from,
+        context,
+        db::signatures::SignatureSelection::Auto,
+    )?;
+    let html = resolved
+        .as_ref()
+        .map(|signature| sanitize_html_lossy(&append_signature("", &signature.html)));
+    Ok(serde_json::json!({
+        "from": from.email,
+        "html": html,
+        "signature_name": resolved.as_ref().map(|s| s.name.as_str()),
+    }))
 }
 
 /// A one-line note naming the From, emitted only when it is NOT the account's
@@ -3216,6 +3296,7 @@ impl CxMailMcp {
         reply_to_folder: Option<&str>,
         reply_to_uid: Option<u32>,
         rewrite_source: Option<String>,
+        will_append_signature: bool,
     ) -> Result<String, McpError> {
         let (voice_ctx, reply_context) = {
             let conn = self.open_db()?;
@@ -3245,6 +3326,7 @@ impl CxMailMcp {
             instruction,
             reply_context.as_deref(),
             rewrite_source.as_deref(),
+            will_append_signature,
         );
         crate::email::external_writer::write_prose(model, &prompt)
             .await
@@ -3962,7 +4044,7 @@ impl CxMailMcp {
 
     #[tool(
         name = "list_accounts",
-        description = "List all configured email accounts."
+        description = "List all configured email accounts, including send-as aliases and contextual signature defaults (new / reply / styled) plus available signature preset names."
     )]
     async fn list_accounts(&self) -> Result<CallToolResult, McpError> {
         let conn = self.open_db()?;
@@ -3977,35 +4059,52 @@ impl CxMailMcp {
                 // its own address, which trains the reader to skip the line
                 // (#34's reasoning). It is what makes `compose_draft`'s `from`
                 // discoverable — the param description points here.
-                let aliases = db::identities::send_as_addresses(
+                let send_as_list = db::identities::send_as_addresses(
                     &conn,
                     &a.id,
                     &a.email,
                     a.display_name.as_deref(),
                 )
-                .unwrap_or_default()
-                .into_iter()
-                .filter(|s| !s.is_primary)
-                .map(|s| s.email)
-                .collect::<Vec<_>>();
+                .unwrap_or_default();
+                let aliases = send_as_list
+                    .iter()
+                    .filter(|s| !s.is_primary)
+                    .map(|s| s.email.clone())
+                    .collect::<Vec<_>>();
                 let send_as = if aliases.is_empty() {
                     String::new()
                 } else {
                     format!(" | Send-as: {}", aliases.join(", "))
                 };
+                let primary_addr = send_as_list
+                    .iter()
+                    .find(|s| s.is_primary)
+                    .cloned()
+                    .unwrap_or_else(|| db::identities::SendAsAddress {
+                        account_id: a.id.clone(),
+                        email: a.email.clone(),
+                        display_name: a.display_name.clone(),
+                        signature_html: None,
+                        is_primary: true,
+                        identity_id: None,
+                        from_sent: false,
+                    });
+                let sig_summary =
+                    db::signatures::describe_for_account(&conn, &a.id, &primary_addr);
                 let campaign_tag = if a.campaign_sender {
                     " | Campaign sender: yes"
                 } else {
                     ""
                 };
                 format!(
-                    "ID: {} | {} | Provider: {} | Active: {} | Open tracking: {} | Hidden from aggregates: {}{}{}",
+                    "ID: {} | {} | Provider: {} | Active: {} | Open tracking: {} | Hidden from aggregates: {} | Signatures: {}{}{}",
                     a.id,
                     a.email,
                     a.provider,
                     a.is_active,
                     if a.track_opens_enabled { "on" } else { "off" },
                     if a.hidden_from_aggregates { "yes" } else { "no" },
+                    sig_summary,
                     send_as,
                     campaign_tag
                 )
@@ -4504,7 +4603,7 @@ impl CxMailMcp {
 
     #[tool(
         name = "compose_draft",
-        description = "Create a draft email in the Drafts folder. Does NOT send — user reviews first. NOT for iteration: if you already created a draft for this email and the user asks for a change to it, call edit_draft on that draft instead — calling compose_draft a second time leaves the earlier draft behind as a duplicate and discards any edits the user made in the compose window. Supports an HTML body for formatting (set is_html=true whenever you write HTML tags) and optional file attachments via absolute paths inside the user's home directory. Optional `cc` and `bcc` recipient lists are supported (BCC recipients are hidden from other recipients). Plain prose plus simple markup (<strong>, <ul><li>, links, headings) is the norm — omit `layout` for it: it survives CXMail's compose editor fine and the draft stays fully editable. For a genuinely designed email you MUST set `layout`: \"rich\" for hand-built inline-styled HTML (the user can still retype text in place, but the structure is locked), \"card\" only for standalone marketing-style mail (in ordinary correspondence Gmail folds a card behind \"Show trimmed content\"). Omitting `layout` on designed HTML gets its tables, <div>s and inline styles FLATTENED when the user opens the draft in compose — only the text survives, as bare paragraphs — so build bullets as real <ul> lists, never as table rows. Unknown layout values are rejected. Styling MUST be inline (style attributes) — <style> blocks and CSS classes do not render in email. Verify the stored markup afterwards with preview_email_html. IMPORTANT: do NOT include a closing/sign-off (e.g., 'Best, Chris', 'Thanks,', 'Regards,') in the body — the user's saved signature is automatically appended below the styled block, and adding your own sign-off produces a visible duplicate. End the body with the last sentence of your message. REPLIES: pass `reply_to_folder` + `reply_to_uid` (both printed by read_email / search_emails / read_thread) — that is the default and most reliable way to thread and quote; `reply_to_message_id` is a fallback for when you only have the ID. The original is quoted automatically BELOW your signature, Gmail-style — write only the new reply prose and NEVER paste thread history into `body` (doing so puts the signature below the quote). quote_original=false opts out. If the quote cannot be built this tool returns an error naming the reason instead of silently creating a quote-less draft. WRITING DELEGATION: pass `instruction` instead of `body` to have a local model write the prose (Antigravity CLI, default gemini-3.7-flash-high) in the user's voice, on-device; the generated text is echoed back in the result for review."
+        description = "Create a draft email in the Drafts folder. Does NOT send — user reviews first. NOT for iteration: if you already created a draft for this email and the user asks for a change to it, call edit_draft on that draft instead — calling compose_draft a second time leaves the earlier draft behind as a duplicate and discards any edits the user made in the compose window. Supports an HTML body for formatting (set is_html=true whenever you write HTML tags) and optional file attachments via absolute paths inside the user's home directory. Optional `cc` and `bcc` recipient lists are supported (BCC recipients are hidden from other recipients). Plain prose plus simple markup (<strong>, <ul><li>, links, headings) is the norm — omit `layout` for it: it survives CXMail's compose editor fine and the draft stays fully editable. For a genuinely designed email you MUST set `layout`: \"rich\" for hand-built inline-styled HTML (the user can still retype text in place, but the structure is locked), \"card\" only for standalone marketing-style mail (in ordinary correspondence Gmail folds a card behind \"Show trimmed content\"). Omitting `layout` on designed HTML gets its tables, <div>s and inline styles FLATTENED when the user opens the draft in compose — only the text survives, as bare paragraphs — so build bullets as real <ul> lists, never as table rows. Unknown layout values are rejected. Styling MUST be inline (style attributes) — <style> blocks and CSS classes do not render in email. Verify the stored markup afterwards with preview_email_html. SIGNATURES: check `list_accounts` to see each account's contextual signature defaults (`new`, `reply`, `styled`) and named presets. When a signature will be appended for this context, do NOT include a closing/sign-off (e.g., 'Best, Chris', 'Thanks,', 'Regards,') in `body` — adding one duplicates the signature. For `layout: \"rich\"` / `\"card\"`, signatures default to NONE (unless configured otherwise or overridden via `signature`), so design any footer/sign-off inside your HTML. Pass `signature: \"none\"` to suppress, or a preset name (e.g. \"Full\", \"Short\") to choose a specific signature. REPLIES: pass `reply_to_folder` + `reply_to_uid` (both printed by read_email / search_emails / read_thread) — that is the default and most reliable way to thread and quote; `reply_to_message_id` is a fallback for when you only have the ID. The original is quoted automatically BELOW your signature, Gmail-style — write only the new reply prose and NEVER paste thread history into `body` (doing so puts the signature below the quote). quote_original=false opts out. If the quote cannot be built this tool returns an error naming the reason instead of silently creating a quote-less draft. WRITING DELEGATION: pass `instruction` instead of `body` to have a local model write the prose (Antigravity CLI, default gemini-3.7-flash-high) in the user's voice, on-device; the generated text is echoed back in the result for review."
     )]
     async fn compose_draft(
         &self,
@@ -4530,6 +4629,31 @@ impl CxMailMcp {
             AuthoredSource::Generated { instruction, model } => {
                 // Generated output is plain prose by contract.
                 params.is_html = Some(false);
+                let will_append_signature = {
+                    let conn = self.open_db()?;
+                    let account = self.get_account(&conn, &params.account_id)?;
+                    let target = resolve_reply_target(
+                        params.reply_to_folder.as_deref(),
+                        params.reply_to_uid,
+                        params.reply_to_message_id.as_deref(),
+                    )?;
+                    let from_addr = resolve_draft_from(
+                        &conn,
+                        &account,
+                        params.from.as_deref(),
+                        target.as_ref(),
+                        None,
+                    )?;
+                    let ctx = signature_context(params.layout.as_deref(), target.is_some());
+                    resolve_draft_signature(
+                        &conn,
+                        &params.account_id,
+                        &from_addr,
+                        ctx,
+                        params.signature.as_deref(),
+                    )?
+                    .is_some()
+                };
                 let generated = self
                     .generate_draft_body(
                         &params.account_id,
@@ -4540,6 +4664,7 @@ impl CxMailMcp {
                         params.reply_to_folder.as_deref(),
                         params.reply_to_uid,
                         None,
+                        will_append_signature,
                     )
                     .await?;
                 let note = format!(
@@ -4588,7 +4713,19 @@ impl CxMailMcp {
             None,
         )?;
         let from_note = send_as_note(&from_addr, params.from.is_some());
-        let signature = signature_for_send_as(&conn, &params.account_id, &from_addr);
+        let sig_context = signature_context(params.layout.as_deref(), target.is_some());
+        let resolved_sig = resolve_draft_signature(
+            &conn,
+            &params.account_id,
+            &from_addr,
+            sig_context,
+            params.signature.as_deref(),
+        )?;
+        let sig_note = signature_note(
+            resolved_sig.as_ref(),
+            sig_context,
+            params.signature.as_deref(),
+        );
 
         // Threading + quoted history (ComposeModal order: body + signature +
         // quote). Errors here land before the APPEND below, so a failed quote
@@ -4616,8 +4753,8 @@ impl CxMailMcp {
             // rejected by `validate_layout` at the top of this handler.
             _ => render_body(&body, params.is_html),
         };
-        if let Some(sig) = signature {
-            html_body = append_signature(&html_body, &sig);
+        if let Some(ref sig) = resolved_sig {
+            html_body = append_signature(&html_body, &sig.html);
         }
         if let Some((ref quote_html, _)) = quoted {
             html_body.push_str(quote_html);
@@ -4795,16 +4932,16 @@ impl CxMailMcp {
             format!(" with {} attachments", attachments_count)
         };
         Ok(CallToolResult::success(vec![Content::text(format!(
-            "Draft saved to {} (UID {}) for {}{} — draft_id {} (address later edits by draft_id; the UID changes on every save){}{}{}{}{}{}{}{}",
+            "Draft saved to {} (UID {}) for {}{} — draft_id {} (address later edits by draft_id; the UID changes on every save){}{}{}{}{}{}{}{}{}",
             drafts_folder, uid, account.email, suffix, draft_id, quote_note, layout_note,
-            dash_note, weekday_note, pinned_note, writer_note, from_note,
+            dash_note, weekday_note, pinned_note, writer_note, from_note, sig_note,
             open_draft_note(&draft_id)
         ))]))
     }
 
     #[tool(
         name = "edit_draft",
-        description = "ITERATING ON A DRAFT: always use this tool — never call compose_draft a second time for an email you already drafted, which leaves the earlier draft behind as a duplicate. Before writing the new body, re-read the draft as it stands NOW (preview_email_html for designed HTML, read_email for prose) and build your change on top of THAT text — the user may have edited it in the compose window since you wrote it, and rebuilding from your own previous body silently discards their edits. UIDs are NOT stable across edits: this tool deletes and re-appends (the result line prints the new UID), and the user saving in compose does the same, so a UID you are holding from an earlier call may already be gone — if it is not found, search the Drafts folder by subject, take the newest UID, and confirm it with preview_email_html (a stale local search row fails that fetch). Replace an existing draft with an updated version. Deletes the old draft and creates a new one. Supports an HTML body for formatting (set is_html=true whenever you write HTML tags) and optional file attachments (replaces any prior attachments). Optional `cc` and `bcc` recipient lists are supported (BCC recipients are hidden from other recipients); pass the full intended cc/bcc each call since this replaces the draft. Plain prose plus simple markup (<strong>, <ul><li>, links, headings) is the norm — omit `layout` for it: it survives CXMail's compose editor fine and the draft stays fully editable. For a genuinely designed email you MUST set `layout`: \"rich\" for hand-built inline-styled HTML (the user can still retype text in place, but the structure is locked), \"card\" only for standalone marketing-style mail (in ordinary correspondence Gmail folds a card behind \"Show trimmed content\"). Omitting `layout` on designed HTML gets its tables, <div>s and inline styles FLATTENED when the user opens the draft in compose — only the text survives, as bare paragraphs — so build bullets as real <ul> lists, never as table rows. Unknown layout values are rejected. Styling MUST be inline (style attributes) — <style> blocks and CSS classes do not render in email. Verify the stored markup afterwards with preview_email_html. IMPORTANT: do NOT include a closing/sign-off (e.g., 'Best, Chris', 'Thanks,', 'Regards,') in the body — the user's saved signature is automatically appended below the styled block. End the body with the last sentence of your message. REPLIES: pass `reply_to_folder` + `reply_to_uid` (both printed by read_email / search_emails / read_thread) — that is the default and most reliable way to thread and quote; `reply_to_message_id` is a fallback for when you only have the ID. The original is quoted automatically BELOW your signature, Gmail-style — write only the new reply prose and NEVER paste thread history into `body` (doing so puts the signature below the quote). quote_original=false opts out. If the quote cannot be built this tool returns an error naming the reason, leaving the existing draft untouched. WRITING DELEGATION: pass `instruction` instead of `body` to have a local model write the prose (Antigravity CLI, default gemini-3.7-flash-high) in the user's voice, on-device; the generated text is echoed back in the result for review."
+        description = "ITERATING ON A DRAFT: always use this tool — never call compose_draft a second time for an email you already drafted, which leaves the earlier draft behind as a duplicate. Before writing the new body, re-read the draft as it stands NOW (preview_email_html for designed HTML, read_email for prose) and build your change on top of THAT text — the user may have edited it in the compose window since you wrote it, and rebuilding from your own previous body silently discards their edits. UIDs are NOT stable across edits: this tool deletes and re-appends (the result line prints the new UID), and the user saving in compose does the same, so a UID you are holding from an earlier call may already be gone — if it is not found, search the Drafts folder by subject, take the newest UID, and confirm it with preview_email_html (a stale local search row fails that fetch). Replace an existing draft with an updated version. Deletes the old draft and creates a new one. Supports an HTML body for formatting (set is_html=true whenever you write HTML tags) and optional file attachments (replaces any prior attachments). Optional `cc` and `bcc` recipient lists are supported (BCC recipients are hidden from other recipients); pass the full intended cc/bcc each call since this replaces the draft. Plain prose plus simple markup (<strong>, <ul><li>, links, headings) is the norm — omit `layout` for it: it survives CXMail's compose editor fine and the draft stays fully editable. For a genuinely designed email you MUST set `layout`: \"rich\" for hand-built inline-styled HTML (the user can still retype text in place, but the structure is locked), \"card\" only for standalone marketing-style mail (in ordinary correspondence Gmail folds a card behind \"Show trimmed content\"). Omitting `layout` on designed HTML gets its tables, <div>s and inline styles FLATTENED when the user opens the draft in compose — only the text survives, as bare paragraphs — so build bullets as real <ul> lists, never as table rows. Unknown layout values are rejected. Styling MUST be inline (style attributes) — <style> blocks and CSS classes do not render in email. Verify the stored markup afterwards with preview_email_html. SIGNATURES: check `list_accounts` to see each account's contextual signature defaults (`new`, `reply`, `styled`) and named presets. When a signature will be appended for this context, do NOT include a closing/sign-off (e.g., 'Best, Chris', 'Thanks,', 'Regards,') in `body` — adding one duplicates the signature. For `layout: \"rich\"` / `\"card\"`, signatures default to NONE (unless configured otherwise or overridden via `signature`), so design any footer/sign-off inside your HTML. Pass `signature: \"none\"` to suppress, or a preset name (e.g. \"Full\", \"Short\") to choose a specific signature. REPLIES: pass `reply_to_folder` + `reply_to_uid` (both printed by read_email / search_emails / read_thread) — that is the default and most reliable way to thread and quote; `reply_to_message_id` is a fallback for when you only have the ID. The original is quoted automatically BELOW your signature, Gmail-style — write only the new reply prose and NEVER paste thread history into `body` (doing so puts the signature below the quote). quote_original=false opts out. If the quote cannot be built this tool returns an error naming the reason, leaving the existing draft untouched. WRITING DELEGATION: pass `instruction` instead of `body` to have a local model write the prose (Antigravity CLI, default gemini-3.7-flash-high) in the user's voice, on-device; the generated text is echoed back in the result for review."
     )]
     async fn edit_draft(
         &self,
@@ -4834,9 +4971,30 @@ impl CxMailMcp {
             AuthoredSource::Explicit(body) => (body, String::new()),
             AuthoredSource::Generated { instruction, model } => {
                 params.is_html = Some(false);
-                let rewrite_source = {
+                let (rewrite_source, will_append_signature) = {
                     let conn = self.open_db()?;
                     let account = self.get_account(&conn, &params.account_id)?;
+                    let target = resolve_reply_target(
+                        params.reply_to_folder.as_deref(),
+                        params.reply_to_uid,
+                        params.reply_to_message_id.as_deref(),
+                    )?;
+                    let from_addr = resolve_draft_from(
+                        &conn,
+                        &account,
+                        params.from.as_deref(),
+                        target.as_ref(),
+                        current_draft_from_address(&conn, &account, &edit_target).as_deref(),
+                    )?;
+                    let ctx = signature_context(params.layout.as_deref(), target.is_some());
+                    let will_sig = resolve_draft_signature(
+                        &conn,
+                        &params.account_id,
+                        &from_addr,
+                        ctx,
+                        params.signature.as_deref(),
+                    )?
+                    .is_some();
                     let drafts_folder = db::folders::folder_for_account(
                         &conn,
                         &account.id,
@@ -4858,11 +5016,12 @@ impl CxMailMcp {
                         }
                         EditTarget::ByUid(uid) => (drafts_folder, *uid),
                     };
-                    db::messages::get_body(&conn, &params.account_id, &folder, uid)
+                    let cached = db::messages::get_body(&conn, &params.account_id, &folder, uid)
                         .ok()
                         .flatten()
                         .and_then(|b| b.plain_text)
-                        .filter(|t| !t.trim().is_empty())
+                        .filter(|t| !t.trim().is_empty());
+                    (cached, will_sig)
                 };
                 let Some(rewrite_source) = rewrite_source else {
                     return Err(McpError::invalid_params(
@@ -4884,6 +5043,7 @@ impl CxMailMcp {
                         params.reply_to_folder.as_deref(),
                         params.reply_to_uid,
                         Some(rewrite_source),
+                        will_append_signature,
                     )
                     .await?;
                 let note = format!(
@@ -4930,6 +5090,19 @@ impl CxMailMcp {
             current_draft_from_address(&conn, &account, &edit_target).as_deref(),
         )?;
         let from_note = send_as_note(&from_addr, params.from.is_some());
+        let sig_context = signature_context(params.layout.as_deref(), target.is_some());
+        let resolved_sig = resolve_draft_signature(
+            &conn,
+            &params.account_id,
+            &from_addr,
+            sig_context,
+            params.signature.as_deref(),
+        )?;
+        let sig_note = signature_note(
+            resolved_sig.as_ref(),
+            sig_context,
+            params.signature.as_deref(),
+        );
 
         // Threading + quoted history, built before the drafts-folder session
         // opens (the IMAP fallback runs its own short-lived connection).
@@ -5058,7 +5231,6 @@ impl CxMailMcp {
                 .ok()
                 .flatten()
                 .is_some();
-        let signature = signature_for_send_as(&conn, &params.account_id, &from_addr);
 
         // ── IMAP — releases the claim on any failure ────────────────────
         let imap_outcome: Result<
@@ -5151,8 +5323,8 @@ impl CxMailMcp {
                 // rejected by `validate_layout` at the top of this handler.
                 _ => render_body(&body, params.is_html),
             };
-            if let Some(ref sig) = signature {
-                html_body = append_signature(&html_body, sig);
+            if let Some(ref sig) = resolved_sig {
+                html_body = append_signature(&html_body, &sig.html);
             }
             if let Some((ref quote_html, _)) = quoted {
                 html_body.push_str(quote_html);
@@ -5377,7 +5549,7 @@ impl CxMailMcp {
             String::new()
         };
         Ok(CallToolResult::success(vec![Content::text(format!(
-            "Draft UID {} replaced with UID {} in {} for {}{} — draft_id {}{}{}{}{}{}{}{}{}{}{}{}",
+            "Draft UID {} replaced with UID {} in {} for {}{} — draft_id {}{}{}{}{}{}{}{}{}{}{}{}{}",
             target_uid,
             new_uid,
             drafts_folder,
@@ -5394,6 +5566,7 @@ impl CxMailMcp {
             pinned_note,
             writer_note,
             from_note,
+            sig_note,
             open_draft_note(&draft_id)
         ))]))
     }
@@ -9252,6 +9425,183 @@ mod tests {
             signature_for_send_as(&conn, "acct", &blank).as_deref(),
             Some("<p>account sig</p>")
         );
+    }
+
+    #[test]
+    fn contextual_signature_resolution_and_notes() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        db::schema::initialize(&conn).unwrap();
+        conn.execute(
+            "INSERT INTO accounts (id, email, provider, imap_host, smtp_host)
+             VALUES ('acct', 'me@example.com', 'imap', 'h', 'h')",
+            [],
+        )
+        .unwrap();
+
+        let full = db::signatures::upsert(
+            &conn,
+            None,
+            "acct",
+            None,
+            "Full",
+            "<p>Best,<br>Chris — CEO</p>",
+        )
+        .unwrap();
+        let short = db::signatures::upsert(
+            &conn,
+            None,
+            "acct",
+            None,
+            "Short",
+            "<p>— Chris</p>",
+        )
+        .unwrap();
+        db::signatures::set_default(
+            &conn,
+            "acct",
+            0,
+            db::signatures::SignatureContext::New,
+            Some(full.id),
+        )
+        .unwrap();
+        db::signatures::set_default(
+            &conn,
+            "acct",
+            0,
+            db::signatures::SignatureContext::Reply,
+            Some(short.id),
+        )
+        .unwrap();
+        db::signatures::set_default(
+            &conn,
+            "acct",
+            0,
+            db::signatures::SignatureContext::Styled,
+            None,
+        )
+        .unwrap();
+
+        let primary = db::identities::SendAsAddress {
+            account_id: "acct".into(),
+            email: "me@example.com".into(),
+            display_name: Some("Chris".into()),
+            signature_html: None,
+            is_primary: true,
+            identity_id: None,
+            from_sent: false,
+        };
+
+        // Context mapping: layout overrides reply
+        assert_eq!(
+            signature_context(None, false),
+            db::signatures::SignatureContext::New
+        );
+        assert_eq!(
+            signature_context(None, true),
+            db::signatures::SignatureContext::Reply
+        );
+        assert_eq!(
+            signature_context(Some("rich"), true),
+            db::signatures::SignatureContext::Styled
+        );
+        assert_eq!(
+            signature_context(Some("card"), false),
+            db::signatures::SignatureContext::Styled
+        );
+
+        // Auto resolution per context
+        let new_sig = resolve_draft_signature(
+            &conn,
+            "acct",
+            &primary,
+            db::signatures::SignatureContext::New,
+            None,
+        )
+        .unwrap()
+        .expect("new default");
+        assert_eq!(new_sig.name, "Full");
+        assert_eq!(
+            signature_note(Some(&new_sig), db::signatures::SignatureContext::New, None),
+            ""
+        );
+
+        let reply_sig = resolve_draft_signature(
+            &conn,
+            "acct",
+            &primary,
+            db::signatures::SignatureContext::Reply,
+            None,
+        )
+        .unwrap()
+        .expect("reply default");
+        assert_eq!(reply_sig.name, "Short");
+
+        let styled_sig = resolve_draft_signature(
+            &conn,
+            "acct",
+            &primary,
+            db::signatures::SignatureContext::Styled,
+            None,
+        )
+        .unwrap();
+        assert!(styled_sig.is_none());
+        assert!(signature_note(None, db::signatures::SignatureContext::Styled, None)
+            .contains("skipped (styled layout default"));
+
+        // Explicit none & named overrides
+        let suppressed = resolve_draft_signature(
+            &conn,
+            "acct",
+            &primary,
+            db::signatures::SignatureContext::New,
+            Some("none"),
+        )
+        .unwrap();
+        assert!(suppressed.is_none());
+        assert!(signature_note(None, db::signatures::SignatureContext::New, Some("none"))
+            .contains("none (as requested)"));
+
+        let forced_on_styled = resolve_draft_signature(
+            &conn,
+            "acct",
+            &primary,
+            db::signatures::SignatureContext::Styled,
+            Some("short"),
+        )
+        .unwrap()
+        .expect("named override on styled");
+        assert_eq!(forced_on_styled.name, "Short");
+        assert!(signature_note(
+            Some(&forced_on_styled),
+            db::signatures::SignatureContext::Styled,
+            Some("short")
+        )
+        .contains("Short (as requested)"));
+
+        // Unknown preset fails fast
+        let err = resolve_draft_signature(
+            &conn,
+            "acct",
+            &primary,
+            db::signatures::SignatureContext::New,
+            Some("Nonexistent"),
+        )
+        .unwrap_err();
+        assert!(err.message.contains("Nothing was written"));
+        assert!(err.message.contains("Full"));
+        assert!(err.message.contains("Short"));
+
+        // compose_identity distinguishes New vs Reply
+        let id_new = compose_identity(&conn, "acct", None).unwrap();
+        assert_eq!(id_new["signature_name"], "Full");
+        assert!(id_new["html"]
+            .as_str()
+            .unwrap()
+            .contains("Chris — CEO"));
+
+        let id_reply = compose_identity(&conn, "acct", Some(("INBOX", 999))).unwrap();
+        assert_eq!(id_reply["signature_name"], "Short");
+        assert!(id_reply["html"].as_str().unwrap().contains("— Chris"));
     }
 
     /// T207's done-criterion, end to end through the MCP's own resolver: a

@@ -3107,7 +3107,27 @@ fn load_account_identity(
     let display_name = matching
         .and_then(|i| i.display_name.clone())
         .or_else(|| account.display_name.clone());
-    let signature = matching.and_then(|i| i.signature_html.clone());
+    let send_as = identities::send_as_addresses(
+        conn,
+        &account.id,
+        &account.email,
+        account.display_name.as_deref(),
+    )
+    .ok()
+    .and_then(|list| list.into_iter().find(|a| a.is_primary));
+    let signature = match send_as {
+        Some(ref primary) => crate::db::signatures::resolve(
+            conn,
+            &account.id,
+            primary,
+            crate::db::signatures::SignatureContext::New,
+            crate::db::signatures::SignatureSelection::Auto,
+        )
+        .ok()
+        .flatten()
+        .map(|s| s.html),
+        None => matching.and_then(|i| i.signature_html.clone()),
+    };
     Ok((display_name, signature))
 }
 

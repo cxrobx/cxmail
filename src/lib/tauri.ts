@@ -38,6 +38,10 @@ import type {
   Identity,
   SendAsAddress,
   SendAsSuggestion,
+  SignatureContext,
+  SignaturePreset,
+  SignatureAccountConfig,
+  ResolvedSignatureResponse,
   CalendarEvent,
   CalendarConnection,
   CalendarEventInput,
@@ -604,6 +608,46 @@ export const api = {
       invoke<void>("update_identity", { identity }),
     delete: (id: number) =>
       invoke<void>("delete_identity", { id }),
+  },
+  signatures: {
+    list: (accountId: string) =>
+      invoke<SignatureAccountConfig>("list_signatures", { accountId }),
+    upsert: (params: {
+      id?: number | null;
+      accountId: string;
+      identityId?: number | null;
+      name: string;
+      html: string;
+    }) =>
+      invoke<SignaturePreset>("upsert_signature", {
+        id: params.id ?? null,
+        accountId: params.accountId,
+        identityId: params.identityId ?? null,
+        name: params.name,
+        html: params.html,
+      }),
+    delete: (id: number) =>
+      invoke<void>("delete_signature", { id }),
+    setDefault: (params: {
+      accountId: string;
+      identityId: number;
+      context: SignatureContext;
+      signatureId: number | null;
+      inherit?: boolean;
+    }) =>
+      invoke<void>("set_signature_default", {
+        accountId: params.accountId,
+        identityId: params.identityId,
+        context: params.context,
+        signatureId: params.signatureId,
+        inherit: params.inherit ?? false,
+      }),
+    resolve: (accountId: string, fromEmail: string | null, context: SignatureContext) =>
+      invoke<ResolvedSignatureResponse>("resolve_signature", {
+        accountId,
+        fromEmail,
+        context,
+      }),
   },
   calendar: {
     getEvents: (accountId: string, folder: string, uid: number) =>

@@ -49,6 +49,10 @@ export function buildDraftComposeProps(
     // save silently rewrites the From. `resolveFrom` ignores an address the
     // account cannot send as, so a stale one degrades to the primary.
     fromAddress: detail.from_email || undefined,
+    // Distinguish drafts CXMail itself saved (possibly with no signature) from
+    // foreign drafts (e.g. Gmail-authored) so reopening never re-injects a
+    // signature the user or MCP intentionally omitted.
+    isCxMailDraft: Boolean(detail.message_id?.toLowerCase().includes("@cxmail.app")),
   };
 }
 

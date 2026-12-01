@@ -1,7 +1,7 @@
 use chrono::{DateTime, FixedOffset, Utc};
 use rusqlite::{Connection, Result};
 
-const CURRENT_VERSION: i32 = 67;
+const CURRENT_VERSION: i32 = 68;
 
 /// Initialize the database, creating tables if needed and running migrations.
 pub fn initialize(conn: &Connection) -> Result<()> {
@@ -233,6 +233,9 @@ pub fn initialize(conn: &Connection) -> Result<()> {
     }
     if version < 67 {
         migrate_v67_campaigns(conn)?;
+    }
+    if version < 68 {
+        super::signatures::migrate_v68(conn)?;
     }
 
     set_schema_version(conn, CURRENT_VERSION)?;
@@ -2740,7 +2743,7 @@ mod tests {
         let conn = Connection::open_in_memory().unwrap();
         initialize(&conn).unwrap();
         super::migrate_v67_campaigns(&conn).unwrap(); // idempotent
-        assert_eq!(get_schema_version(&conn).unwrap(), 67);
+        assert_eq!(get_schema_version(&conn).unwrap(), super::CURRENT_VERSION);
         conn.execute(
             "INSERT INTO accounts (id, email, provider, imap_host, smtp_host)
              VALUES ('a', 'a@x.example', 'gmail', 'i', 's')",

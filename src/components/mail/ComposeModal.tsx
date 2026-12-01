@@ -6,7 +6,17 @@ import Image from "@tiptap/extension-image";
 import { api } from "@/lib/tauri";
 import { useAccountStore } from "@/stores/accountStore";
 import { useMailStore } from "@/stores/mailStore";
-import type { ContactResult, OutgoingEmail, OutgoingAttachment, EmailTemplate, SavedDraftRef, McpActivity, SendAsAddress } from "@/types/email";
+import type {
+  ContactResult,
+  OutgoingEmail,
+  OutgoingAttachment,
+  EmailTemplate,
+  SavedDraftRef,
+  McpActivity,
+  SendAsAddress,
+  SignatureContext,
+  SignaturePreset,
+} from "@/types/email";
 import {
   fromOptions,
   primaryOnly,
@@ -39,6 +49,7 @@ import {
   Sparkles,
   Maximize2,
   Check,
+  PenLine,
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { cn, detectAttachmentMention, formatBytes, setEditorContent } from "@/lib/utils";
@@ -55,7 +66,12 @@ import { toLocalDateTimeInput } from "@/lib/dateInput";
 import AIWritingMenu from "./AIWritingMenu";
 import LinkButton from "./LinkButton";
 import { ComposeShortcuts, isLinkShortcut } from "@/lib/composeShortcuts";
-import { isEmptyEditorHtml, placeSignature, recoverForeignDraftHtml } from "@/lib/draftRecovery";
+import {
+  hasStyledHtmlBlock,
+  isEmptyEditorHtml,
+  placeSignature,
+  recoverForeignDraftHtml,
+} from "@/lib/draftRecovery";
 import { draftConflictTarget } from "@/lib/draftConflict";
 import { fetchDraftReload } from "@/lib/draftReload";
 import AIAssistPanel, { type AssistLaunch } from "./AIAssistPanel";
@@ -97,6 +113,8 @@ interface ComposeModalProps {
   replyContext?: { accountId: string; folder: string; uid: number };
   suggestedReplyText?: string;
   draftContext?: { accountId: string; folder: string; uid: number };
+  /** True when reopening a draft whose Message-ID was minted by CXMail (`@cxmail.app`). */
+  isCxMailDraft?: boolean;
   /** Visual surface for the modal. "docked" = bottom-right card (default),
    * "windowed" = body chrome only (FloatingWindow wraps it),
    * "inline" = bordered card embedded in another component (e.g., ReadingPane). */
@@ -132,6 +150,28 @@ function htmlToText(html: string): string {
   const tmp = document.createElement("div");
   tmp.innerHTML = html;
   return tmp.textContent || "";
+}
+
+function normalizedSigText(html: string): string {
+  return htmlToText(html).replace(/\s+/g, "");
+}
+
+/** Check whether the editor HTML currently holds a signature block, and match it
+ * against known presets so the Compose signature pill reflects the real preset name. */
+function detectEditorSignature(
+  editorHtml: string,
+  presets: SignaturePreset[],
+  fallbackName: string | null,
+): { present: boolean; label: string | null } {
+  const doc = new DOMParser().parseFromString(`<body>${editorHtml}</body>`, "text/html");
+  const sigNode = doc.body.querySelector("div[data-cx-signature], div.email-signature");
+  if (!sigNode) return { present: false, label: null };
+  const sigText = (sigNode.textContent || "").replace(/\s+/g, "");
+  if (sigText) {
+    const matched = presets.find((p) => normalizedSigText(p.html) === sigText);
+    if (matched) return { present: true, label: matched.name };
+  }
+  return { present: true, label: fallbackName || "Signature" };
 }
 
 function getPlainBody(editor: ReturnType<typeof useEditor> | null): string {
@@ -170,6 +210,7 @@ export default function ComposeModal({
   replyContext,
   suggestedReplyText,
   draftContext,
+  isCxMailDraft,
   composeSurface = "docked",
   onPopOut,
   onDraftRefChange,
@@ -279,9 +320,29 @@ export default function ComposeModal({
   const [templateName, setTemplateName] = useState("");
   const [isSuggestingSubject, setIsSuggestingSubject] = useState(false);
   const [signatureHtml, setSignatureHtml] = useState<string | null>(null);
+  const [signaturePresets, setSignaturePresets] = useState<SignaturePreset[]>([]);
+  const [activeSignatureName, setActiveSignatureName] = useState<string | null>(null);
+  const [showSignatureMenu, setShowSignatureMenu] = useState(false);
+  const signatureMenuRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    if (!showSignatureMenu) return;
+    const onDown = (e: MouseEvent) => {
+      if (signatureMenuRef.current && !signatureMenuRef.current.contains(e.target as Node)) {
+        setShowSignatureMenu(false);
+      }
+    };
+    window.addEventListener("mousedown", onDown);
+    return () => window.removeEventListener("mousedown", onDown);
+  }, [showSignatureMenu]);
   const [saveStatus, setSaveStatus] = useState<"idle" | "saving" | "saved" | "error">("idle");
   const [lastSavedAt, setLastSavedAt] = useState<Date | null>(null);
   const [showFromMenu, setShowFromMenu] = useState(false);
+
+  const composeSigContext: SignatureContext = useMemo(() => {
+    if (defaultBody && hasStyledHtmlBlock(defaultBody)) return "styled";
+    if (mode !== "new" || !!replyContext || !!inReplyTo) return "reply";
+    return "new";
+  }, [defaultBody, inReplyTo, mode, replyContext]);
 
   const latestDraftRef = useRef<{ outgoing: OutgoingEmail; editorText: string } | null>(null);
   const initialDraftSnapshotRef = useRef<string | null>(null);
@@ -289,6 +350,11 @@ export default function ComposeModal({
   // signatureLoaded must be state so the insertion effect re-runs even when no signature exists.
   const [signatureLoaded, setSignatureLoaded] = useState(false);
   const signatureInsertedRef = useRef(false);
+  const userClearedSignatureRef = useRef(false);
+  const signaturePresetsRef = useRef<SignaturePreset[]>(signaturePresets);
+  signaturePresetsRef.current = signaturePresets;
+  const activeSignatureNameRef = useRef<string | null>(activeSignatureName);
+  activeSignatureNameRef.current = activeSignatureName;
   const didInitRef = useRef(false);
   // Captures the original AI-generated reply so we can log (draft, sent) pairs for edit-learning.
   const aiDraftRef = useRef<string | null>(suggestedReplyText ?? null);
@@ -336,9 +402,49 @@ export default function ComposeModal({
     setTrackOpens(trackingServiceConfigured && !!fromAccount?.track_opens_enabled);
   }, [resolvedAccountId, trackingServiceConfigured, fromAccount?.track_opens_enabled]);
 
-  // Load the account's send-as addresses, the reply default, and the signature
-  // that belongs to the resulting From — in ONE effect, and all of it before
-  // `signatureLoaded` flips.
+  /** Resolve contextual signature + available presets via the Rust resolver,
+   * with graceful fallback to legacy `identities` when mocked in older tests. */
+  const resolveContextualSignature = useCallback(
+    async (
+      accountId: string,
+      address: SendAsAddress | undefined,
+      ctx: SignatureContext,
+    ): Promise<{ html: string | null; name: string | null; presets: SignaturePreset[] }> => {
+      if (typeof api.signatures?.resolve === "function") {
+        try {
+          const resp = await api.signatures.resolve(accountId, address?.email ?? null, ctx);
+          if (resp && typeof resp === "object" && "resolved" in resp) {
+            return {
+              html: resp.resolved?.html ?? null,
+              name: resp.resolved?.name ?? null,
+              presets: Array.isArray(resp.presets) ? resp.presets : [],
+            };
+          }
+        } catch (e) {
+          console.error("Failed to resolve contextual signature:", e);
+        }
+      }
+      // Legacy fallback: styled layouts still skip signatures by default.
+      if (ctx === "styled") return { html: null, name: null, presets: [] };
+      if (address?.signature_html?.trim()) {
+        return { html: address.signature_html, name: "Default", presets: [] };
+      }
+      const identities = await Promise.resolve(api.identities?.list?.(accountId)).catch(() => []);
+      const fallback = Array.isArray(identities)
+        ? identities.find((i) => i.is_default) ?? identities[0]
+        : undefined;
+      return {
+        html: fallback?.signature_html || null,
+        name: fallback?.signature_html ? "Default" : null,
+        presets: [],
+      };
+    },
+    [],
+  );
+
+  // Load the account's send-as addresses, the reply default, and the contextual
+  // signature that belongs to the resulting From — in ONE effect, and all of it
+  // before `signatureLoaded` flips.
   //
   // The ordering is the point: the signature is inserted exactly once
   // (`signatureInsertedRef`), so an alias's signature that arrives after that
@@ -350,9 +456,8 @@ export default function ComposeModal({
     let cancelled = false;
     (async () => {
       try {
-        const [sendAs, identities, replyFrom] = await Promise.all([
+        const [sendAs, replyFrom] = await Promise.all([
           Promise.resolve(api.identities.listSendAs(accountId)).catch(() => [] as SendAsAddress[]),
-          api.identities.list(accountId).catch(() => []),
           // Only for the account the original actually arrived on: another
           // account's aliases say nothing about who this reply is from.
           replyContextRef.current && replyContextRef.current.accountId === accountId
@@ -379,15 +484,13 @@ export default function ComposeModal({
         const account = accounts.find((a) => a.id === accountId);
         const pool = addresses.length > 0 ? addresses : account ? primaryOnly(account) : [];
         const effective = resolveFrom(pool, accountId, fromAddressOverrideRef.current, replyEmail);
-        // An alias with no signature of its own inherits the account's rather
-        // than sending unsigned — mirrors `signature_for_send_as` in the MCP.
-        const accountDefault = Array.isArray(identities)
-          ? identities.find((i) => i.is_default) ?? identities[0]
-          : undefined;
-        const sig = effective?.signature_html?.trim()
-          ? effective.signature_html
-          : accountDefault?.signature_html;
-        if (sig) setSignatureHtml(sig);
+        const resolved = await resolveContextualSignature(accountId, effective, composeSigContext);
+        if (cancelled) return;
+        setSignaturePresets(resolved.presets);
+        if (resolved.html) {
+          setSignatureHtml(resolved.html);
+          setActiveSignatureName(resolved.name);
+        }
       } catch (e) {
         console.error("Failed to load send-as addresses:", e);
       } finally {
@@ -401,6 +504,20 @@ export default function ComposeModal({
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [resolvedAccountId]);
+
+  // Refresh available presets when signatures are edited in Settings while Compose is open.
+  useEffect(() => {
+    const onChanged = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ accountId?: string }>).detail;
+      const acct = resolvedAccountIdRef.current;
+      if (!acct || (detail?.accountId && detail.accountId !== acct)) return;
+      void resolveContextualSignature(acct, fromAddress, composeSigContext).then((res) => {
+        setSignaturePresets(res.presets);
+      });
+    };
+    window.addEventListener("cxmail:signatures-changed", onChanged);
+    return () => window.removeEventListener("cxmail:signatures-changed", onChanged);
+  }, [composeSigContext, fromAddress, resolveContextualSignature]);
 
   // Every OTHER account's send-as list, loaded once so the From menu can offer
   // their aliases too. Separate from the effect above because that one gates
@@ -567,6 +684,9 @@ export default function ComposeModal({
       signatureHtml,
       quotedHtml: quotedHtml ?? null,
       isDraft: !!draftContext,
+      rawHtml: defaultBody,
+      isCxMailDraft,
+      knownSignatureHtmls: signaturePresetsRef.current.map((p) => p.html),
     });
     if (placed !== null) {
       editor.commands.setContent(placed);
@@ -574,6 +694,15 @@ export default function ComposeModal({
       // (only meaningful when the body was empty — preserves caret position when
       // SmartReplies seeded a body).
       if (isEmptyEditorHtml(currentHtml)) editor.commands.focus("start");
+    }
+    const detected = detectEditorSignature(
+      placed ?? currentHtml,
+      signaturePresetsRef.current,
+      activeSignatureNameRef.current,
+    );
+    setActiveSignatureName(detected.label);
+    if (!detected.present) {
+      setSignatureHtml(null);
     }
     signatureInsertedRef.current = true;
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -585,6 +714,17 @@ export default function ComposeModal({
     const snapshot = () => {
       latestDraftRef.current = { outgoing: buildOutgoingEmail(), editorText: editor.getText() };
       didInitRef.current = true;
+      if (signatureInsertedRef.current) {
+        const html = editor.getHTML();
+        const hasSig =
+          html.includes('data-cx-signature="1"') ||
+          /class="[^"]*\bemail-signature\b[^"]*"/.test(html);
+        if (!hasSig && activeSignatureNameRef.current !== null) {
+          userClearedSignatureRef.current = true;
+          setActiveSignatureName(null);
+          setSignatureHtml(null);
+        }
+      }
     };
     snapshot();
     editor.on("update", snapshot);
@@ -1013,16 +1153,16 @@ export default function ComposeModal({
   };
 
   // Swap the signature in place — a surgical DOM edit of the existing
-  // [data-cx-signature] node. Do NOT re-run the insertion effect: it appends
-  // quotedBlock unconditionally and would duplicate the quote on replies.
-  // Shared by both From handlers below (the account switch and the plain
-  // address switch), because both change which signature belongs to the draft.
+  // [data-cx-signature] / .email-signature node. Do NOT re-run the insertion
+  // effect: it appends quotedBlock unconditionally and would duplicate the
+  // quote on replies. Shared by both From handlers and the Signature picker.
   const swapSignature = useCallback(
-    (newSig: string | null) => {
+    (newSig: string | null, newName?: string | null) => {
       setSignatureHtml(newSig);
+      setActiveSignatureName(newSig ? (newName ?? "Signature") : null);
       if (!editor) return;
       const doc = new DOMParser().parseFromString(editor.getHTML(), "text/html");
-      const sigNode = doc.querySelector("[data-cx-signature]");
+      const sigNode = doc.querySelector("div[data-cx-signature], div.email-signature");
       if (sigNode) {
         if (newSig) sigNode.innerHTML = newSig;
         else sigNode.remove();
@@ -1031,7 +1171,7 @@ export default function ComposeModal({
         block.setAttribute("data-cx-signature", "1");
         block.className = "email-signature";
         block.innerHTML = newSig;
-        const quote = doc.querySelector("[data-cx-quote]");
+        const quote = doc.querySelector("blockquote[data-cx-quote], blockquote.cx-quote");
         if (quote) quote.before(block);
         else doc.body.appendChild(block);
       }
@@ -1042,20 +1182,14 @@ export default function ComposeModal({
     [editor],
   );
 
-  /** The signature that belongs to one send-as address: its own, else the
-   * account's default identity signature. Mirrors the MCP's
-   * `signature_for_send_as` — an alias without one inherits rather than
-   * sending unsigned. */
-  const signatureForAddress = useCallback(
-    async (accountId: string, address: SendAsAddress | undefined): Promise<string | null> => {
-      if (address?.signature_html?.trim()) return address.signature_html;
-      const identities = await api.identities.list(accountId).catch(() => []);
-      const fallback = Array.isArray(identities)
-        ? identities.find((i) => i.is_default) ?? identities[0]
-        : undefined;
-      return fallback?.signature_html || null;
+  const handleSelectSignature = useCallback(
+    (preset: SignaturePreset | null) => {
+      setShowSignatureMenu(false);
+      userClearedSignatureRef.current = preset === null;
+      swapSignature(preset ? preset.html : null, preset ? preset.name : null);
+      scheduleAutosave();
     },
-    [],
+    [scheduleAutosave, swapSignature],
   );
 
   // Switch the From account: swap the signature in place and migrate any
@@ -1087,7 +1221,11 @@ export default function ComposeModal({
         const chosen = addressEmail
           ? addresses.find((a) => sameAddress(a.email, addressEmail))
           : addresses.find((a) => a.is_primary);
-        swapSignature(await signatureForAddress(newId, chosen));
+        const resolved = await resolveContextualSignature(newId, chosen, composeSigContext);
+        setSignaturePresets(resolved.presets);
+        if (!userClearedSignatureRef.current) {
+          swapSignature(resolved.html, resolved.name);
+        }
       } catch (e) {
         console.error("Failed to swap signature for From change:", e);
       }
@@ -1122,7 +1260,13 @@ export default function ComposeModal({
       // account has a signature), so the migrated draft reappears promptly.
       scheduleAutosave();
     },
-    [resolvedAccountId, scheduleAutosave, signatureForAddress, swapSignature],
+    [
+      composeSigContext,
+      resolveContextualSignature,
+      resolvedAccountId,
+      scheduleAutosave,
+      swapSignature,
+    ],
   );
 
   /**
@@ -1145,18 +1289,27 @@ export default function ComposeModal({
       setFromAddressOverride(address.email);
       fromAddressOverrideRef.current = address.email;
       try {
-        swapSignature(await signatureForAddress(address.account_id, address));
+        const resolved = await resolveContextualSignature(
+          address.account_id,
+          address,
+          composeSigContext,
+        );
+        setSignaturePresets(resolved.presets);
+        if (!userClearedSignatureRef.current) {
+          swapSignature(resolved.html, resolved.name);
+        }
       } catch (e) {
         console.error("Failed to swap signature for From address change:", e);
       }
       scheduleAutosave();
     },
     [
+      composeSigContext,
       fromAddress?.email,
       handleFromChange,
+      resolveContextualSignature,
       resolvedAccountId,
       scheduleAutosave,
-      signatureForAddress,
       swapSignature,
     ],
   );
@@ -1928,6 +2081,80 @@ export default function ComposeModal({
                     Save as template
                   </button>
                 )}
+              </div>
+            )}
+          </div>
+          <div className="relative" ref={signatureMenuRef}>
+            <button
+              type="button"
+              onClick={() => {
+                setShowTemplateMenu(false);
+                setShowSignatureMenu((v) => !v);
+              }}
+              aria-label="Signature"
+              aria-expanded={showSignatureMenu}
+              title={activeSignatureName ? `Signature: ${activeSignatureName}` : "No signature"}
+              className={cn(
+                "flex items-center gap-1 rounded-md px-2 py-1.5 text-xs transition-colors",
+                activeSignatureName
+                  ? "text-content-secondary hover:bg-surface hover:text-content"
+                  : "text-content-muted hover:bg-surface hover:text-content-secondary",
+              )}
+            >
+              <PenLine className="h-3.5 w-3.5 shrink-0" />
+              <span className="max-w-[88px] truncate">
+                {activeSignatureName ?? "No sig"}
+              </span>
+            </button>
+            {showSignatureMenu && (
+              <div
+                role="menu"
+                aria-label="Signature options"
+                className="absolute bottom-full left-0 z-50 mb-1 w-52 rounded-lg border border-border bg-base-solid p-1 shadow-xl"
+              >
+                <div className="px-2 py-1.5 text-xs font-medium text-content-muted">
+                  Signature
+                </div>
+                <button
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked={activeSignatureName === null}
+                  onClick={() => handleSelectSignature(null)}
+                  className="flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-sm text-content-secondary hover:bg-surface hover:text-content"
+                >
+                  <span className="truncate">No signature</span>
+                  {activeSignatureName === null && (
+                    <Check className="h-3.5 w-3.5 shrink-0 text-accent" />
+                  )}
+                </button>
+                {signaturePresets.map((preset) => {
+                  const selected = activeSignatureName === preset.name;
+                  return (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={selected}
+                      onClick={() => handleSelectSignature(preset)}
+                      className="flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-sm text-content-secondary hover:bg-surface hover:text-content"
+                    >
+                      <span className="truncate">{preset.name}</span>
+                      {selected && <Check className="h-3.5 w-3.5 shrink-0 text-accent" />}
+                    </button>
+                  );
+                })}
+                <div className="my-1 border-t border-border" />
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowSignatureMenu(false);
+                    useUIStore.getState().setSettingsOpen(true);
+                  }}
+                  className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-xs text-content-muted hover:bg-surface hover:text-content"
+                >
+                  <PenLine className="h-3 w-3 shrink-0" />
+                  Manage signatures…
+                </button>
               </div>
             )}
           </div>

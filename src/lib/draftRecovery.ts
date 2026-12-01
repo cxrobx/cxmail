@@ -158,13 +158,21 @@ export function isEmptyEditorHtml(html: string): boolean {
   return !html || html === "<p></p>" || html.trim() === "";
 }
 
+export function hasStyledHtmlBlock(html: string): boolean {
+  return /\bcx-html-block\b/.test(html);
+}
+
 /**
  * The compose window's one-time signature step, as a pure function: the HTML
  * to load into the editor, or null to leave it alone.
  *
  * - already marked → null (a CXMail draft reopened in CXMail)
- * - a reopened draft that still holds the signature → re-mark it, or leave it
- *   (T186: appending here is what produced two signatures)
+ * - a reopened draft carrying a pre-existing styled HTML block (`cx-html-block`
+ *   in `rawHtml`, before foreign-draft table recovery) → null
+ * - a reopened draft that still holds any known signature → re-mark it, or leave
+ *   it (T186: appending here is what produced two signatures)
+ * - a CXMail-authored draft saved without a signature (e.g. `signature: "none"`
+ *   or removed in Compose) → null, so reopening never re-injects a signature
  * - otherwise append the signature, above the quoted history
  */
 export function placeSignature({
@@ -172,11 +180,20 @@ export function placeSignature({
   signatureHtml,
   quotedHtml,
   isDraft,
+  rawHtml,
+  isCxMailDraft,
+  knownSignatureHtmls,
 }: {
   currentHtml: string;
   signatureHtml: string | null;
   quotedHtml: string | null;
   isDraft: boolean;
+  /** Stored draft HTML before `recoverForeignDraftHtml` ran. */
+  rawHtml?: string;
+  /** True when the draft's Message-ID was minted by CXMail (`@cxmail.app`). */
+  isCxMailDraft?: boolean;
+  /** All signature presets configured for this account/alias, for claiming foreign-stripped copies. */
+  knownSignatureHtmls?: string[];
 }): string | null {
   if (
     currentHtml.includes('data-cx-signature="1"') ||
@@ -184,9 +201,24 @@ export function placeSignature({
   ) {
     return null;
   }
-  if (isDraft && signatureHtml) {
-    const claimed = claimExistingSignature(currentHtml, signatureHtml);
-    if (claimed.present) return claimed.html ?? null;
+  if (isDraft) {
+    if (rawHtml && hasStyledHtmlBlock(rawHtml)) {
+      return null;
+    }
+    const candidates: string[] = [];
+    if (signatureHtml) candidates.push(signatureHtml);
+    if (knownSignatureHtmls) {
+      for (const h of knownSignatureHtmls) {
+        if (h && !candidates.includes(h)) candidates.push(h);
+      }
+    }
+    for (const candidate of candidates) {
+      const claimed = claimExistingSignature(currentHtml, candidate);
+      if (claimed.present) return claimed.html ?? null;
+    }
+    if (isCxMailDraft || (rawHtml && hasCxMarkers(rawHtml))) {
+      return null;
+    }
   }
   const sigBlock = signatureHtml
     ? `<div data-cx-signature="1" class="email-signature">${signatureHtml}</div>`

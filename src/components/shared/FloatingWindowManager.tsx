@@ -58,6 +58,7 @@ export default function FloatingWindowManager() {
                   | { accountId: string; folder: string; uid: number }
                   | undefined)
               }
+              isCxMailDraft={w.props.isCxMailDraft as boolean | undefined}
               composeSurface="windowed"
               onDraftRefChange={(ref, aid) =>
                 setWindowKey(w.id, ref && aid ? draftWindowKey(aid, ref.folder, ref.uid) : null)

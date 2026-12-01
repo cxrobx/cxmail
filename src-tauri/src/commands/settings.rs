@@ -266,6 +266,110 @@ pub struct SendAsSuggestion {
     pub message_count: u32,
 }
 
+// ─── Contextual Signatures ────────────────────────────────────────────
+
+fn sanitize_signature_html(raw: &str) -> Result<String, AppError> {
+    let cleaned = crate::email::parser::sanitize_html(raw);
+    if cleaned.trim().is_empty() {
+        return Err(AppError::General(
+            "Signature content cannot be empty.".into(),
+        ));
+    }
+    Ok(cleaned)
+}
+
+#[tauri::command]
+pub async fn list_signatures(
+    state: State<'_, AppState>,
+    account_id: String,
+) -> Result<db::signatures::SignatureAccountConfig, AppError> {
+    let conn = state.db.safe_lock();
+    let _account = db::accounts::get_by_id(&conn, &account_id)?
+        .ok_or_else(|| AppError::NotFound("Account not found".to_string()))?;
+    db::signatures::get_account_config(&conn, &account_id)
+}
+
+#[tauri::command]
+pub async fn upsert_signature(
+    state: State<'_, AppState>,
+    id: Option<i64>,
+    account_id: String,
+    identity_id: Option<i64>,
+    name: String,
+    html: String,
+) -> Result<db::signatures::SignaturePreset, AppError> {
+    let sanitized = sanitize_signature_html(&html)?;
+    let conn = state.db.safe_lock();
+    let _account = db::accounts::get_by_id(&conn, &account_id)?
+        .ok_or_else(|| AppError::NotFound("Account not found".to_string()))?;
+    db::signatures::upsert(&conn, id, &account_id, identity_id, &name, &sanitized)
+}
+
+#[tauri::command]
+pub async fn delete_signature(state: State<'_, AppState>, id: i64) -> Result<(), AppError> {
+    let conn = state.db.safe_lock();
+    db::signatures::delete(&conn, id)
+}
+
+#[tauri::command]
+pub async fn set_signature_default(
+    state: State<'_, AppState>,
+    account_id: String,
+    identity_id: i64,
+    context: String,
+    signature_id: Option<i64>,
+    inherit: Option<bool>,
+) -> Result<(), AppError> {
+    let ctx = db::signatures::SignatureContext::parse(&context)?;
+    let conn = state.db.safe_lock();
+    let _account = db::accounts::get_by_id(&conn, &account_id)?
+        .ok_or_else(|| AppError::NotFound("Account not found".to_string()))?;
+    if inherit == Some(true) {
+        db::signatures::clear_alias_default(&conn, &account_id, identity_id, ctx)
+    } else {
+        db::signatures::set_default(&conn, &account_id, identity_id, ctx, signature_id)
+    }
+}
+
+/// Resolve the default signature and available presets for `(account, from, context)`.
+///
+/// Uses the exact same Rust resolver as MCP (`compose_draft` / `edit_draft` /
+/// `compose_identity`) so desktop compose and MCP never diverge.
+#[tauri::command]
+pub async fn resolve_signature(
+    state: State<'_, AppState>,
+    account_id: String,
+    from_email: Option<String>,
+    context: String,
+) -> Result<db::signatures::ResolvedSignatureResponse, AppError> {
+    let ctx = db::signatures::SignatureContext::parse(&context)?;
+    let conn = state.db.safe_lock();
+    let account = db::accounts::get_by_id(&conn, &account_id)?
+        .ok_or_else(|| AppError::NotFound("Account not found".to_string()))?;
+    let addresses = db::identities::send_as_addresses(
+        &conn,
+        &account.id,
+        &account.email,
+        account.display_name.as_deref(),
+    )?;
+    let from = db::identities::resolve_send_as(&addresses, from_email.as_deref())
+        .or_else(|_| db::identities::resolve_send_as(&addresses, None))?;
+    let resolved = db::signatures::resolve(
+        &conn,
+        &account.id,
+        &from,
+        ctx,
+        db::signatures::SignatureSelection::Auto,
+    )?;
+    let alias_id = if from.is_primary {
+        None
+    } else {
+        from.identity_id
+    };
+    let presets = db::signatures::list_for_address(&conn, &account.id, alias_id)?;
+    Ok(db::signatures::ResolvedSignatureResponse { resolved, presets })
+}
+
 // ─── Background Sync ─────────────────────────────────────────────────
 
 #[tauri::command]
@@ -336,5 +440,19 @@ mod tests {
             assert!(normalize_herdr_host(bad).is_err(), "{bad:?} should be refused");
         }
         assert!(normalize_herdr_host(&"a".repeat(256)).is_err());
+    }
+
+    #[test]
+    fn sanitize_signature_html_strips_scripts_and_rejects_empty() {
+        let cleaned = sanitize_signature_html(
+            "<p style=\"color:#333\">Best,<br>Chris</p><script>alert(1)</script><img src=x onerror=alert(2)>",
+        )
+        .unwrap();
+        assert!(cleaned.contains("Best,"));
+        assert!(!cleaned.contains("<script"));
+        assert!(!cleaned.contains("onerror"));
+
+        assert!(sanitize_signature_html("   ").is_err());
+        assert!(sanitize_signature_html("<script>alert(1)</script>").is_err());
     }
 }

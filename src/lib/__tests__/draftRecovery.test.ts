@@ -172,3 +172,67 @@ it("repairs a signature whose logo table and contact details were split", () => 
   expect(doc.querySelector("blockquote")?.textContent).toContain("Earlier message");
   expect(doc.body.textContent?.match(/chris@example.org/g)).toHaveLength(1);
 });
+
+describe("contextual signature reopen guards", () => {
+  it("does not inject a signature when reopening a styled HTML (cx-html-block) draft", () => {
+    const styled =
+      '<div class="cx-html-block"><table cellpadding="0"><tbody><tr><td><h1>Launch Invite</h1></td></tr></tbody></table></div>';
+    editor = new Editor({
+      element: document.createElement("div"),
+      extensions: EXTENSIONS,
+      content: recoverForeignDraftHtml(styled),
+    });
+    const placed = placeSignature({
+      currentHtml: editor.getHTML(),
+      signatureHtml: SIGNATURE,
+      quotedHtml: null,
+      isDraft: true,
+      rawHtml: styled,
+      isCxMailDraft: true,
+    });
+    expect(placed).toBeNull();
+  });
+
+  it("does not re-inject a signature into a CXMail draft saved without one", () => {
+    const plainNoSig = "<p>Quick note with no signature.</p>";
+    editor = new Editor({
+      element: document.createElement("div"),
+      extensions: EXTENSIONS,
+      content: recoverForeignDraftHtml(plainNoSig),
+    });
+    const placed = placeSignature({
+      currentHtml: editor.getHTML(),
+      signatureHtml: SIGNATURE,
+      quotedHtml: null,
+      isDraft: true,
+      rawHtml: plainNoSig,
+      isCxMailDraft: true,
+    });
+    expect(placed).toBeNull();
+  });
+
+  it("claims an existing non-default preset on a Gmail-saved draft via knownSignatureHtmls", () => {
+    const shortSig =
+      '<div><table><tbody><tr><td><strong>— Chris</strong></td></tr></tbody></table></div>';
+    const gmailWithShort = `<div dir="ltr"><p>Hi Dana,</p><div>${shortSig}</div></div><blockquote><p>Earlier.</p></blockquote>`;
+    editor = new Editor({
+      element: document.createElement("div"),
+      extensions: EXTENSIONS,
+      content: recoverForeignDraftHtml(gmailWithShort),
+    });
+    const placed = placeSignature({
+      currentHtml: editor.getHTML(),
+      signatureHtml: SIGNATURE,
+      quotedHtml: null,
+      isDraft: true,
+      rawHtml: gmailWithShort,
+      isCxMailDraft: false,
+      knownSignatureHtmls: [SIGNATURE, shortSig],
+    });
+    expect(placed).not.toBeNull();
+    const doc = new DOMParser().parseFromString(`<body>${placed}</body>`, "text/html");
+    expect(doc.querySelectorAll("div.email-signature")).toHaveLength(1);
+    expect(doc.querySelector("div.email-signature")?.textContent).toContain("— Chris");
+    expect(doc.body.textContent).not.toContain("Christopher Robinson");
+  });
+});

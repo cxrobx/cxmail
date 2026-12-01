@@ -465,6 +465,45 @@ export interface SendAsSuggestion {
   message_count: number;
 }
 
+export type SignatureContext = "new" | "reply" | "styled";
+
+export interface SignaturePreset {
+  id: number;
+  account_id: string;
+  /** null = account-level preset; number = scoped to a specific identities.id alias. */
+  identity_id: number | null;
+  name: string;
+  html: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface SignatureDefault {
+  account_id: string;
+  /** 0 = account-level default; positive = alias identities.id override. */
+  identity_id: number;
+  context: SignatureContext;
+  /** null = explicitly no signature for this context. */
+  signature_id: number | null;
+}
+
+export interface SignatureAccountConfig {
+  presets: SignaturePreset[];
+  defaults: SignatureDefault[];
+}
+
+export interface ResolvedSignature {
+  /** null only when resolved via legacy identities.signature_html fallback. */
+  id: number | null;
+  name: string;
+  html: string;
+}
+
+export interface ResolvedSignatureResponse {
+  resolved: ResolvedSignature | null;
+  presets: SignaturePreset[];
+}
+
 export interface InboxGroupRule {
   id: number;
   group_id: number;

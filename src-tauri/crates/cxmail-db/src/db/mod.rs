@@ -24,6 +24,7 @@ pub mod rules;
 pub mod scheduled;
 pub mod schema;
 pub mod search;
+pub mod signatures;
 pub mod snoozed;
 pub mod sync_state;
 pub mod templates;
