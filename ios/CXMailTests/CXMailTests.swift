@@ -389,6 +389,28 @@ final class CXMailTests: XCTestCase {
         XCTAssertEqual(store.recoveredDraft, reply)
         XCTAssertEqual(MailStore(api: api(), cache: store.cache).recoveredDraft, reply)
     }
+    func testLinkedDraftThatIsGoneSaysSoOnAnyTab() async {
+        Fixtures.draftLinkUID = 21
+        defer { Fixtures.draftLinkUID = 20 }
+        let store = MailStore(api: api(), cache: cache())
+        store.tab = .inbox
+        store.receiveDraftLink(URL(string: "cxmail://draft/\(linkID)")!)
+        await store.resolvePendingDraftLink()
+        let ref = MessageRef(account: "work", folder: "Drafts", uid: 21)
+        XCTAssertEqual(store.review, ref)
+        await store.refreshAfterMissingDraft(ref)
+        XCTAssertNil(store.review)
+        XCTAssertEqual(store.notice, MailStore.linkedDraftGoneNotice)
+        XCTAssertNil(store.linkedReview)
+    }
+    func testMissingDraftOpenedFromListDoesNotRaiseLinkNotice() async {
+        let store = MailStore(api: api(), cache: cache()); store.tab = .drafts
+        let ref = MessageRef(account: "work", folder: "Drafts", uid: 20)
+        store.review = ref
+        await store.refreshAfterMissingDraft(ref)
+        XCTAssertNil(store.notice)
+        XCTAssertEqual(store.unavailableDraft, ref)
+    }
     func testAccountFolderUIDIdentityDoesNotCollide() {
         XCTAssertNotEqual(MessageRef(account: "ab", folder: "c", uid: 1).id, MessageRef(account: "a", folder: "bc", uid: 1).id)
         XCTAssertNotEqual(MessageRef(account: "a", folder: "Inbox", uid: 1).id, MessageRef(account: "a", folder: "Archive", uid: 1).id)

@@ -47,6 +47,9 @@ final class MailStore {
     var draftLinkError: String?
     var resolvingDraftLink = false
     private var draftLinkGeneration = 0
+    /// The review a draft link opened. If that revision turns out to be gone, the
+    /// Drafts-tab banner isn't visible from other tabs, so the link says why it closed.
+    private(set) var linkedReview: MessageRef?
     var review: MessageRef?
     var unavailableDraft: MessageRef?
     var chatPresented = false
@@ -124,7 +127,7 @@ final class MailStore {
             }
             pendingDraftLink = nil
             // Use the root-owned review sheet; list refreshes cannot replace this reference.
-            review = ref
+            review = ref; linkedReview = ref
         } catch {
             guard token == draftLinkGeneration, !Task.isCancelled else { return }
             draftLinkError = friendly(error)
@@ -406,7 +409,12 @@ final class MailStore {
         if selected == ref { selected = nil }
         if review == ref { review = nil }
         unavailableDraft = ref
+        if linkedReview == ref {
+            linkedReview = nil
+            notice = Self.linkedDraftGoneNotice
+        }
     }
+    static let linkedDraftGoneNotice = "That draft was already sent or deleted, so there’s nothing to open. Check Sent to confirm."
     func clearCache() {
         snapshot = .init(accounts: snapshot.accounts); rows = []; selected = nil; cache.remove("mail-v2.json")
     }
