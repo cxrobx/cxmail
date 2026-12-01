@@ -28,6 +28,11 @@ final class CampaignsUITests: XCTestCase {
         button.tap()
         XCTAssertTrue(app.buttons["campaignSettings"].waitForExistence(timeout: 10))
     }
+    func back() {
+        let button = app.buttons["BackButton"]
+        XCTAssertTrue(button.waitForExistence(timeout: 5)); button.tap()
+        XCTAssertTrue(app.navigationBars["Campaigns"].waitForExistence(timeout: 5), "Back on the list")
+    }
     func confirm(_ identifier: String) {
         let button = app.buttons.matching(identifier: identifier).firstMatch
         XCTAssertTrue(button.waitForExistence(timeout: 5)); button.tap()
@@ -134,10 +139,86 @@ final class CampaignsUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Stopped"].waitForExistence(timeout: 10))
     }
 
+    /// Stopped and Completed are separate sections; a stop that never sent says so.
+    /// Captures the list in both appearances for the visual check.
+    func testStoppedAndCompletedAreSeparateSections() {
+        for appearance in ["light", "dark"] {
+            launch(["-fixtureAppearance", appearance])
+            openCampaigns()
+            let retired = app.buttons["campaign-cmp_retired"]
+            reveal(retired)
+            XCTAssertTrue(retired.label.contains("Stopped · never sent"), retired.label)
+            XCTAssertTrue(app.staticTexts["Stopped"].exists, "A Stopped section")
+            reveal(app.buttons["campaign-cmp_workshop"])
+            XCTAssertTrue(app.staticTexts["Completed"].exists, "A separate Completed section")
+            XCTAssertFalse(app.staticTexts["Finished"].exists, "Nothing reads Finished any more")
+            capture("Campaign sections \(appearance)")
+            app.terminate()
+        }
+    }
+
+    func testDeleteNeverSentDraftReturnsToList() {
+        launch()
+        openCampaigns()
+        // A sending campaign can be stopped but never deleted.
+        app.buttons["campaign-cmp_partners"].tap()
+        let actions = app.buttons["campaignActions"]
+        XCTAssertTrue(actions.waitForExistence(timeout: 10)); actions.tap()
+        XCTAssertTrue(app.buttons["Stop campaign…"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["Delete campaign…"].exists, "A campaign with sends keeps its history")
+        // A tap outside a menu only dismisses it.
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        let closed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: app.buttons["Stop campaign…"])
+        XCTAssertEqual(XCTWaiter.wait(for: [closed], timeout: 5), .completed)
+        back()
+
+        // The never-approved draft can be deleted, only after the destructive confirmation.
+        let draft = app.buttons["campaign-cmp_open_house"]
+        XCTAssertTrue(draft.waitForExistence(timeout: 10)); draft.tap()
+        XCTAssertTrue(actions.waitForExistence(timeout: 10)); actions.tap()
+        let delete = app.buttons["Delete campaign…"]
+        XCTAssertTrue(delete.waitForExistence(timeout: 5)); delete.tap()
+        XCTAssertTrue(app.staticTexts["Delete this campaign?"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["It never sent anything, so nothing is lost but the draft."].exists)
+        capture("Delete confirmation")
+        XCTAssertTrue(app.buttons["reviewCampaign"].exists, "Nothing is deleted before the confirmation")
+        confirm("confirmDeleteCampaign")
+        XCTAssertTrue(app.buttons["campaignSettings"].waitForExistence(timeout: 10), "Back on the list")
+        let gone = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: draft)
+        XCTAssertEqual(XCTWaiter.wait(for: [gone], timeout: 10), .completed, "The deleted draft left the list")
+        XCTAssertTrue(app.buttons["campaign-cmp_partners"].exists, "Other campaigns stay")
+        capture("List after delete")
+
+        // A completed campaign that sent mail offers no actions at all, so no Delete.
+        reveal(app.buttons["campaign-cmp_workshop"])
+        app.buttons["campaign-cmp_workshop"].tap()
+        XCTAssertTrue(app.staticTexts["Completed"].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["campaignActions"].exists, "Nothing to stop or delete once mail went out")
+    }
+
     func testEmptyCampaigns() {
         launch(["--no-campaigns", "--open-url", "cxmail://campaigns"])
         XCTAssertTrue(app.staticTexts["No campaigns"].waitForExistence(timeout: 10))
         capture("No campaigns")
+    }
+
+    /// Open Duo geometry: deleting the selected campaign clears the detail column.
+    func testDeleteInOpenDuoWindowClearsDetail() throws {
+        XCUIDevice.shared.orientation = .landscapeLeft
+        launch(["--duo-wide"])
+        guard app.frame.width > 867 else { throw XCTSkip("Run the open-width profile on the iPad simulator.") }
+        openCampaigns()
+        app.buttons["campaign-cmp_retired"].tap()
+        let actions = app.buttons["campaignActions"]
+        XCTAssertTrue(actions.waitForExistence(timeout: 10)); actions.tap()
+        let delete = app.buttons["Delete campaign…"]
+        XCTAssertTrue(delete.waitForExistence(timeout: 5)); delete.tap()
+        XCTAssertTrue(app.staticTexts["Delete this campaign?"].waitForExistence(timeout: 5))
+        capture("Wide delete confirmation")
+        confirm("confirmDeleteCampaign")
+        XCTAssertTrue(app.staticTexts["Choose a campaign"].waitForExistence(timeout: 10), "The detail column empties")
+        XCTAssertFalse(app.buttons["campaign-cmp_retired"].exists)
+        XCTAssertTrue(app.buttons["campaign-cmp_partners"].isHittable, "The list stays")
     }
 
     /// Open Duo geometry on the iPad host: list and detail side by side.

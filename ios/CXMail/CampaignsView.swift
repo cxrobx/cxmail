@@ -200,6 +200,7 @@ struct CampaignDetailView: View {
     @Bindable var store: CampaignsStore
     let id: String
     @State private var confirmStop = false
+    @State private var confirmDelete = false
     @State private var busy = false
     @State private var actionError: String?
     @State private var changedTick = 0
@@ -262,7 +263,7 @@ struct CampaignDetailView: View {
         .navigationTitle(summary?.name ?? "Campaign")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            if let summary, summary.isActive || !summary.isFinished {
+            if let summary, !summary.isFinished || summary.canDelete {
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
                         if summary.isActive {
@@ -272,6 +273,12 @@ struct CampaignDetailView: View {
                         if !summary.isFinished {
                             Button("Stop campaign…", systemImage: "stop.circle", role: .destructive) { confirmStop = true }
                                 .accessibilityIdentifier("stopCampaign")
+                        }
+                        if summary.canDelete {
+                            Section {
+                                Button("Delete campaign…", systemImage: "trash", role: .destructive) { confirmDelete = true }
+                                    .accessibilityIdentifier("deleteCampaign")
+                            }
                         }
                     } label: {
                         if busy { ProgressView() } else { Label("Campaign actions", systemImage: "ellipsis.circle") }
@@ -289,6 +296,13 @@ struct CampaignDetailView: View {
             Button("Keep campaign", role: .cancel) { }
         } message: {
             Text("Nothing more will be sent from \(summary?.name ?? "this campaign"). Stopping can’t be undone.")
+        }
+        .confirmationDialog("Delete this campaign?", isPresented: $confirmDelete, titleVisibility: .visible) {
+            Button("Delete campaign", role: .destructive) { Task { await delete() } }
+                .accessibilityIdentifier("confirmDeleteCampaign")
+            Button("Keep campaign", role: .cancel) { }
+        } message: {
+            Text("It never sent anything, so nothing is lost but the draft.")
         }
         .sensoryFeedback(.impact, trigger: changedTick)
     }
@@ -458,6 +472,15 @@ struct CampaignDetailView: View {
         busy = true; actionError = nil
         defer { busy = false }
         do { try await store.pause(id); changedTick += 1 }
+        catch { actionError = store.friendly(error) + " Refresh before trying again." }
+    }
+
+    /// On success the store pops this screen; on failure it stays with the mini's reason.
+    private func delete() async {
+        guard !busy else { return }
+        busy = true; actionError = nil
+        defer { busy = false }
+        do { try await store.delete(id); changedTick += 1 }
         catch { actionError = store.friendly(error) + " Refresh before trying again." }
     }
 

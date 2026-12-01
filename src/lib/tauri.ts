@@ -798,6 +798,9 @@ export const api = {
       invoke<CampaignDetail>("pause_campaign", { campaignId, reason: reason ?? null }),
     stop: (campaignId: string) =>
       invoke<CampaignDetail>("stop_campaign", { campaignId }),
+    /** Deletes a campaign that never sent anything; returns its last summary. */
+    delete: (campaignId: string) =>
+      invoke<CampaignSummary>("delete_campaign", { campaignId }),
     setAccountCampaignSender: (accountId: string, enabled: boolean) =>
       invoke<number>("set_account_campaign_sender", { accountId, enabled }),
     getPostalAddress: () => invoke<string | null>("get_campaign_postal_address"),

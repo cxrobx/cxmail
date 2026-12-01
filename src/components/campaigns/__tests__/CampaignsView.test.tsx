@@ -30,7 +30,7 @@ const summaryFixture: CampaignSummary = {
   updated_at: "2026-11-29T10:00:00Z",
   step_count: 2,
   counts: {
-    total: 4,
+    total_recipients: 4,
     eligible: 3,
     pending: 3,
     active: 0,
@@ -39,11 +39,13 @@ const summaryFixture: CampaignSummary = {
     unsubscribed: 0,
     excluded: 1,
     done: 0,
-    sent_messages: 0,
-    sent_today_campaign: 0,
-    sent_today_account: 0,
-    unknown_sends: 0,
+    sends_sent: 0,
+    sends_unknown: 0,
+    sends_failed: 0,
+    sends_today_campaign: 0,
+    sends_today_account: 0,
     delta_new_recipients: 0,
+    sends_total: 0,
   },
   next_send_at: null,
   latest_approval: null,
@@ -201,7 +203,8 @@ describe("CampaignsView", () => {
     render(<CampaignsView />);
 
     await waitFor(() => expect(screen.getAllByText("Q4 Outreach").length).toBeGreaterThan(0));
-    fireEvent.click(screen.getByRole("button", { name: /Review & approve/i }));
+    // The list renders before the detail; wait for the detail's action, not just the name.
+    fireEvent.click(await screen.findByRole("button", { name: /Review & approve/i }));
 
     await waitFor(() => expect(screen.getByText("Quick note for Beta")).toBeTruthy());
     expect(screen.getByText(/missing_slot:company/)).toBeTruthy();
@@ -233,5 +236,70 @@ describe("CampaignsView", () => {
     await waitFor(() => expect(screen.getByText("Cannot approve yet")).toBeTruthy());
     const approveBtn = screen.getByRole("button", { name: /Approve and start/i }) as HTMLButtonElement;
     expect(approveBtn.disabled).toBe(true);
+  });
+
+  it("deletes a never-sent draft only after the destructive confirm", async () => {
+    const listSpy = vi
+      .spyOn(api.campaigns, "list")
+      .mockResolvedValueOnce([summaryFixture])
+      .mockResolvedValue([]);
+    vi.spyOn(api.campaigns, "detail").mockResolvedValue(detailFixture);
+    const deleteSpy = vi.spyOn(api.campaigns, "delete").mockResolvedValue(summaryFixture);
+
+    render(<CampaignsView />);
+    await waitFor(() => expect(screen.getByRole("button", { name: /^Delete$/ })).toBeTruthy());
+
+    fireEvent.click(screen.getByRole("button", { name: /^Delete$/ }));
+    expect(deleteSpy).not.toHaveBeenCalled();
+    expect(
+      screen.getByText(
+        "Delete this campaign? It never sent anything, so nothing is lost but the draft.",
+      ),
+    ).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Delete campaign" }));
+    await waitFor(() => expect(deleteSpy).toHaveBeenCalledWith("camp-1"));
+    await waitFor(() => expect(screen.getByText("No campaigns yet")).toBeTruthy());
+    expect(listSpy.mock.calls.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it("offers no Delete once a campaign has any send row", async () => {
+    const sent: CampaignSummary = {
+      ...summaryFixture,
+      status: "stopped",
+      counts: { ...summaryFixture.counts, sends_sent: 1, sends_total: 1 },
+    };
+    vi.spyOn(api.campaigns, "list").mockResolvedValue([sent]);
+    vi.spyOn(api.campaigns, "detail").mockResolvedValue({ ...detailFixture, summary: sent });
+
+    render(<CampaignsView />);
+    await waitFor(() => expect(screen.getAllByText("Stopped").length).toBeGreaterThan(0));
+    expect(screen.queryByRole("button", { name: /^Delete$/ })).toBeNull();
+  });
+
+  it("separates Stopped from Completed and labels a never-sent stop", async () => {
+    const stopped: CampaignSummary = { ...summaryFixture, id: "camp-stop", name: "Old draft", status: "stopped" };
+    const completed: CampaignSummary = {
+      ...summaryFixture,
+      id: "camp-done",
+      name: "Spring run",
+      status: "completed",
+      counts: { ...summaryFixture.counts, sends_sent: 3, sends_total: 3 },
+    };
+    vi.spyOn(api.campaigns, "list").mockResolvedValue([stopped, completed]);
+    vi.spyOn(api.campaigns, "detail").mockResolvedValue({ ...detailFixture, summary: stopped });
+
+    render(<CampaignsView />);
+    await waitFor(() => expect(screen.getAllByText("Stopped · never sent").length).toBeGreaterThan(0));
+    expect(screen.queryByRole("button", { name: "Done" })).toBeNull();
+
+    // List rows are buttons named by their text; the detail pane is not a button.
+    fireEvent.click(screen.getByRole("button", { name: "Completed" }));
+    expect(screen.queryByRole("button", { name: /Old draft/ })).toBeNull();
+    expect(screen.getByRole("button", { name: /Spring run/ })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Stopped" }));
+    expect(screen.queryByRole("button", { name: /Spring run/ })).toBeNull();
+    expect(screen.getByRole("button", { name: /Old draft.*Stopped · never sent/ })).toBeTruthy();
   });
 });

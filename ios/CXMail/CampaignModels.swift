@@ -9,11 +9,14 @@ struct CampaignCounts: Decodable, Hashable {
     var replied = 0, bounced = 0, unsubscribed = 0, excluded = 0
     var sendsSent = 0, sendsUnknown = 0, sendsFailed = 0
     var sendsTodayCampaign = 0, sendsTodayAccount = 0, deltaNewRecipients = 0
+    /// Every send row in any status. `nil` from a mini too old to report it, so
+    /// the phone never claims "never sent" or offers Delete on a guess.
+    var sendsTotal: Int?
 
     init() {}
     private enum CodingKeys: String, CodingKey {
         case totalRecipients, eligible, pending, active, done, replied, bounced, unsubscribed, excluded
-        case sendsSent, sendsUnknown, sendsFailed, sendsTodayCampaign, sendsTodayAccount, deltaNewRecipients
+        case sendsSent, sendsUnknown, sendsFailed, sendsTodayCampaign, sendsTodayAccount, deltaNewRecipients, sendsTotal
     }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -23,6 +26,7 @@ struct CampaignCounts: Decodable, Hashable {
         excluded = n(.excluded); sendsSent = n(.sendsSent); sendsUnknown = n(.sendsUnknown); sendsFailed = n(.sendsFailed)
         sendsTodayCampaign = n(.sendsTodayCampaign); sendsTodayAccount = n(.sendsTodayAccount)
         deltaNewRecipients = n(.deltaNewRecipients)
+        sendsTotal = (try? c.decodeIfPresent(Int.self, forKey: .sendsTotal)).flatMap { $0 }
     }
 }
 
@@ -84,6 +88,11 @@ struct CampaignSummary: Decodable, Hashable, Identifiable, CampaignLimits {
     var reapproval: Bool { needsReapproval ?? false }
     var isActive: Bool { status == "approved" || status == "sending" }
     var isFinished: Bool { status == "completed" || status == "stopped" }
+    /// Zero send rows in any status: nothing was ever handed to SMTP.
+    var neverSent: Bool { counts?.sendsTotal == 0 }
+    /// A person may delete any campaign that never sent anything, unless it is mid-send.
+    /// The mini re-checks this inside one transaction; this only decides what to offer.
+    var canDelete: Bool { neverSent && status != "sending" }
     /// Same rule as the PWA and the desktop sidebar badge.
     var pausedByStopRule: Bool {
         guard status == "paused", let reason = pauseReason else { return false }
@@ -102,7 +111,8 @@ struct CampaignSummary: Decodable, Hashable, Identifiable, CampaignLimits {
         if needsApproval { return .review }
         if isActive { return .active }
         if status == "paused" { return .paused }
-        if isFinished { return .finished }
+        if status == "stopped" { return .stopped }
+        if status == "completed" { return .completed }
         return .drafts
     }
     var badge: CampaignStatusBadge {
@@ -115,7 +125,7 @@ struct CampaignSummary: Decodable, Hashable, Identifiable, CampaignLimits {
         case "sending": return .init(title: "Sending", symbol: "paperplane.circle.fill", tint: .green)
         case "paused": return .init(title: "Paused", symbol: "pause.circle.fill", tint: .orange)
         case "completed": return .init(title: "Completed", symbol: "checkmark.circle", tint: .secondary)
-        case "stopped": return .init(title: "Stopped", symbol: "stop.circle", tint: .secondary)
+        case "stopped": return .init(title: neverSent ? "Stopped · never sent" : "Stopped", symbol: "stop.circle", tint: .secondary)
         default: return .init(title: status.replacingOccurrences(of: "_", with: " ").capitalized, symbol: "circle", tint: .secondary)
         }
     }
@@ -132,7 +142,7 @@ enum CampaignReviewMode: String, Hashable {
 }
 
 enum CampaignSection: Int, CaseIterable, Identifiable {
-    case review, active, paused, drafts, finished
+    case review, active, paused, drafts, stopped, completed
     var id: Int { rawValue }
     var title: String {
         switch self {
@@ -140,7 +150,8 @@ enum CampaignSection: Int, CaseIterable, Identifiable {
         case .active: "Active"
         case .paused: "Paused"
         case .drafts: "Drafts"
-        case .finished: "Finished"
+        case .stopped: "Stopped"
+        case .completed: "Completed"
         }
     }
 }
@@ -278,6 +289,14 @@ enum CampaignRoute: Hashable {
     case settings
     case campaign(String)
     case review(String, CampaignReviewMode)
+
+    /// The campaign a route shows, if any.
+    var campaignID: String? {
+        switch self {
+        case .settings: nil
+        case .campaign(let id), .review(let id, _): id
+        }
+    }
 
     /// `cxmail://campaigns[/settings | /<id>[/approve | /resume]]`
     static func path(from url: URL) -> [CampaignRoute]? {

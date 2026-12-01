@@ -70,8 +70,9 @@ export interface CampaignEvent {
   created_at: string;
 }
 
+/** Mirrors `CampaignCounts` in `cxmail-db/src/db/campaigns.rs` field for field. */
 export interface CampaignCounts {
-  total: number;
+  total_recipients: number;
   eligible: number;
   pending: number;
   active: number;
@@ -80,11 +81,14 @@ export interface CampaignCounts {
   unsubscribed: number;
   excluded: number;
   done: number;
-  sent_messages: number;
-  sent_today_campaign: number;
-  sent_today_account: number;
-  unknown_sends: number;
+  sends_sent: number;
+  sends_unknown: number;
+  sends_failed: number;
+  sends_today_campaign: number;
+  sends_today_account: number;
   delta_new_recipients: number;
+  /** Every send row in any status. Zero means the campaign never sent anything. */
+  sends_total: number;
 }
 
 export interface CampaignSummary {

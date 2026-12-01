@@ -119,6 +119,18 @@ final class CampaignsStore {
         await afterMutation(id)
     }
 
+    /// Deletes a campaign that never sent anything, then leaves its screens:
+    /// every route for it is popped, so both the stack and the split land on the list.
+    func delete(_ id: String) async throws {
+        mutating = true; defer { mutating = false }
+        _ = try await api.data("/api/campaigns/delete", body: ["campaign_id": id])
+        path.removeAll { $0.campaignID == id }
+        campaigns.removeAll { $0.id == id }
+        details[id] = nil
+        detailStates[id] = nil
+        await refreshBadge()
+    }
+
     private func afterMutation(_ id: String) async {
         await loadDetail(id)
         await refreshBadge()

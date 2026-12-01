@@ -1887,6 +1887,18 @@ class Handler(BaseHTTPRequestHandler):
                 except SendError as e:
                     return self._campaign_error(e)
                 return self._send(200, dict(out, ok=True))
+            if url.path == "/api/campaigns/delete":
+                # Only a campaign that never sent anything; the helper's
+                # database check is the authority, this just maps its refusal.
+                cid = self._campaign_id(data.get("campaign_id"))
+                try:
+                    out = run_send_bin("campaign-delete", cid)
+                except SendError as e:
+                    low = str(e).lower()
+                    if "not found" not in low and ("stop it" in low or "sending right now" in low):
+                        return self._send(409, {"error": str(e), "code": "delete_refused"})
+                    return self._campaign_error(e)
+                return self._send(200, dict(out, ok=True))
             return self._err(404, "not found")
         except ScheduleConflict as e:
             return self._err(409, str(e))

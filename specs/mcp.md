@@ -294,12 +294,15 @@ campaign_status(campaign_id) → counts, next send time, stop-rule events, reply
 list_campaigns(status?) → summaries
 campaign_pause(campaign_id, reason?) → paused summary
 campaign_stop(campaign_id) → terminal stopped summary
+campaign_delete(campaign_id) → { deleted: summary }
+  - Cleans up a draft the agent made: refused unless zero campaign_sends rows, zero
+    campaign_approvals rows, and status draft or stopped (stop anything else instead)
 suppress_address(pattern, kind?, reason?) → global suppression entry (add-only)
 ```
 
 Human-only approval and resume run exclusively through Desktop Tauri IPC or CXMail Remote's
 signed-helper subcommands (`cxmail-mcp remote campaign-list|campaign-detail|campaign-preview|
-campaign-approve|campaign-resume|campaign-pause|campaign-stop`), requiring the exact
+campaign-approve|campaign-resume|campaign-pause|campaign-stop|campaign-delete`), requiring the exact
 `(steps_sha256, list_sha256)` pair shown on screen. Direct shell invocation of
 `campaign-approve`, `campaign-resume`, or `send-draft` is blocked by the Claude Code
 PreToolUse hook (`~/.claude/hooks/deny-secret-exposure.sh`).

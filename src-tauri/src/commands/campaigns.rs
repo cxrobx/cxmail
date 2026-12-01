@@ -244,6 +244,24 @@ pub async fn stop_campaign(
     Ok(detail)
 }
 
+/// Delete a campaign that never sent anything. `db::campaigns::delete_campaign`
+/// owns the rules (no send rows, not `sending`); a person may delete any such
+/// campaign, approved or not.
+#[tauri::command]
+pub async fn delete_campaign(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    campaign_id: String,
+) -> Result<CampaignSummary, AppError> {
+    let id = validate_non_empty_id("campaign_id", &campaign_id)?;
+    let deleted = {
+        let conn = state.db.safe_lock();
+        db::campaigns::delete_campaign(&conn, &id, "desktop")?
+    };
+    let _ = app.emit("campaigns-changed", ());
+    Ok(deleted)
+}
+
 #[tauri::command]
 pub async fn set_account_campaign_sender(
     app: AppHandle,

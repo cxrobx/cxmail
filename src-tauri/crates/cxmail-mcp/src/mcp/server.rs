@@ -7770,6 +7770,26 @@ impl CxMailMcp {
     }
 
     #[tool(
+        name = "campaign_delete",
+        description = "Delete a campaign you prepared that never sent anything, to clean up an unwanted or superseded draft instead of stopping it (a stopped campaign stays in the person's list). Only works when the campaign has zero sends, has never been approved by a person, and is in draft or stopped status; anything else is refused, so stop it instead and let the person delete it in CXMail. Returns the deleted campaign's summary."
+    )]
+    async fn campaign_delete(
+        &self,
+        Parameters(params): Parameters<CampaignIdParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let conn = self.open_db()?;
+        let deleted = db::campaigns::delete_campaign(&conn, &params.campaign_id, "mcp")
+            .map_err(|e| McpError::invalid_params(e.to_string(), None))?;
+
+        notify(&Envelope::new("email-mutated", &deleted.account_id, "", 0).with_tool("campaign_delete")).await;
+
+        let out = serde_json::json!({ "deleted": deleted });
+        let json = serde_json::to_string_pretty(&out)
+            .map_err(|e| McpError::internal_error(format!("Serialize failed: {}", e), None))?;
+        Ok(CallToolResult::success(vec![Content::text(json)]))
+    }
+
+    #[tool(
         name = "suppress_address",
         description = "Add an email address or entire domain (e.g. @example.org) to the global campaign suppression list so no campaign ever sends to it. Add-only (safe direction)."
     )]
@@ -8693,6 +8713,7 @@ mod tests {
             "list_campaigns",
             "campaign_pause",
             "campaign_stop",
+            "campaign_delete",
             "suppress_address",
         ];
         for expected in expected_campaign_tools {
@@ -11114,6 +11135,92 @@ mod tests {
         assert!(mail_rule_warnings(&catch_all)
             .iter()
             .any(|s| s.contains("EVERY message")));
+    }
+
+    /// `campaign_delete` drives the real tool against a temp DB: an agent can
+    /// delete a draft it made, but never a campaign a person approved or one
+    /// that sent anything, whatever its status.
+    #[tokio::test]
+    async fn campaign_delete_tool_refuses_approved_or_sent_campaigns() {
+        let path = std::env::temp_dir().join(format!(
+            "cxmail-mcp-campaign-delete-{}-{}.db",
+            std::process::id(),
+            line!()
+        ));
+        let _ = std::fs::remove_file(&path);
+        let input = |name: &str| db::campaigns::CreateCampaignInput {
+            name: name.into(),
+            account_id: "acct".into(),
+            slots: vec!["first_name".into()],
+            steps: vec![db::campaigns::StepInput {
+                step_order: 1,
+                subject_template: Some("Hello {{first_name}}".into()),
+                body_template: "Hi {{first_name}}.".into(),
+                delay_days: 0,
+                delay_seconds_override: None,
+            }],
+            daily_cap: None,
+            min_gap_seconds: None,
+            max_gap_seconds: None,
+            window_days: None,
+            window_start_hour: None,
+            window_end_hour: None,
+            approval_ttl_days: None,
+        };
+        let rows = || {
+            let mut slots = std::collections::BTreeMap::new();
+            slots.insert("first_name".to_string(), "Ana".to_string());
+            vec![db::campaigns::RecipientInput { email: "ana@harbor.example".into(), slots }]
+        };
+        let (draft, approved, sent) = {
+            let mut conn = rusqlite::Connection::open(&path).unwrap();
+            crate::db::schema::initialize(&conn).unwrap();
+            conn.execute(
+                "INSERT INTO accounts (id, email, provider, imap_host, smtp_host, campaign_sender)
+                 VALUES ('acct', 'outreach@try.northwind.example', 'gmail', 'imap.gmail.com', 'smtp.gmail.com', 1)",
+                [],
+            )
+            .unwrap();
+            db::campaigns::set_postal_address(&conn, "1 Main St, Springfield").unwrap();
+            let mut ids = Vec::new();
+            for name in ["Draft", "Approved", "Sent"] {
+                let c = db::campaigns::create_campaign(&conn, input(name), "mcp").unwrap();
+                db::campaigns::add_recipients(&conn, &c.summary.id, &rows(), "mcp").unwrap();
+                ids.push(c.summary.id);
+            }
+            let fp = db::campaigns::compute_campaign_fingerprints(&conn, &ids[1]).unwrap();
+            db::campaigns::approve_campaign(&mut conn, &ids[1], &fp.steps_sha256, &fp.list_sha256, "remote")
+                .unwrap();
+            db::campaigns::stop_campaign(&conn, &ids[1], "mcp").unwrap();
+            conn.execute(
+                "INSERT INTO campaign_sends (campaign_id, recipient_id, step_order, account_id, status)
+                 SELECT campaign_id, id, 1, 'acct', 'sent' FROM campaign_recipients WHERE campaign_id = ?1",
+                [&ids[2]],
+            )
+            .unwrap();
+            db::campaigns::stop_campaign(&conn, &ids[2], "mcp").unwrap();
+            (ids[0].clone(), ids[1].clone(), ids[2].clone())
+        };
+
+        let mcp = CxMailMcp::new(path.to_string_lossy().to_string());
+        let call = |id: &str| {
+            mcp.campaign_delete(Parameters(CampaignIdParams { campaign_id: id.into() }))
+        };
+
+        let err = call(&approved).await.unwrap_err();
+        assert!(err.message.contains("only a person can delete it"), "{}", err.message);
+        let err = call(&sent).await.unwrap_err();
+        assert!(err.message.contains("already sent 1 email;"), "{}", err.message);
+
+        let ok = serde_json::to_string(&call(&draft).await.unwrap()).unwrap();
+        assert!(ok.contains("Draft"), "{ok}");
+
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        assert!(db::campaigns::get_campaign_detail(&conn, &draft).unwrap().is_none());
+        assert!(db::campaigns::get_campaign_detail(&conn, &approved).unwrap().is_some());
+        assert!(db::campaigns::get_campaign_detail(&conn, &sent).unwrap().is_some());
+        drop(conn);
+        let _ = std::fs::remove_file(&path);
     }
 
     /// End-to-end exercise of the five mail-rule tools against a real schema

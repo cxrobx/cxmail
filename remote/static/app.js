@@ -5,7 +5,7 @@
 const $ = (s) => document.querySelector(s);
 // Inbox chips. The bottom tabs pick the section; chips only show on Inbox.
 const CHIPS = [["primary", "Primary"], ["starred", "Starred"], ["updates", "Updates"], ["promotions", "Promotions"], ["social", "Social"], ["all", "All"]];
-const CAMPAIGN_CHIPS = [["all", "All"], ["attention", "Needs review"], ["active", "Active"], ["paused", "Paused"], ["done", "Done"]];
+const CAMPAIGN_CHIPS = [["all", "All"], ["attention", "Needs review"], ["active", "Active"], ["paused", "Paused"], ["stopped", "Stopped"], ["completed", "Completed"]];
 const TABS = [["inbox", "Inbox", "inbox"], ["unread", "Unread", "unread"], ["drafts", "Drafts", "drafts"], ["sent", "Sent", "send"], ["campaigns", "Campaigns", "campaign"], ["search", "Search", "search"]];
 const TITLES = { inbox: "Inbox", unread: "Unread", drafts: "Drafts", sent: "Sent", campaigns: "Campaigns", search: "Search" };
 
@@ -745,10 +745,14 @@ function campaignPill(c) {
     sending: ["Sending", "ok"],
     paused: ["Paused", "warn"],
     completed: ["Completed", "ok"],
-    stopped: ["Stopped", ""],
+    stopped: [campaignNeverSent(c) ? "Stopped · never sent" : "Stopped", ""],
   };
   return map[c.status] || [c.status, ""];
 }
+// Zero send rows in any status. An older helper without sends_total never claims it.
+function campaignNeverSent(c) { return !!c.counts && c.counts.sends_total === 0; }
+// A person may delete any campaign that never sent anything, unless it is mid-send.
+function campaignDeletable(c) { return campaignNeverSent(c) && c.status !== "sending"; }
 function campaignNeedsAttention(c) {
   const [lbl, tone] = campaignPill(c);
   return tone === "err" || lbl === "Needs approval";
@@ -766,7 +770,8 @@ function filterCampaigns(list) {
   if (f === "attention") return list.filter(campaignNeedsAttention);
   if (f === "active") return list.filter((c) => c.status === "approved" || c.status === "sending");
   if (f === "paused") return list.filter((c) => c.status === "paused");
-  if (f === "done") return list.filter((c) => c.status === "completed" || c.status === "stopped");
+  if (f === "stopped") return list.filter((c) => c.status === "stopped");
+  if (f === "completed") return list.filter((c) => c.status === "completed");
   return list;
 }
 function renderCampaignList(err) {
@@ -990,6 +995,25 @@ function renderCampaignDetail(d) {
       } catch (e) { toast(e.message, 5000); }
     });
     btns.push(stopBtn);
+  }
+  if (campaignDeletable(s)) {
+    let delArmed = false, delT;
+    btns.push(tool("trash", "Delete", async () => {
+      if (!delArmed) {
+        delArmed = true; haptic();
+        toast("Delete this campaign? It never sent anything, so nothing is lost but the draft. Tap Delete again to confirm.", 4500);
+        delT = setTimeout(() => { delArmed = false; }, 5000);
+        return;
+      }
+      clearTimeout(delT);
+      try {
+        await api("/api/campaigns/delete", { campaign_id: s.id });
+        haptic(); toast("Campaign deleted");
+        state.campaigns = state.campaigns.filter((c) => c.id !== s.id);
+        updateCampaignBadge(state.campaigns); renderChrome();
+        location.hash = "#/";
+      } catch (e) { toast(e.message, 5000); }
+    }));
   }
   if (btns.length) parts.push(h("nav", { class: "toolbar", "aria-label": "Campaign actions" }, ...btns));
   box.replaceChildren(...parts);

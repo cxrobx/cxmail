@@ -33,7 +33,7 @@ import type {
   CampaignSummary,
 } from "@/types/campaigns";
 
-type FilterKey = "all" | "needs_approval" | "sending" | "paused" | "done";
+type FilterKey = "all" | "needs_approval" | "sending" | "paused" | "stopped" | "completed";
 type DetailTab = "steps" | "recipients" | "activity";
 
 const STOP_RULE_REASONS = new Set([
@@ -44,7 +44,19 @@ const STOP_RULE_REASONS = new Set([
   "sender_disabled",
 ]);
 
-function statusPill(c: Pick<CampaignSummary, "status" | "needs_reapproval" | "pause_reason">) {
+/** Zero send rows in any status: nothing was ever handed to SMTP. */
+function neverSent(c: Pick<CampaignSummary, "counts">): boolean {
+  return (c.counts?.sends_total ?? -1) === 0;
+}
+
+/** A person may delete any campaign that never sent anything, unless it is mid-send. */
+function canDeleteCampaign(c: Pick<CampaignSummary, "status" | "counts">): boolean {
+  return neverSent(c) && c.status !== "sending";
+}
+
+function statusPill(
+  c: Pick<CampaignSummary, "status" | "needs_reapproval" | "pause_reason" | "counts">,
+) {
   if (c.needs_reapproval) {
     return {
       label: "Needs re-approval",
@@ -66,7 +78,10 @@ function statusPill(c: Pick<CampaignSummary, "status" | "needs_reapproval" | "pa
     case "completed":
       return { label: "Completed", cls: "bg-success/15 text-success" };
     case "stopped":
-      return { label: "Stopped", cls: "bg-elevated text-content-muted" };
+      return {
+        label: neverSent(c) ? "Stopped · never sent" : "Stopped",
+        cls: "bg-elevated text-content-muted",
+      };
     default:
       return { label: c.status, cls: "bg-elevated text-content-secondary" };
   }
@@ -142,8 +157,10 @@ function matchesFilter(c: CampaignSummary, filter: FilterKey): boolean {
       return c.status === "sending" || c.status === "approved";
     case "paused":
       return c.status === "paused";
-    case "done":
-      return c.status === "completed" || c.status === "stopped";
+    case "stopped":
+      return c.status === "stopped";
+    case "completed":
+      return c.status === "completed";
   }
 }
 
@@ -162,6 +179,7 @@ export default function CampaignsView() {
   const [error, setError] = useState<string | null>(null);
   const [actionBusy, setActionBusy] = useState<string | null>(null);
   const [confirmStop, setConfirmStop] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
   const [recipientQuery, setRecipientQuery] = useState("");
   const [recipientStatusFilter, setRecipientStatusFilter] = useState<string>("all");
 
@@ -230,6 +248,7 @@ export default function CampaignsView() {
       return;
     }
     setConfirmStop(false);
+    setConfirmDelete(false);
     void loadDetail(selectedId);
     if (reviewing) {
       void loadPreview(selectedId);
@@ -354,6 +373,27 @@ export default function CampaignsView() {
     }
   };
 
+  const handleDelete = async () => {
+    if (!detail) return;
+    const id = detail.summary.id;
+    setActionBusy("delete");
+    setError(null);
+    try {
+      await api.campaigns.delete(id);
+      setConfirmDelete(false);
+      setReviewing(false);
+      setDetail(null);
+      setCampaigns((rows) => rows.filter((r) => r.id !== id));
+      setSelectedId(null);
+      void loadList();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+      setConfirmDelete(false);
+    } finally {
+      setActionBusy(null);
+    }
+  };
+
   const handleRemoveRecipient = async (email: string) => {
     if (!detail) return;
     setError(null);
@@ -430,6 +470,7 @@ export default function CampaignsView() {
     summary !== null &&
     summary.status !== "stopped" &&
     summary.status !== "completed";
+  const canDelete = summary !== null && canDeleteCampaign(summary);
 
   return (
     <div className="flex min-w-0 flex-1 overflow-hidden bg-base">
@@ -479,7 +520,8 @@ export default function CampaignsView() {
               ["needs_approval", "Needs approval"],
               ["sending", "Sending"],
               ["paused", "Paused"],
-              ["done", "Done"],
+              ["stopped", "Stopped"],
+              ["completed", "Completed"],
             ] as [FilterKey, string][]
           ).map(([key, label]) => (
             <button
@@ -562,7 +604,7 @@ export default function CampaignsView() {
                     <span className="truncate">{c.sender_email}</span>
                     <span>·</span>
                     <span className="tabular-nums">
-                      {c.counts.sent_messages}/{c.counts.eligible} sent
+                      {c.counts.sends_sent}/{c.counts.eligible} sent
                     </span>
                     {c.counts.replied > 0 && (
                       <>
@@ -574,7 +616,7 @@ export default function CampaignsView() {
                     )}
                     <span>·</span>
                     <span className="tabular-nums text-content-muted">
-                      {c.counts.sent_today_campaign} today
+                      {c.counts.sends_today_campaign} today
                     </span>
                   </div>
                   <div className="h-0.5 w-full overflow-hidden rounded-full bg-surface">
@@ -1095,7 +1137,10 @@ export default function CampaignsView() {
                   (!confirmStop ? (
                     <button
                       type="button"
-                      onClick={() => setConfirmStop(true)}
+                      onClick={() => {
+                        setConfirmDelete(false);
+                        setConfirmStop(true);
+                      }}
                       className="inline-flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium text-error hover:bg-error/10"
                     >
                       <Square className="h-3 w-3" />
@@ -1121,8 +1166,51 @@ export default function CampaignsView() {
                       </button>
                     </div>
                   ))}
+
+                {canDelete && !confirmDelete && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setConfirmStop(false);
+                      setConfirmDelete(true);
+                    }}
+                    title="Delete this never-sent campaign"
+                    className="inline-flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium text-error hover:bg-error/10"
+                  >
+                    <Trash2 className="h-3 w-3" />
+                    Delete
+                  </button>
+                )}
               </div>
             </div>
+
+            {canDelete && confirmDelete && (
+              <div
+                role="alertdialog"
+                aria-label="Delete campaign"
+                className="flex items-center gap-3 border-b border-error/30 bg-error/10 px-5 py-2.5 text-xs"
+              >
+                <Trash2 className="h-3.5 w-3.5 shrink-0 text-error" />
+                <span className="flex-1 text-content">
+                  Delete this campaign? It never sent anything, so nothing is lost but the draft.
+                </span>
+                <button
+                  type="button"
+                  disabled={actionBusy === "delete"}
+                  onClick={() => void handleDelete()}
+                  className="rounded bg-error px-2.5 py-1 text-[11px] font-semibold text-white disabled:opacity-50"
+                >
+                  Delete campaign
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmDelete(false)}
+                  className="rounded px-2 py-1 text-[11px] text-content-secondary hover:bg-surface"
+                >
+                  Cancel
+                </button>
+              </div>
+            )}
 
             {/* Reapproval / Stop-rule banners */}
             {(summary.needs_reapproval ||
@@ -1161,7 +1249,7 @@ export default function CampaignsView() {
             <div className="border-b border-border-subtle px-5 py-3 space-y-2">
               <div className="grid grid-cols-6 gap-2">
                 {[
-                  { label: "Sent", value: summary.counts.sent_messages },
+                  { label: "Sent", value: summary.counts.sends_sent },
                   {
                     label: "Remaining",
                     value: summary.counts.pending + summary.counts.active,
@@ -1175,7 +1263,7 @@ export default function CampaignsView() {
                   },
                   {
                     label: "Today (acct)",
-                    value: `${summary.counts.sent_today_account}/${summary.daily_cap}`,
+                    value: `${summary.counts.sends_today_account}/${summary.daily_cap}`,
                   },
                 ].map((m) => (
                   <div

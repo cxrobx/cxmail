@@ -302,8 +302,11 @@ extension Fixtures {
                            "counts": ["total_recipients": 60, "eligible": 57, "pending": 30, "active": 20, "bounced": 3, "excluded": 3, "sends_sent": 22]],
         "cmp_workshop": ["name": "Autumn workshop invites", "status": "completed", "needs_reapproval": false,
                          "counts": ["total_recipients": 95, "eligible": 90, "done": 79, "replied": 11, "excluded": 5, "sends_sent": 90]],
+        // An agent's superseded draft that it stopped instead of deleting: never sent anything.
+        "cmp_retired": ["name": "Open house invitations (first draft)", "status": "stopped", "needs_reapproval": false,
+                        "counts": ["total_recipients": 40, "eligible": 38, "pending": 38, "excluded": 2]],
     ]
-    static let campaignOrder = ["cmp_open_house", "cmp_partners", "cmp_newsletter", "cmp_workshop"]
+    static var campaignOrder = ["cmp_open_house", "cmp_partners", "cmp_newsletter", "cmp_workshop", "cmp_retired"]
 
     static func campaignSummary(_ id: String) -> [String: Any] {
         let c = campaigns[id] ?? [:]
@@ -311,6 +314,8 @@ extension Fixtures {
             "bounced": 0, "unsubscribed": 0, "excluded": 0, "sends_sent": 0, "sends_unknown": 0, "sends_failed": 0,
             "sends_today_campaign": 0, "sends_today_account": 0, "delta_new_recipients": 0]
         counts.merge(c["counts"] as? [String: Any] ?? [:]) { _, new in new }
+        // Every send row in any status, as the mini reports it.
+        counts["sends_total"] = ["sends_sent", "sends_unknown", "sends_failed"].reduce(0) { $0 + (counts[$1] as? Int ?? 0) }
         let status = c["status"] as? String ?? "draft"
         let active = status == "approved" || status == "sending"
         let approved = status != "draft"
@@ -431,6 +436,20 @@ extension Fixtures {
             try require()
             campaigns[id]?["status"] = "stopped"
             return campaignDetail(id)
+        case "/api/campaigns/delete":
+            // The mini's rule: no send rows, and not mid-send. Same wording as cxmail-db.
+            try require()
+            let summary = campaignSummary(id)
+            let sent = (summary["counts"] as? [String: Any])?["sends_total"] as? Int ?? 0
+            if sent > 0 {
+                throw MailError.server("This campaign has already sent \(sent) email\(sent == 1 ? "" : "s"); stop it instead so its history is kept.")
+            }
+            if summary["status"] as? String == "sending" {
+                throw MailError.server("This campaign is sending right now; pause or stop it before deleting it.")
+            }
+            campaigns[id] = nil
+            campaignOrder.removeAll { $0 == id }
+            return ["deleted": summary, "ok": true]
         case "/api/campaign-settings":
             let emails = ["work": ("me@example.com", "Chris"), "personal": ("personal@example.com", "Chris"), "outreach": ("outreach@try.example.com", "Morgan at Bluebird")]
             return ["postal_address": postalAddress as Any? ?? NSNull(),

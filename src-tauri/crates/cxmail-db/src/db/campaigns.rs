@@ -293,6 +293,11 @@ pub struct CampaignCounts {
     pub sends_today_campaign: i32,
     pub sends_today_account: i32,
     pub delta_new_recipients: i32,
+    /// Every `campaign_sends` row in any status (pending, sending, sent,
+    /// failed, unknown). Zero means nothing was ever handed to SMTP, which is
+    /// the condition for deleting a campaign and for "Stopped · never sent".
+    #[serde(default)]
+    pub sends_total: i32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1914,6 +1919,88 @@ pub fn stop_campaign(
         .ok_or_else(|| AppError::General("stopped campaign disappeared".into()))
 }
 
+/// The surfaces that are a person acting in CXMail. Every other actor (`mcp`,
+/// `agent`, anything new) gets the agent rules in [`delete_campaign`], so a
+/// new caller fails safe.
+fn is_human_actor(actor: &str) -> bool {
+    matches!(actor, "desktop" | "remote")
+}
+
+/// Delete a campaign that never sent anything, with its steps, recipients,
+/// approvals and events, in one immediate transaction (so the runner can't
+/// claim a send between the check and the delete).
+///
+/// Rules, checked inside the transaction:
+/// - **Everyone:** zero rows in `campaign_sends` (a campaign with any send
+///   attempt keeps its history; stop it instead) and status is not `sending`.
+/// - **Agents** (any actor but `desktop`/`remote`): additionally status is
+///   `draft` or `stopped` and the campaign has no row in `campaign_approvals`,
+///   so an agent can clean up drafts it made but never anything a person approved.
+///
+/// Returns the summary as it was just before the delete.
+pub fn delete_campaign(
+    conn: &Connection,
+    campaign_id: &str,
+    actor: &str,
+) -> Result<CampaignSummary, AppError> {
+    let tx = rusqlite::Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+    let summary = get_campaign_summary(&tx, campaign_id)?
+        .ok_or_else(|| AppError::General(format!("campaign '{campaign_id}' not found")))?;
+
+    let sends: i64 = tx.query_row(
+        "SELECT COUNT(*) FROM campaign_sends WHERE campaign_id = ?1",
+        params![campaign_id],
+        |r| r.get(0),
+    )?;
+    if sends > 0 {
+        return Err(AppError::General(format!(
+            "This campaign has already sent {sends} email{}; stop it instead so its history is kept.",
+            if sends == 1 { "" } else { "s" }
+        )));
+    }
+    if summary.status == "sending" {
+        return Err(AppError::General(
+            "This campaign is sending right now; pause or stop it before deleting it.".into(),
+        ));
+    }
+    if !is_human_actor(actor) {
+        if !matches!(summary.status.as_str(), "draft" | "stopped") {
+            return Err(AppError::General(format!(
+                "Agents can only delete draft or stopped campaigns, and this one is {}. Stop it instead, or ask the person to delete it in CXMail.",
+                summary.status
+            )));
+        }
+        let approvals: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM campaign_approvals WHERE campaign_id = ?1",
+            params![campaign_id],
+            |r| r.get(0),
+        )?;
+        if approvals > 0 {
+            return Err(AppError::General(
+                "A person approved this campaign, so only a person can delete it in CXMail. Stop it instead.".into(),
+            ));
+        }
+    }
+
+    // Children first, explicitly: the FKs cascade, but only on a connection
+    // with `PRAGMA foreign_keys = ON`, and this must not depend on the caller.
+    for table in [
+        "campaign_events",
+        "campaign_approvals",
+        "campaign_sends",
+        "campaign_recipients",
+        "campaign_steps",
+    ] {
+        tx.execute(
+            &format!("DELETE FROM {table} WHERE campaign_id = ?1"),
+            params![campaign_id],
+        )?;
+    }
+    tx.execute("DELETE FROM campaigns WHERE id = ?1", params![campaign_id])?;
+    tx.commit()?;
+    Ok(summary)
+}
+
 /// Pause any active campaign owned by an account whose `campaign_sender` flag was turned off.
 pub fn pause_campaigns_for_disabled_sender(
     conn: &Connection,
@@ -3192,6 +3279,7 @@ fn load_campaign_counts(
         sends_today_campaign: 0,
         sends_today_account: 0,
         delta_new_recipients: 0,
+        sends_total: 0,
     };
 
     let mut stmt = conn.prepare(
@@ -3234,6 +3322,7 @@ fn load_campaign_counts(
     })?;
     for r in s_rows {
         let (st, cnt) = r?;
+        c.sends_total += cnt;
         match st.as_str() {
             "sent" => c.sends_sent += cnt,
             "unknown" => c.sends_unknown += cnt,
@@ -3833,6 +3922,173 @@ mod tests {
             blocked_by_cap.is_none(),
             "daily_cap must be counted across all campaigns on the sender account"
         );
+    }
+
+    fn child_rows(conn: &Connection, id: &str) -> i64 {
+        [
+            "campaign_steps",
+            "campaign_recipients",
+            "campaign_sends",
+            "campaign_approvals",
+            "campaign_events",
+        ]
+        .iter()
+        .map(|t| {
+            conn.query_row(
+                &format!("SELECT COUNT(*) FROM {t} WHERE campaign_id = ?1"),
+                params![id],
+                |r| r.get::<_, i64>(0),
+            )
+            .unwrap()
+        })
+        .sum()
+    }
+
+    fn draft_with_recipients(conn: &Connection) -> String {
+        let c = create_campaign(conn, sample_create("acc1"), "mcp").unwrap();
+        add_recipients(
+            conn,
+            &c.summary.id,
+            &[
+                rec("one@acme.example", "One", "Acme"),
+                rec("two@acme.example", "Two", "Acme"),
+            ],
+            "mcp",
+        )
+        .unwrap();
+        c.summary.id
+    }
+
+    fn insert_send_row(conn: &Connection, id: &str, status: &str) {
+        let rid: i64 = conn
+            .query_row(
+                "SELECT id FROM campaign_recipients WHERE campaign_id = ?1 LIMIT 1",
+                params![id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        conn.execute(
+            "INSERT INTO campaign_sends (campaign_id, recipient_id, step_order, account_id, status)
+             VALUES (?1, ?2, 1, 'acc1', ?3)",
+            params![id, rid, status],
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn delete_removes_a_draft_with_its_recipients_steps_and_events() {
+        let conn = setup_db();
+        let id = draft_with_recipients(&conn);
+        assert!(child_rows(&conn, &id) >= 5, "steps, recipients and events exist");
+        let deleted = delete_campaign(&conn, &id, "desktop").unwrap();
+        assert_eq!(deleted.id, id);
+        assert_eq!(deleted.name, "Q4 Pilot");
+        assert_eq!(deleted.counts.sends_total, 0);
+        assert!(get_campaign_detail(&conn, &id).unwrap().is_none());
+        assert_eq!(child_rows(&conn, &id), 0, "no orphaned child rows");
+        let err = delete_campaign(&conn, &id, "desktop").unwrap_err();
+        assert!(err.to_string().contains("not found"), "{err}");
+    }
+
+    #[test]
+    fn delete_refuses_any_campaign_with_a_send_row() {
+        let conn = setup_db();
+        for (status, n) in [("failed", 1), ("unknown", 1), ("sent", 2)] {
+            let id = draft_with_recipients(&conn);
+            conn.execute("UPDATE campaigns SET status = 'stopped' WHERE id = ?1", params![id])
+                .unwrap();
+            insert_send_row(&conn, &id, status);
+            if n == 2 {
+                let rid: i64 = conn
+                    .query_row(
+                        "SELECT MAX(id) FROM campaign_recipients WHERE campaign_id = ?1",
+                        params![id],
+                        |r| r.get(0),
+                    )
+                    .unwrap();
+                conn.execute(
+                    "INSERT INTO campaign_sends (campaign_id, recipient_id, step_order, account_id, status)
+                     VALUES (?1, ?2, 1, 'acc1', 'sent')",
+                    params![id, rid],
+                )
+                .unwrap();
+            }
+            let summary = get_campaign_summary(&conn, &id).unwrap().unwrap();
+            assert_eq!(summary.counts.sends_total, n);
+            for actor in ["desktop", "remote", "mcp"] {
+                let err = delete_campaign(&conn, &id, actor).unwrap_err().to_string();
+                let expected = format!(
+                    "This campaign has already sent {n} email{}; stop it instead so its history is kept.",
+                    if n == 1 { "" } else { "s" }
+                );
+                assert_eq!(err, expected, "{status} row, actor {actor}");
+            }
+            assert!(get_campaign_detail(&conn, &id).unwrap().is_some(), "history kept");
+        }
+    }
+
+    #[test]
+    fn delete_refuses_while_sending_even_with_zero_sends() {
+        let conn = setup_db();
+        let id = draft_with_recipients(&conn);
+        conn.execute("UPDATE campaigns SET status = 'sending' WHERE id = ?1", params![id])
+            .unwrap();
+        let err = delete_campaign(&conn, &id, "desktop").unwrap_err().to_string();
+        assert!(err.contains("sending right now"), "{err}");
+        assert!(get_campaign_detail(&conn, &id).unwrap().is_some());
+    }
+
+    #[test]
+    fn delete_allows_a_stopped_campaign_that_never_sent() {
+        let conn = setup_db();
+        let id = draft_with_recipients(&conn);
+        stop_campaign(&conn, &id, "mcp").unwrap();
+        let summary = get_campaign_summary(&conn, &id).unwrap().unwrap();
+        assert_eq!((summary.status.as_str(), summary.counts.sends_total), ("stopped", 0));
+        delete_campaign(&conn, &id, "remote").unwrap();
+        assert!(get_campaign_detail(&conn, &id).unwrap().is_none());
+        assert_eq!(child_rows(&conn, &id), 0);
+    }
+
+    #[test]
+    fn people_may_delete_an_approved_campaign_before_its_first_send() {
+        let mut conn = setup_db();
+        let id = draft_with_recipients(&conn);
+        let fp = compute_campaign_fingerprints(&conn, &id).unwrap();
+        approve_campaign(&mut conn, &id, &fp.steps_sha256, &fp.list_sha256, "desktop").unwrap();
+        delete_campaign(&conn, &id, "desktop").unwrap();
+        assert_eq!(child_rows(&conn, &id), 0, "the approval row goes with it");
+    }
+
+    #[test]
+    fn agents_may_delete_only_unapproved_drafts_or_stopped_campaigns() {
+        let mut conn = setup_db();
+        // A draft the agent made, and one it stopped: both deletable.
+        let draft = draft_with_recipients(&conn);
+        delete_campaign(&conn, &draft, "mcp").unwrap();
+        let stopped = draft_with_recipients(&conn);
+        stop_campaign(&conn, &stopped, "mcp").unwrap();
+        delete_campaign(&conn, &stopped, "mcp").unwrap();
+
+        // Approved by a person, never sent: the agent is refused at every stage.
+        let approved = draft_with_recipients(&conn);
+        let fp = compute_campaign_fingerprints(&conn, &approved).unwrap();
+        approve_campaign(&mut conn, &approved, &fp.steps_sha256, &fp.list_sha256, "remote")
+            .unwrap();
+        let err = delete_campaign(&conn, &approved, "mcp").unwrap_err().to_string();
+        assert!(err.contains("draft or stopped"), "{err}");
+        pause_campaign(&conn, &approved, "agent_paused", "mcp").unwrap();
+        let err = delete_campaign(&conn, &approved, "mcp").unwrap_err().to_string();
+        assert!(err.contains("draft or stopped"), "{err}");
+        stop_campaign(&conn, &approved, "mcp").unwrap();
+        let err = delete_campaign(&conn, &approved, "agent").unwrap_err().to_string();
+        assert!(err.contains("only a person can delete it"), "{err}");
+        // Unknown actors fail safe to the agent rules.
+        assert!(delete_campaign(&conn, &approved, "").is_err());
+        assert!(delete_campaign(&conn, &approved, "Desktop").is_err());
+        assert!(get_campaign_detail(&conn, &approved).unwrap().is_some());
+        // The person can.
+        delete_campaign(&conn, &approved, "desktop").unwrap();
     }
 
     #[test]

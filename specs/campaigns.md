@@ -43,8 +43,30 @@ direction only: pause, stop, remove a recipient, or add to suppression.
   the approval records the new list fingerprint.
 - `paused`: nothing sends. Set by a person, by an agent (`campaign_pause`), or by a
   stop rule (with the reason recorded).
-- `stopped`: terminal, set by a person or an agent.
+- `stopped`: terminal, set by a person or an agent. Nothing more sends, but a stopped
+  campaign may never have sent anything at all (an agent replacing its own draft used to
+  stop the old one). The UIs read that as **"Stopped · never sent"** and list Stopped
+  and Completed separately, never together as "Finished" or "Done".
 - `completed`: every recipient has finished every step or was excluded.
+
+### Deleting
+
+A campaign with **zero rows in `campaign_sends`** (no send was ever claimed, in any
+status) that is not `sending` can be deleted, with its steps, recipients, approvals and
+events, in one `BEGIN IMMEDIATE` transaction (`db::campaigns::delete_campaign`), so the
+runner can't claim a send between the check and the delete. Anything that sent keeps its
+history: the refusal says "This campaign has already sent N emails; stop it instead so its
+history is kept." `CampaignCounts.sends_total` carries the row count so the UIs only offer
+Delete when it would succeed.
+
+| Who | May delete |
+|---|---|
+| A person (Desktop IPC `delete_campaign`, Remote `POST /api/campaigns/delete` → `cxmail-mcp remote campaign-delete`) | any zero-send campaign except one that is `sending`, including approved-but-not-yet-sent |
+| An agent (MCP `campaign_delete`) | only zero sends **and** zero `campaign_approvals` rows **and** status `draft` or `stopped`, so it can clean up drafts it made but never anything a person approved |
+
+The actor decides the rule: `desktop` and `remote` are people; every other actor gets the
+agent rule, so a new caller fails safe. Deleting only removes mail that would have gone
+out, so it is the safe direction and the agent-shell hook does not deny `campaign-delete`.
 
 ## Approval binding
 
@@ -137,6 +159,7 @@ All tools return fenced output as other tools do. None of them sends.
 | `campaign_preview` | renders N recipients exactly as they'd be sent, with exclusions |
 | `campaign_status` / `list_campaigns` | counts per status, sends today, next send time, stop-rule events, replies with thread refs |
 | `campaign_pause` / `campaign_stop` | always allowed |
+| `campaign_delete` | only a never-sent, never-approved campaign in `draft` or `stopped` (see Deleting) |
 | `suppress_address` | add an address or domain to suppression |
 
 No `campaign_approve`, `campaign_resume`, `campaign_launch` or suppression removal over
@@ -146,13 +169,16 @@ offers any of them.
 ## Human surfaces
 
 - **Desktop:** a Campaigns entry in the sidebar. List (status, progress, replies, today's
-  sends). Detail: steps, recipients with per-row status, the approval screen above,
-  Pause/Resume/Stop, the reapproval banner, and the event log. Settings: campaign-account
+  sends; filters All / Needs approval / Sending / Paused / Stopped / Completed). Detail:
+  steps, recipients with per-row status, the approval screen above, Pause/Resume/Stop,
+  Delete for a never-sent campaign, the reapproval banner, and the event log. Settings: campaign-account
   toggle per account, postal address, suppression list.
-- **Remote (web):** campaign list and detail, approval screen, pause/resume/stop, and
+- **Remote (web):** campaign list (chips All / Needs review / Active / Paused / Stopped /
+  Completed) and detail, approval screen, pause/resume/stop, two-tap Delete, and
   Campaign settings (campaign-account toggle per account, postal address), so a headless
   Mac needs no screen session to set campaigns up. Suppressions stay desktop-only.
-  The iOS app is out of scope for v1; the endpoints it would use are the same.
+  The native iOS app (`ios/`) uses the same endpoints: list (sections Needs review /
+  Active / Paused / Drafts / Stopped / Completed), detail, approval, settings and Delete.
 - **Notifications:** approval made, campaign paused by a stop rule, campaign completed,
   a daily digest (sent, replies, bounces).
 
@@ -196,10 +222,11 @@ rendered subject and the Message-ID; re-render from approved templates).
    `campaign_recipients`, `campaign_sends`, `campaign_approvals`, and `campaign_events` in
    `crates/cxmail-db/src/db/campaigns.rs`. `campaign_steps.delay_seconds_override` is an
    internal/test-only override and is never exposed over MCP.
-3. **MCP fencing & tool guard:** all 10 campaign MCP tools (`campaign_create`,
+3. **MCP fencing & tool guard:** all 11 campaign MCP tools (`campaign_create`,
    `campaign_update`, `campaign_add_recipients`, `campaign_remove_recipients`,
    `campaign_preview`, `campaign_status`, `list_campaigns`, `campaign_pause`,
-   `campaign_stop`, `suppress_address`) are registered in `UNTRUSTED_OUTPUT`. A unit test
+   `campaign_stop`, `campaign_delete` (added 2026-12-01), `suppress_address`) are
+   registered in `UNTRUSTED_OUTPUT`. A unit test
    (`mcp_tool_list_never_offers_campaign_approval_resume_launch_or_unsuppress`) asserts the
    exposed tool catalog contains no approval, resume, launch, limit-override, or
    unsuppression capability.
@@ -211,7 +238,7 @@ rendered subject and the Message-ID; re-render from approved templates).
      `campaign_sender` toggles (automatically pausing active campaigns if disabled), the
      CAN-SPAM postal address, and global suppression management.
    - **Remote (web):** `GET /api/campaigns`, `GET /api/campaign`, `GET /api/campaign-preview`,
-     and CSRF-guarded `POST /api/campaigns/{approve,resume,pause,stop}` backed by
+     and CSRF-guarded `POST /api/campaigns/{approve,resume,pause,stop,delete}` backed by
      `cxmail-mcp remote campaign-*` signed-helper subcommands requiring matching 64-hex
      `(steps_sha256, list_sha256)` digests. Added 2026-11-30: `GET /api/campaign-settings`
      and CSRF-guarded `POST /api/campaign-settings/{sender,postal-address}`, backed by

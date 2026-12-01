@@ -45,6 +45,7 @@ case "$2" in
   campaign-resume) if [ "$4" = "%s" ] && [ "$5" = "%s" ]; then echo '{"summary":{"id":"'$3'","status":"approved"},"steps":[],"recipients":[],"events":[],"steps_sha256":"'$4'","list_sha256":"'$5'"}'; else echo '{"error":"list fingerprint mismatch: re-preview before resuming"}'; exit 1; fi ;;
   campaign-pause) echo '{"summary":{"id":"'$3'","status":"paused","pause_reason":"'${4:-remote_pause}'"},"steps":[],"recipients":[],"events":[],"steps_sha256":"%s","list_sha256":"%s"}' ;;
   campaign-stop) echo '{"summary":{"id":"'$3'","status":"stopped"},"steps":[],"recipients":[],"events":[],"steps_sha256":"%s","list_sha256":"%s"}' ;;
+  campaign-delete) case "$3" in camp-1) echo '{"deleted":{"id":"camp-1","name":"Q2 Pilot","status":"draft"}}' ;; camp-sent) echo '{"error":"This campaign has already sent 3 emails; stop it instead so its history is kept."}'; exit 1 ;; camp-live) echo '{"error":"This campaign is sending right now; pause or stop it before deleting it."}'; exit 1 ;; *) echo '{"error":"campaign not found"}'; exit 1 ;; esac ;;
   campaign-settings) echo '{"postal_address":null,"accounts":[{"id":"a1","email":"me@example.com","display_name":"Me","campaign_sender":false}]}' ;;
   campaign-sender) if [ "$3" = "a1" ]; then echo '{"account_id":"a1","email":"me@example.com","campaign_sender":'$([ "$4" = on ] && echo true || echo false)',"paused_campaigns":0}'; else echo '{"error":"account not found"}'; exit 1; fi ;;
   campaign-postal-address) cat > "$(dirname "$0")/postal.json"; echo '{"postal_address":"1 Main St"}' ;;
@@ -1274,6 +1275,29 @@ class Api(unittest.TestCase):
         self.assertIn("remote campaign-resume camp-1 {} {}".format(STEPS_SHA, LIST_SHA), logged)
         self.assertIn("remote campaign-pause camp-1 checking", logged)
         self.assertIn("remote campaign-stop camp-1", logged)
+
+    def test_campaign_delete_is_csrf_guarded_and_maps_refusals(self):
+        body = {"campaign_id": "camp-1"}
+        self.assertEqual(self.req("/api/campaigns/delete", body, login=None)[0], 403)
+        self.assertEqual(self.req("/api/campaigns/delete", body, headers={"X-CXMail-Remote": "0"})[0], 400)
+        self.assertEqual(self.req("/api/campaigns/delete", {"campaign_id": "bad/id"})[0], 400)
+        self.assertEqual(self.req("/api/campaigns/delete", {})[0], 400)
+        self.assertEqual(self.req("/api/campaigns/delete", {"campaign_id": "missing"})[0], 404)
+        for cid, phrase in (("camp-sent", "already sent 3 emails"), ("camp-live", "sending right now")):
+            code, _, raw = self.req("/api/campaigns/delete", {"campaign_id": cid})
+            self.assertEqual(code, 409, cid)
+            out = json.loads(raw)
+            self.assertEqual(out["code"], "delete_refused")
+            self.assertIn(phrase, out["error"])
+        code, _, raw = self.req("/api/campaigns/delete", body)
+        self.assertEqual(code, 200)
+        out = json.loads(raw)
+        self.assertTrue(out["ok"])
+        self.assertEqual(out["deleted"]["id"], "camp-1")
+        with open(CALLS) as f:
+            logged = f.read()
+        self.assertIn("remote campaign-delete camp-1", logged)
+        self.assertNotIn("campaign-delete bad/id", logged)
 
     def test_campaign_settings_sender_and_postal_address(self):
         self.assertEqual(self.req("/api/campaign-settings", login=None)[0], 403)

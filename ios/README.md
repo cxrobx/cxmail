@@ -119,6 +119,10 @@ compact trailing glass Approve/Resume capsule asks for confirmation and posts th
 fingerprints of the preview on screen. A `409 fingerprint_mismatch` reloads the
 new version instead of resending; no campaign mutation retries itself. Pause and
 Stop live in the detail's actions menu; Stop needs a destructive confirmation.
+Delete is there too, only for a campaign with no send rows that isn't sending
+(approved but not yet sent counts); it asks once, then pops back to the list.
+The list groups Needs review, Active, Paused, Drafts, Stopped and Completed, and
+a stop that never sent anything reads "Stopped · never sent".
 Agents can draft campaigns but only these human screens approve them.
 
 ## Chat

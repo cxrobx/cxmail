@@ -60,7 +60,36 @@ final class CampaignTests: XCTestCase {
         XCTAssertFalse(c.needsAttention, "A manual pause is not a stop rule")
         c.pauseReason = "approval_expired"
         XCTAssertTrue(c.pausedByStopRule)
-        c.status = "stopped"; XCTAssertEqual(c.section, .finished)
+        c.status = "stopped"; XCTAssertEqual(c.section, .stopped)
+        c.status = "completed"; XCTAssertEqual(c.section, .completed)
+    }
+
+    /// Stopped and Completed are different outcomes; a stop that never sent says so.
+    func testStoppedNeverSentIsLabelledAndDeletable() throws {
+        var c = try decode(CampaignSummary.self, #"{"id":"c-3","name":"Old draft","status":"stopped","counts":{"sends_total":0}}"#)
+        XCTAssertEqual(c.section, .stopped)
+        XCTAssertEqual(c.badge.title, "Stopped · never sent")
+        XCTAssertTrue(c.neverSent); XCTAssertTrue(c.canDelete)
+        XCTAssertFalse(c.needsAttention, "Badges and attention are unchanged by the new label")
+        c.counts?.sendsTotal = 2
+        XCTAssertEqual(c.badge.title, "Stopped")
+        XCTAssertFalse(c.canDelete, "Anything that sent keeps its history")
+        c.counts?.sendsTotal = 0; c.status = "sending"
+        XCTAssertFalse(c.canDelete, "Never while sending")
+        c.status = "approved"
+        XCTAssertTrue(c.canDelete, "A person may delete an approved campaign before its first send")
+        // A mini too old to report sends_total: no guesses.
+        let old = try decode(CampaignSummary.self, #"{"id":"c-4","name":"Old","status":"stopped","counts":{"sends_sent":0}}"#)
+        XCTAssertNil(old.tally.sendsTotal)
+        XCTAssertFalse(old.neverSent); XCTAssertFalse(old.canDelete)
+        XCTAssertEqual(old.badge.title, "Stopped")
+        XCTAssertEqual(CampaignSection.allCases.map(\.title), ["Needs review", "Active", "Paused", "Drafts", "Stopped", "Completed"])
+    }
+
+    func testDeleteRoutesMatchTheirCampaign() {
+        XCTAssertEqual(CampaignRoute.campaign("a").campaignID, "a")
+        XCTAssertEqual(CampaignRoute.review("a", .approve).campaignID, "a")
+        XCTAssertNil(CampaignRoute.settings.campaignID)
     }
 
     func testDetailDecodesStepsRecipientsAndEvents() throws {

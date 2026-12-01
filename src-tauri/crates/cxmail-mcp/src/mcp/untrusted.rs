@@ -57,6 +57,7 @@ pub const UNTRUSTED_OUTPUT: &[&str] = &[
     "list_campaigns",
     "campaign_pause",
     "campaign_stop",
+    "campaign_delete",
     "suppress_address",
 ];
 

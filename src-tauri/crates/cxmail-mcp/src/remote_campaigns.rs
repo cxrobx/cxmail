@@ -143,6 +143,14 @@ pub fn stop(db_path: &str, campaign_id: &str) -> Result<CampaignDetail, AppError
     db::campaigns::stop_campaign(&conn, campaign_id, "remote")
 }
 
+/// Delete a never-sent campaign from Remote. Safe direction (it removes mail
+/// that would have gone out), so the agent-shell hook does not deny it; the
+/// database refuses any campaign with a send row or one that is sending.
+pub fn delete(db_path: &str, campaign_id: &str) -> Result<CampaignSummary, AppError> {
+    let conn = open_db(db_path)?;
+    db::campaigns::delete_campaign(&conn, campaign_id, "remote")
+}
+
 // ─── Campaign settings (human-only, like approve) ────────────────────────────
 //
 // Turning an account into a campaign sender and setting the CAN-SPAM postal
@@ -281,5 +289,54 @@ mod tests {
         let saved = set_postal_address(&path, "  1 Main St\nSpringfield  ").unwrap();
         assert_eq!(saved.as_deref(), Some("1 Main St\nSpringfield"));
         assert!(set_postal_address(&path, &"x".repeat(501)).is_err());
+    }
+
+    #[test]
+    fn remote_delete_removes_a_never_sent_campaign_and_refuses_a_sent_one() {
+        std::env::set_var("CXMAIL_DISABLE_NOTIFICATIONS", "1");
+        let (_dir, path) = temp_db();
+        set_sender(&path, "acct-1", true).unwrap();
+        let conn = open_db(&path).unwrap();
+        let input = |name: &str| db::campaigns::CreateCampaignInput {
+            name: name.into(),
+            account_id: "acct-1".into(),
+            slots: vec![],
+            steps: vec![db::campaigns::StepInput {
+                step_order: 1,
+                subject_template: Some("Hello".into()),
+                body_template: "Hi there.".into(),
+                delay_days: 0,
+                delay_seconds_override: None,
+            }],
+            daily_cap: None,
+            min_gap_seconds: None,
+            max_gap_seconds: None,
+            window_days: None,
+            window_start_hour: None,
+            window_end_hour: None,
+            approval_ttl_days: None,
+        };
+        let draft = db::campaigns::create_campaign(&conn, input("Draft"), "mcp").unwrap();
+        let sent = db::campaigns::create_campaign(&conn, input("Sent"), "mcp").unwrap();
+        db::campaigns::add_recipients(
+            &conn,
+            &sent.summary.id,
+            &[db::campaigns::RecipientInput { email: "a@harbor.example".into(), slots: Default::default() }],
+            "mcp",
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO campaign_sends (campaign_id, recipient_id, step_order, account_id, status)
+             SELECT campaign_id, id, 1, 'acct-1', 'sent' FROM campaign_recipients WHERE campaign_id = ?1",
+            [&sent.summary.id],
+        )
+        .unwrap();
+        drop(conn);
+
+        assert_eq!(delete(&path, &draft.summary.id).unwrap().name, "Draft");
+        assert!(detail(&path, &draft.summary.id).is_err());
+        let err = delete(&path, &sent.summary.id).unwrap_err().to_string();
+        assert!(err.contains("already sent 1 email;"), "{err}");
+        assert!(delete(&path, "missing").unwrap_err().to_string().contains("not found"));
     }
 }
