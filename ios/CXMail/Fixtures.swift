@@ -65,6 +65,9 @@ import UIKit
             value.merge(["to": [["email": "me@example.com", "name": "Chris"]], "cc": [["email": "alex@example.org", "name": "Alex"]],
                 "cached": true, "has_html": true, "attachment_names": ["Project outline.pdf"], "thread": uid == 10 ? [message(11)] : [],
                 "account_email": "me@example.com", "images_trusted": false], uniquingKeysWith: { _, new in new })
+            if uid == 10, ProcessInfo.processInfo.arguments.contains("--received-attachment-fixture") {
+                value["received_attachments"] = [["index": 1, "name": "Project outline.pdf", "token": "fixture-file"]]
+            }
         }
         return value
     }
@@ -204,6 +207,15 @@ import UIKit
                 throw MailError.server("Expected exactly one pasted photo with this draft (got \(lastDraftPhotos), files \((body?["files"] as? [Any])?.count ?? 0)).")
             }
             result = ["ok": true, "draft": ["account": "work", "folder": "Drafts", "uid": 21]]
+        case "/api/message-attachment":
+            guard q["account"] == "work", q["folder"] == "INBOX", q["uid"] == "10", q["index"] == "1",
+                  q["token"] == "fixture-file" else { throw MailError.server("That attachment is unavailable.") }
+            return UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 612, height: 792)).pdfData { context in
+                context.beginPage()
+                ("Project outline fixture" as NSString).draw(at: CGPoint(x: 60, y: 60), withAttributes: [
+                    .font: UIFont.systemFont(ofSize: 24), .foregroundColor: UIColor.black,
+                ])
+            }
         case "/api/draft-attachment":
             guard q["uid"] == "20", q["index"] == "0", q["digest"] == String(repeating: "a", count: 64)
             else { throw MailError.reviewExpired }

@@ -927,9 +927,26 @@ pub async fn fetch_body_checked<S: ImapIo>(
     session: &mut async_imap::Session<S>,
     uid: u32,
 ) -> Result<Option<Vec<u8>>, async_imap::error::Error> {
+    fetch_body_section(session, uid, "").await
+}
+
+/// Read at most `length` bytes of the raw message, leaving flags unchanged.
+pub async fn fetch_body_prefix<S: ImapIo>(
+    session: &mut async_imap::Session<S>,
+    uid: u32,
+    length: usize,
+) -> Result<Option<Vec<u8>>, async_imap::error::Error> {
+    fetch_body_section(session, uid, &format!("<0.{length}>")).await
+}
+
+async fn fetch_body_section<S: ImapIo>(
+    session: &mut async_imap::Session<S>,
+    uid: u32,
+    range: &str,
+) -> Result<Option<Vec<u8>>, async_imap::error::Error> {
     use async_imap::imap_proto::{AttributeValue, Response};
     let mut body = None;
-    run_to_completion(session, &format!("UID FETCH {uid} BODY.PEEK[]"), |resp| {
+    run_to_completion(session, &format!("UID FETCH {uid} BODY.PEEK[]{range}"), |resp| {
         let Response::Fetch(_, attrs) = resp else { return };
         if body.is_some() || !attrs.iter().any(|a| matches!(a, AttributeValue::Uid(u) if *u == uid)) {
             return;

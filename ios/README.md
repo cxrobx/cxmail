@@ -42,6 +42,9 @@ account, set `CXMAIL_ASC_KEY_PATH`, `CXMAIL_ASC_KEY_ID`, and
   use paginated previews from the mini when available. Quick Look handles the original
   if conversion fails and previews other supported attachments. Share uses the
   original file. The mini checks the reviewed digest before returning either file.
+- Tap a received attachment to open it in Quick Look or use Share to save the
+  original. Downloads require the mini and are available for attachments up to
+  25 MiB. Inline message images stay in the reader.
 - If a draft was edited, sent or removed elsewhere, an authoritative missing
   revision clears that obsolete reference from all phone caches and refreshes
   Drafts. Choose the current draft for a fresh review. Network failures retain
@@ -414,8 +417,8 @@ draft-link work, verified, then installed and launched on Duo.
 
 ## Current boundaries
 
-Attachments in received mail show their names. No rich-text editor, share
-extension or undo-send delay in this version. Draft creation matches the current API's To/Cc
+No rich-text editor, share extension or undo-send delay in this version.
+Draft creation matches the current API's To/Cc
 surface; review still shows Bcc on drafts created elsewhere. Drafts are never
 silently sent or discarded when connectivity changes.
 

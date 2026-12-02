@@ -15,6 +15,7 @@ struct ReaderView: View {
     @State private var loading = true
     @State private var error: String?
     @State private var showThread = false
+    @State private var attachment: AttachmentSource?
     @State private var move = false
     @State private var trash = false
     @State private var details = false
@@ -67,10 +68,23 @@ struct ReaderView: View {
                         } else {
                             ContentUnavailableView("Empty message", systemImage: "envelope.open", description: Text("This email has no message content."))
                         }
-                        if let names = message.attachmentNames, !names.isEmpty {
+                        if let items = message.receivedAttachments, !items.isEmpty {
                             VStack(alignment: .leading, spacing: 8) {
-                                ForEach(names, id: \.self) { Label($0, systemImage: "paperclip").font(.footnote).textSelection(.enabled) }
-                                Text("Open attachments on the Mac").font(.caption2).foregroundStyle(.secondary)
+                                Text("Attachments").font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
+                                    .accessibilityAddTraits(.isHeader)
+                                ForEach(items) { item in
+                                    Button { attachment = .received(item, message.ref) } label: { AttachmentTile(name: item.name) }
+                                        .buttonStyle(.plain)
+                                        .accessibilityLabel(item.name)
+                                        .accessibilityIdentifier("receivedAttachment-\(item.index)")
+                                }
+                            }.padding(16).frame(maxWidth: .infinity, alignment: .leading)
+                        } else if let names = message.attachmentNames, !names.isEmpty {
+                            VStack(alignment: .leading, spacing: 8) {
+                                ForEach(Array(names.enumerated()), id: \.offset) { _, name in
+                                    Label(name, systemImage: "paperclip").font(.footnote).textSelection(.enabled)
+                                }
+                                Text("Refresh to check attachment availability.").font(.caption2).foregroundStyle(.secondary)
                             }.padding(16).frame(maxWidth: .infinity, alignment: .leading)
                         }
                     }.padding(.top, 16).padding(.bottom, 8)
@@ -79,6 +93,9 @@ struct ReaderView: View {
                 .refreshable { await load() }
                 .safeAreaInset(edge: .bottom, spacing: 0) { actionBar(message).disabled(store.pending.contains(message.id)) }
                 .sheet(isPresented: $move) { MoveView(store: store, message: message) }
+                .sheet(item: $attachment) { source in
+                    AttachmentView(api: store.api, source: source)
+                }
                 .sheet(isPresented: $showThread) {
                     NavigationStack {
                         List(message.thread ?? []) { member in
@@ -98,6 +115,7 @@ struct ReaderView: View {
         }
         .navigationTitle(split ? "" : "Message").navigationBarTitleDisplayMode(.inline)
         .toolbar(split && !showsSidebar ? .hidden : .visible, for: .navigationBar)
+        .onChange(of: ref) { attachment = nil }
         .task(id: ref) { await load() }
     }
 

@@ -90,7 +90,7 @@ struct ComposerView: View {
                 Button("Continue writing", role: .cancel) { }
             }
             .sheet(item: $attachment) { item in
-                DraftAttachmentView(api: store.api, item: item) { failure in
+                AttachmentView(api: store.api, source: .draft(item)) { failure in
                     attachment = nil
                     error = store.friendly(failure)
                 }
@@ -221,7 +221,7 @@ struct ComposerView: View {
             VStack(alignment: .leading, spacing: 8) {
                 ForEach(revision.attachments.indices, id: \.self) { index in
                     let item = DraftAttachment(index: index, name: revision.attachments[index], ref: revision.ref, digest: revision.digest)
-                    Button { focus = nil; bodyFocused = false; attachment = item } label: { DraftAttachmentTile(item: item) }
+                    Button { focus = nil; bodyFocused = false; attachment = item } label: { AttachmentTile(name: item.name) }
                         .buttonStyle(.plain)
                         .accessibilityLabel(item.name)
                         .accessibilityHint("Preview this attachment")
@@ -404,7 +404,7 @@ struct ReviewView: View {
         }
         .sheet(isPresented: $scheduled, onDismiss: { Task { await load() } }) { ScheduledSendsView(store: store) }
         .sheet(item: $attachment) { item in
-            DraftAttachmentView(api: store.api, item: item) { failure in
+            AttachmentView(api: store.api, source: .draft(item)) { failure in
                 attachment = nil
                 switch failure {
                 case .draftUnavailable:
@@ -460,7 +460,7 @@ struct ReviewView: View {
                                     let item = DraftAttachment(
                                         index: index, name: preview.attachments[index], ref: preview.ref, digest: preview.digest
                                     )
-                                    Button { attachment = item } label: { DraftAttachmentTile(item: item) }
+                                    Button { attachment = item } label: { AttachmentTile(name: item.name) }
                                         .buttonStyle(.plain)
                                         .disabled(reviewExpired || loading || sending)
                                         .accessibilityLabel(item.name)

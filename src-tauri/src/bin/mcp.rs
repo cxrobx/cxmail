@@ -575,6 +575,19 @@ async fn run_remote(db_path: &str, args: &[String]) -> (i32, String) {
                 _ => err("Invalid draft UID or attachment index".into()),
             }
         }
+        Some("received-attachment") if args.len() == 6 => {
+            use base64::Engine;
+            match (uid(args.get(3)), args[4].parse::<u32>(), args[5].parse::<usize>()) {
+                (Some(u), Ok(epoch), Ok(index)) => match rs::received_attachment(db_path, &args[1], &args[2], u, epoch, index).await {
+                    Ok(bytes) => {
+                        let data = base64::engine::general_purpose::STANDARD.encode(bytes);
+                        (0, serde_json::json!({ "data": data }).to_string())
+                    }
+                    Err(e) => err(e.to_string()),
+                },
+                _ => err("Invalid message UID, mailbox generation or attachment index".into()),
+            }
+        }
         Some("edit-draft") if args.len() == 5 => match uid(args.get(3)) {
             Some(u) => match serde_json::from_reader(std::io::stdin().lock()) {
                 Ok(edit) => match rs::edit_reviewed_draft(db_path, &args[1], &args[2], u, &args[4], edit).await {

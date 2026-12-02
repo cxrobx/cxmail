@@ -299,6 +299,56 @@ pub async fn preview_attachment(
         .map_err(|reason| AppError::General(reason.into()))
 }
 
+/// Fetch one file from an exact mailbox generation. A UID only identifies a
+/// message within that generation, so EXAMINE must agree with the reader's
+/// snapshot before fetching any bytes.
+pub async fn received_attachment(
+    db_path: &str,
+    account_id: &str,
+    folder: &str,
+    uid: u32,
+    uidvalidity: u32,
+    index: usize,
+) -> Result<Vec<u8>, AppError> {
+    const FILE_LIMIT: usize = 25 * 1024 * 1024;
+    const MESSAGE_LIMIT: usize = 80 * 1024 * 1024;
+    const CHANGED: &str = "The mailbox changed. Reopen the message before trying again.";
+    let (account, filename) = {
+        let mut conn = rusqlite::Connection::open_with_flags(db_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let snapshot = conn.transaction()?;
+        let account = db::accounts::get_by_id(&snapshot, account_id)?
+            .filter(|account| account.is_active)
+            .ok_or_else(|| AppError::NotFound("Account not found".into()))?;
+        let current_epoch = db::sync_state::get(&snapshot, account_id, folder)?.and_then(|state| state.uidvalidity);
+        if uid == 0 || uidvalidity == 0 || current_epoch != Some(uidvalidity) {
+            return Err(AppError::General(CHANGED.into()));
+        }
+        let attachment = db::messages::get_attachments(&snapshot, account_id, folder, uid)?
+            .into_iter().nth(index)
+            .filter(|part| !(part.is_inline && part.content_id.is_some()))
+            .ok_or_else(|| AppError::NotFound("That attachment is unavailable.".into()))?;
+        (account, attachment.filename)
+    };
+    let raw = tokio::time::timeout(std::time::Duration::from_secs(75), async {
+        let mut session = imap::connect_for_account(&account).await?;
+        let mailbox = session.examine(folder).await.map_err(|e| AppError::Imap(e.to_string()))?;
+        if mailbox.uid_validity != Some(uidvalidity) {
+            return Err(AppError::General(CHANGED.into()));
+        }
+        let message = imap::fetch_body_prefix(&mut session, uid, MESSAGE_LIMIT + 1).await
+            .map_err(|e| AppError::Imap(e.to_string()))?;
+        let _ = imap::disconnect(session, &account.email).await;
+        message.ok_or_else(|| AppError::NotFound("That message is no longer in this mailbox.".into()))
+    })
+    .await.map_err(|_| AppError::General("Timed out opening the attachment. Try again.".into()))??;
+    if raw.len() > MESSAGE_LIMIT {
+        return Err(AppError::General("This message is too large to open its attachments on the phone.".into()));
+    }
+    std::panic::catch_unwind(|| parser::received_attachment(&raw, index, filename.as_deref(), FILE_LIMIT))
+        .map_err(|_| AppError::Parse("The attachment could not be decoded.".into()))?
+        .map_err(|reason| AppError::General(reason.into()))
+}
+
 #[derive(serde::Deserialize)]
 pub struct DraftEdit {
     to: Vec<String>,

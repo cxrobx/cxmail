@@ -61,6 +61,11 @@ can preview files up to 25 MiB. Refresh the review if it expires or the draft ch
 If Remote uses a separately signed send helper, `remote/install.sh` carries
 its existing `CXMAIL_SEND_BIN` override through a reinstall.
 
+The native received-mail reader previews or shares original files through the
+same authenticated service. The signed helper opens the mailbox read-only,
+checks its UIDVALIDITY against the listed attachment, and fetches the selected
+MIME part. The phone uses Quick Look for received files.
+
 A Rust change to `remote_send.rs` (send, edit, attachment preview) reaches the
 phone only through that helper, not the desktop app. `/ship` refreshes it after every
 app swap. To install one by hand, build it with the Google OAuth client (`secret run -k
@@ -156,7 +161,7 @@ also require the JSON/header guard. No scheduling or send tool is added to MCP.
 
 ## Not here, on purpose
 
-- Opening received attachments, **delete**, **compose formatting**.
+- **Delete**, **compose formatting**.
 - **Undo send.** Two taps is the guard; there is no delay window.
 
 ## Native hybrid search

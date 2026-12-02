@@ -450,8 +450,9 @@ def hybrid_search(conn, query, account=None, cursor=None, keyword=False, client=
 def get_message(conn, account, folder, uid):
     r = conn.execute(
         "SELECT m.*, b.plain_text, length(trim(COALESCE(b.sanitized_html, ''))) > 0 AS has_html, "
-        "b.id IS NOT NULL AS cached "
+        "b.id IS NOT NULL AS cached, s.uidvalidity AS attachment_epoch "
         "FROM messages m LEFT JOIN message_bodies b USING (account_id, folder_name, uid) "
+        "LEFT JOIN sync_state s ON s.account_id=m.account_id AND s.folder_name=m.folder_name "
         "WHERE m.account_id = ? AND m.folder_name = ? AND m.uid = ?",
         (account, folder, uid),
     ).fetchone()
@@ -461,6 +462,7 @@ def get_message(conn, account, folder, uid):
     msg.update(
         {
             "message_id": r["message_id"],
+            "_attachment_epoch": r["attachment_epoch"],
             "to": addr_list(r["to_list"]),
             "cc": addr_list(r["cc_list"]),
             "cached": bool(r["cached"]),
@@ -515,6 +517,28 @@ def get_message(conn, account, folder, uid):
         ).fetchone()
     )
     return msg
+
+
+def received_attachments(conn, ref):
+    """Return user-visible MIME indices bound to the cached mailbox epoch."""
+    rows = conn.execute(
+        "SELECT p.filename, p.is_inline, p.content_id, m.message_id, m.date, s.uidvalidity "
+        "FROM messages m JOIN accounts a ON a.id=m.account_id AND a.is_active=1 "
+        "JOIN attachments p ON p.account_id=m.account_id AND p.folder_name=m.folder_name AND p.message_uid=m.uid "
+        "JOIN sync_state s ON s.account_id=m.account_id AND s.folder_name=m.folder_name "
+        "WHERE m.account_id=? AND m.folder_name=? AND m.uid=? AND s.uidvalidity>0 ORDER BY p.id", ref
+    ).fetchall()
+    return [
+        {
+            "index": index,
+            "name": row["filename"] or "Attachment {}".format(index + 1),
+            "token": hashlib.sha256(json.dumps((ref, index, tuple(row))).encode()).hexdigest(),
+            "epoch": row["uidvalidity"],
+            "identity": (row["message_id"], row["date"], row["uidvalidity"]),
+        }
+        for index, row in enumerate(rows)
+        if not (row["is_inline"] and row["content_id"] is not None)
+    ]
 
 
 DRAFT_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\Z")
@@ -1477,7 +1501,14 @@ class Handler(BaseHTTPRequestHandler):
                     return self._err(404, "message not found (archived or moved since?)")
                 msg = dict(msg, **{k: applied[0][k] for k in ("read", "starred")})
                 msg["thread"] = PENDING.apply(msg["thread"])
+                identity = (msg["message_id"], msg["date"], msg.pop("_attachment_epoch"))
                 msg = load_message_body(msg)
+                # A lazy body fetch may have populated attachment metadata.
+                with db() as c:
+                    msg["received_attachments"] = [
+                        {k: part[k] for k in ("index", "name", "token")}
+                        for part in received_attachments(c, ref) if part["identity"] == identity
+                    ]
                 if q.get("policy") == "0":
                     # The long-press preview never loads images, so it skips
                     # the sender check (a helper subprocess). Absent policy
@@ -1487,6 +1518,28 @@ class Handler(BaseHTTPRequestHandler):
                     msg["image_policy"] = message_image_policy(ref)
                     msg["images_trusted"] = msg["image_policy"]["auto_load"]
                 return self._send(200, with_notify([msg])[0])
+            if url.path == "/api/message-attachment":
+                ref = self._ref(q)
+                index = int(q.get("index", "-1"))
+                if not 0 < ref[2] <= 4294967295 or index < 0:
+                    return self._err(400, "Invalid message UID or attachment index.")
+                with db() as c:
+                    part = next((p for p in received_attachments(c, ref) if p["index"] == index), None)
+                if part is None or part["token"] != q.get("token"):
+                    return self._err(409, "This attachment is no longer available. Reopen the message before trying again.")
+                try:
+                    payload = run_send_bin("received-attachment", *ref, part["epoch"], index)
+                    contents = base64.b64decode(payload["data"], validate=True)
+                except SendError as e:
+                    return self._err(502, str(e))
+                except (KeyError, TypeError, binascii.Error):
+                    return self._err(502, "The mini could not decode the attachment.")
+                if len(contents) > 25 * 1024 * 1024:
+                    return self._err(413, "This attachment is too large to open on the phone.")
+                return self._send(200, contents, "application/octet-stream", {
+                    "Content-Disposition": "attachment",
+                    "Content-Security-Policy": "default-src 'none'; sandbox",
+                })
             if url.path == "/api/body":
                 ref = self._ref(q)
                 with db() as c:

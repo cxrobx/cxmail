@@ -397,6 +397,24 @@ final class CXMailUITests: XCTestCase {
                       "The fixture only accepts revision 21 with its latest text and exactly one photo")
     }
 
+    func testReceivedAttachmentOpensAndCanBeShared() {
+        XCUIDevice.shared.orientation = .portrait
+        launch(["--received-attachment-fixture"])
+        openMessage()
+        let attachment = app.buttons["receivedAttachment-1"]
+        let content = app.scrollViews.containing(.staticText, identifier: "readerSubject").firstMatch
+        for _ in 0..<3 where !attachment.isHittable { content.swipeUp() }
+        XCTAssertTrue(attachment.isHittable)
+        XCTAssertEqual(attachment.label, "Project outline.pdf")
+        attachment.tap()
+        let share = app.buttons["shareReceivedAttachment"]
+        XCTAssertTrue(share.waitForExistence(timeout: 10))
+        XCTAssertTrue(share.isEnabled)
+        XCTAssertFalse(app.staticTexts["Preview unavailable"].exists)
+        app.buttons["closeReceivedAttachment"].tap()
+        XCTAssertTrue(app.staticTexts["readerSubject"].exists)
+    }
+
     func testDraftAttachmentPreviewAndExpiredReview() {
         var fixture = ["--draft-attachment-fixture", "--word-page-fixture"]
         launch(fixture)

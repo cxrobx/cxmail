@@ -14,6 +14,48 @@ struct DraftAttachment: Identifiable {
         ref.query + [.init(name: "digest", value: digest), .init(name: "index", value: String(index))]
     }
 
+}
+
+struct ReceivedAttachmentInfo: Codable, Hashable, Identifiable {
+    let index: Int
+    let name: String
+    let token: String
+    var id: Int { index }
+}
+
+enum AttachmentSource: Identifiable {
+    case draft(DraftAttachment)
+    case received(ReceivedAttachmentInfo, MessageRef)
+
+    var isDraft: Bool {
+        if case .draft = self { return true }
+        return false
+    }
+
+    var name: String {
+        switch self {
+        case .draft(let item): item.name
+        case .received(let item, _): item.name
+        }
+    }
+
+    var path: String { isDraft ? "/api/draft-attachment" : "/api/message-attachment" }
+
+    var id: String {
+        switch self {
+        case .draft(let item): "\(item.ref.id):\(item.index):\(item.digest)"
+        case .received(let item, let ref): "\(ref.id):\(item.index):\(item.token)"
+        }
+    }
+
+    var query: [URLQueryItem] {
+        switch self {
+        case .draft(let item): item.query
+        case .received(let item, let ref):
+            ref.query + [.init(name: "index", value: String(item.index)), .init(name: "token", value: item.token)]
+        }
+    }
+
     var localName: String {
         let invalid = CharacterSet.controlCharacters.union(CharacterSet(charactersIn: "/\\:"))
         let cleaned = name.components(separatedBy: invalid).joined(separator: "_")
@@ -26,10 +68,10 @@ struct DraftAttachment: Identifiable {
     }
 }
 
-struct DraftAttachmentTile: View {
-    let item: DraftAttachment
+struct AttachmentTile: View {
+    let name: String
 
-    private var fileExtension: String { (item.name as NSString).pathExtension.lowercased() }
+    private var fileExtension: String { (name as NSString).pathExtension.lowercased() }
     private var fileType: UTType? { UTType(filenameExtension: fileExtension) }
 
     private var format: String {
@@ -51,7 +93,7 @@ struct DraftAttachmentTile: View {
                 .background(Color.accentColor.opacity(0.12), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
-                Text(item.name).font(.subheadline.weight(.semibold)).foregroundStyle(.primary)
+                Text(name).font(.subheadline.weight(.semibold)).foregroundStyle(.primary)
                     .fixedSize(horizontal: false, vertical: true)
                 Text(format).font(.caption).foregroundStyle(.secondary)
             }
@@ -68,10 +110,10 @@ struct DraftAttachmentTile: View {
     }
 }
 
-struct DraftAttachmentView: View {
+struct AttachmentView: View {
     let api: APIClient
-    let item: DraftAttachment
-    let invalidated: (MailError) -> Void
+    let source: AttachmentSource
+    var invalidated: (MailError) -> Void = { _ in }
     @Environment(\.dismiss) private var dismiss
     @State private var file: URL?
     @State private var pagePreview: URL?
@@ -90,7 +132,7 @@ struct DraftAttachmentView: View {
                             .accessibilityIdentifier("wordPagePreview")
                     } else if canPreview(file) {
                         AttachmentQuickLook(file: file)
-                            .accessibilityIdentifier("draftAttachmentPreview")
+                            .accessibilityIdentifier(source.isDraft ? "draftAttachmentPreview" : "receivedAttachmentPreview")
                     } else {
                         ContentUnavailableView("Preview unavailable", systemImage: "doc", description: Text("Use Share to save or open this file."))
                     }
@@ -103,15 +145,15 @@ struct DraftAttachmentView: View {
                     ProgressView("Opening attachment…")
                 }
             }
-            .navigationTitle(item.name)
+            .navigationTitle(source.name)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Done") { dismiss() }.accessibilityIdentifier("closeDraftAttachment")
+                    Button("Done") { dismiss() }.accessibilityIdentifier(source.isDraft ? "closeDraftAttachment" : "closeReceivedAttachment")
                 }
                 if let file {
                     ToolbarItem(placement: .primaryAction) {
-                        ShareLink(item: file).accessibilityIdentifier("shareDraftAttachment")
+                        ShareLink(item: file).accessibilityIdentifier(source.isDraft ? "shareDraftAttachment" : "shareReceivedAttachment")
                     }
                 }
             }
@@ -134,11 +176,11 @@ struct DraftAttachmentView: View {
     private func load() async {
         error = nil
         do {
-            let data = try await api.draftAttachment(query: item.query)
+            let data = try await api.attachment(source)
             try Task.checkCancellation()
             let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
-            let url = directory.appendingPathComponent(item.localName, isDirectory: false)
+            let url = directory.appendingPathComponent(source.localName, isDirectory: false)
             do {
                 try data.write(to: url, options: [.atomic, .completeFileProtection])
                 file = url
@@ -147,7 +189,7 @@ struct DraftAttachmentView: View {
                 throw error
             }
             let formats = ["docx": "word", "xlsx": "xlsx", "pptx": "pptx"]
-            if let format = formats[url.pathExtension.lowercased()] {
+            if source.isDraft, let format = formats[url.pathExtension.lowercased()] {
                 await prepareOfficePreview(in: directory, format: format)
             }
         } catch is CancellationError {
@@ -164,7 +206,7 @@ struct DraftAttachmentView: View {
         preparingPages = true
         defer { preparingPages = false }
         do {
-            let pdf = try await api.officeAttachmentPreview(query: item.query, format: format)
+            let pdf = try await api.officeAttachmentPreview(query: source.query, format: format)
             try Task.checkCancellation()
             let url = directory.appendingPathComponent("Page Preview.pdf")
             try pdf.write(to: url, options: [.atomic, .completeFileProtection])

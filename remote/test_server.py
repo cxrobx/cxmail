@@ -37,6 +37,7 @@ echo "$@" >> %s
 case "$2" in
   preview-draft) echo '{"account_id":"'$3'","folder":"'$4'","uid":'$5',"from":{"name":null,"email":"me@example.com"},"to":[{"name":"Ann","email":"ann@example.org"}],"cc":[],"bcc":[{"name":null,"email":"b@example.org"}],"subject":"Hi","sanitized_html":"<p>body</p>","plain_text":"body","attachments":["plan.docx"],"sendable":true,"blocked_reason":null,"digest":"%s"}' ;;
   draft-attachment) echo '{"data":"UEsDBA=="}' ;;
+  received-attachment) echo '{"data":"cGxhbiBmaWxl"}' ;;
   send-draft) if [ "$6" = "%s" ]; then echo '{"message_id":"<x@cxmail.app>","draft_removed":true,"note":null,"timings_ms":[["imap_connect",5],["smtp_send",7]]}'; else echo '{"error":"The draft changed after you reviewed it."}'; exit 1; fi ;;
   campaign-list) echo '[{"id":"camp-1","name":"Q2 Pilot","account_id":"a1","sender_email":"me@example.com","status":"draft","step_count":2,"daily_cap":20,"counts":{"eligible":3,"sends_sent":0}}]' ;;
   campaign-detail) if [ "$3" = "camp-1" ]; then echo '{"summary":{"id":"camp-1","name":"Q2 Pilot","account_id":"a1","sender_email":"me@example.com","status":"draft","step_count":2,"daily_cap":20,"min_gap_seconds":90,"max_gap_seconds":180,"window_days":"1,2,3,4,5","window_start_hour":8,"window_end_hour":18,"counts":{"eligible":3,"sends_sent":0}},"steps":[],"recipients":[],"events":[],"steps_sha256":"%s","list_sha256":"%s"}'; else echo '{"error":"campaign not found"}'; exit 1; fi ;;
@@ -100,8 +101,8 @@ CREATE TABLE messages (id INTEGER PRIMARY KEY, account_id TEXT, folder_name TEXT
   has_attachments INTEGER DEFAULT 0, category TEXT, thread_root_id TEXT);
 CREATE TABLE message_bodies (account_id TEXT, folder_name TEXT, uid INTEGER, plain_text TEXT,
   sanitized_html TEXT, id INTEGER PRIMARY KEY);
-CREATE TABLE attachments (account_id TEXT, folder_name TEXT, message_uid INTEGER, filename TEXT,
-  is_inline INTEGER DEFAULT 0);
+CREATE TABLE attachments (id INTEGER PRIMARY KEY, account_id TEXT, folder_name TEXT, message_uid INTEGER, filename TEXT,
+  is_inline INTEGER DEFAULT 0, content_id TEXT);
 CREATE TABLE trusted_image_senders (sender_email TEXT PRIMARY KEY);
 CREATE TABLE sync_state (account_id TEXT, folder_name TEXT, uidvalidity INTEGER);
 CREATE VIRTUAL TABLE messages_fts USING fts5(subject, sender, recipients, body, attachment_names);
@@ -112,6 +113,7 @@ def build_fixture():
     c = sqlite3.connect(FIXTURE)
     c.executescript(SCHEMA)
     c.execute("INSERT INTO sync_state VALUES ('a1','[Gmail]/Drafts',100)")
+    c.execute("INSERT INTO sync_state VALUES ('a1','INBOX',101)")
     c.executemany(
         "INSERT INTO accounts (id, email, hidden_from_aggregates) VALUES (?, ?, ?)",
         [("a1", "me@example.com", 0), ("a2", "hidden@example.com", 1)],
@@ -150,7 +152,10 @@ def build_fixture():
         "INSERT INTO message_bodies (account_id, folder_name, uid, plain_text, sanitized_html) VALUES "
         "('a1','INBOX',10,'hi','<p>hi <img src=\"https://t.example/p.gif\"></p>')"
     )
-    c.execute("INSERT INTO attachments VALUES ('a1','INBOX',10,'plan.pdf',0), ('a1','INBOX',10,'logo.png',1)")
+    c.execute(
+        "INSERT INTO attachments (account_id,folder_name,message_uid,filename,is_inline,content_id) VALUES "
+        "('a1','INBOX',10,'logo.png',1,'embedded-logo'), ('a1','INBOX',10,'plan.pdf',0,NULL)"
+    )
     c.commit()
     c.close()
 
@@ -591,6 +596,35 @@ class Api(unittest.TestCase):
         self.assertEqual([(t["folder"], t["uid"]) for t in m["thread"]], [("[Gmail]/All Mail", 5)])
         self.assertFalse(m["images_trusted"])
         self.assertTrue(m["has_html"])
+
+    def test_received_attachment_requires_authenticated_exact_reader_reference(self):
+        ref = "account=a1&folder=INBOX&uid=10"
+        message = self.j("/api/message?" + ref)
+        [part] = message["received_attachments"]
+        self.assertEqual((part["index"], part["name"]), (1, "plan.pdf"))
+        path = "/api/message-attachment?" + ref + "&index=1&token=" + part["token"]
+        self.assertEqual(self.req(path, login=None)[0], 403)
+        with patch.object(server, "run_send_bin") as helper:
+            self.assertEqual(self.req(path.replace("index=1", "index=0"))[0], 409)
+            self.assertEqual(self.req(path.replace("uid=10", "uid=11"))[0], 409)
+            self.assertEqual(self.req(path + "wrong")[0], 409)
+            helper.assert_not_called()
+        code, headers, raw = self.req(path)
+        self.assertEqual((code, raw), (200, b"plan file"))
+        self.assertEqual(headers["Content-Disposition"], "attachment")
+        self.assertEqual(headers["Cache-Control"], "no-store")
+        self.assertIn("sandbox", headers["Content-Security-Policy"])
+        with open(CALLS) as calls:
+            self.assertEqual(calls.read().splitlines()[-1], "remote received-attachment a1 INBOX 10 101 1")
+        try:
+            with sqlite3.connect(FIXTURE) as conn:
+                conn.execute("UPDATE sync_state SET uidvalidity=102 WHERE account_id='a1' AND folder_name='INBOX'")
+            with patch.object(server, "run_send_bin") as helper:
+                self.assertEqual(self.req(path)[0], 409)
+                helper.assert_not_called()
+        finally:
+            with sqlite3.connect(FIXTURE) as conn:
+                conn.execute("UPDATE sync_state SET uidvalidity=101 WHERE account_id='a1' AND folder_name='INBOX'")
 
     def test_body_csp_blocks_scripts_and_remote_images(self):
         code, headers, raw = self.req("/api/body?account=a1&folder=INBOX&uid=10")

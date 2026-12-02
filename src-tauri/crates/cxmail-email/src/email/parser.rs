@@ -677,6 +677,28 @@ pub fn draft_attachment_names(raw: &[u8]) -> Vec<String> {
 pub fn reviewed_draft_attachment(raw: &[u8], index: usize, limit: usize) -> Result<Vec<u8>, &'static str> {
     let message = mail_parser::MessageParser::default().parse(raw).ok_or("The draft could not be parsed.")?;
     let part = draft_file_parts(&message).nth(index).ok_or("That attachment is unavailable.")?;
+    attachment_bytes(raw, part, limit)
+}
+
+/// Use the same MIME index as the cached attachment metadata and verify the
+/// displayed filename before returning any bytes.
+pub fn received_attachment(
+    raw: &[u8],
+    index: usize,
+    filename: Option<&str>,
+    limit: usize,
+) -> Result<Vec<u8>, &'static str> {
+    let message = mail_parser::MessageParser::default().parse(raw).ok_or("The message could not be parsed.")?;
+    let mime_index = *real_attachment_indices(&message, orphan_body_index(&message))
+        .get(index).ok_or("That attachment is unavailable.")?;
+    let part = message.attachment(mime_index).ok_or("That attachment is unavailable.")?;
+    if filename_from_headers(part.headers()).as_deref() != filename {
+        return Err("The attachment changed. Reopen the message before trying again.");
+    }
+    attachment_bytes(raw, part, limit)
+}
+
+fn attachment_bytes(raw: &[u8], part: &mail_parser::MessagePart<'_>, limit: usize) -> Result<Vec<u8>, &'static str> {
     if part.is_encoding_problem || part.sub_parts().is_some() {
         return Err("This attachment could not be decoded.");
     }
@@ -1098,6 +1120,28 @@ mod tests {
         let reopened = wire_reparse(edited);
         assert!(reopened.0.contains("Updated") && reopened.0.contains("My signature"));
         assert_eq!(reopened.1, ["plan.pdf", "Quote v2.jpg"]);
+    }
+
+    #[test]
+    fn received_attachment_uses_the_cached_index_and_preserves_the_file_charset() {
+        let raw = concat!(
+            "From: ann@example.org\r\nTo: me@example.com\r\nContent-Type: multipart/mixed; boundary=m\r\n\r\n",
+            "--m\r\nContent-Type: text/plain\r\n\r\nHere are the files.\r\n",
+            "--m\r\nContent-Type: image/png\r\nContent-ID: <logo>\r\n",
+            "Content-Disposition: inline; filename=logo.png\r\n",
+            "Content-Transfer-Encoding: base64\r\n\r\nAAECAw==\r\n",
+            "--m\r\nContent-Type: text/plain; charset=iso-8859-1\r\nContent-Disposition: attachment; filename=notes.txt\r\n",
+            "Content-Transfer-Encoding: base64\r\n\r\nY2Fm6Q==\r\n",
+            "--m\r\nContent-Type: text/plain\r\nContent-Disposition: attachment; filename=notes.txt\r\n",
+            "Content-Transfer-Encoding: base64\r\n\r\nc2Vjb25k\r\n--m--\r\n",
+        ).as_bytes();
+        let parsed = super::parse_message_without_attachment_text(raw);
+        assert_eq!(parsed.attachments[0].filename.as_deref(), Some("logo.png"));
+        assert_eq!(parsed.attachments[1].filename.as_deref(), Some("notes.txt"));
+        assert_eq!(super::received_attachment(raw, 1, Some("notes.txt"), 25).unwrap(), b"caf\xe9");
+        assert_eq!(super::received_attachment(raw, 2, Some("notes.txt"), 25).unwrap(), b"second");
+        assert!(super::received_attachment(raw, 0, Some("notes.txt"), 25).is_err());
+        assert!(super::received_attachment(raw, 1, Some("notes.txt"), 3).is_err());
     }
 
     fn wire_reparse(mime: Vec<u8>) -> (String, Vec<String>) {

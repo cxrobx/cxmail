@@ -72,6 +72,7 @@ struct MailMessage: Codable, Hashable, Identifiable {
     var hasHtml: Bool?
     var plainText: String?
     var attachmentNames: [String]?
+    var receivedAttachments: [ReceivedAttachmentInfo]?
     var thread: [MailMessage]?
     var accountEmail: String?
     var imagesTrusted: Bool?

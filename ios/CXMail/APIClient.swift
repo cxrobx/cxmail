@@ -67,7 +67,7 @@ final class APIClient {
         if path == "/api/message" { return 210 }
         // Campaign calls run the signed helper, which the mini allows 120s.
         if path.hasPrefix("/api/campaign") { return 150 }
-        if ["/api/send", "/api/schedule", "/api/draft-preview", "/api/draft-edit", "/api/draft-attachment", "/api/body", "/api/image-trust"].contains(path) { return 150 }
+        if ["/api/send", "/api/schedule", "/api/draft-preview", "/api/draft-edit", "/api/draft-attachment", "/api/message-attachment", "/api/body", "/api/image-trust"].contains(path) { return 150 }
         return path == "/api/chat/events" ? 35 : 100
     }
     func data(_ path: String, query: [URLQueryItem] = [], body: [String: Any]? = nil) async throws -> Data {
@@ -86,8 +86,8 @@ final class APIClient {
             let mode = query.first { $0.name == "images" }?.value
             let allow = mode == "1" || (mode == "auto" && Fixtures.imageSenderTrusted && !ProcessInfo.processInfo.arguments.contains("--image-auth-failed"))
             var headers = ["X-CXMail-Images-Allowed": allow ? "1" : "0"]
-            if path == "/api/draft-attachment" {
-                headers["Content-Type"] = data.starts(with: "%PDF-".utf8) ? "application/pdf" : "application/octet-stream"
+            if path == "/api/draft-attachment" || path == "/api/message-attachment" {
+                headers["Content-Type"] = query.contains { $0.name == "render" } ? "application/pdf" : "application/octet-stream"
             }
             let response = HTTPURLResponse(url: URL(string: "https://fixture.example.ts.net")!, statusCode: 200, httpVersion: nil, headerFields: headers)!
             return (data, response)
@@ -114,9 +114,9 @@ final class APIClient {
     func post<T: Decodable>(_ path: String, body: [String: Any], as: T.Type = T.self) async throws -> T {
         try APIClient.decoder.decode(T.self, from: await data(path, body: body))
     }
-    func draftAttachment(query: [URLQueryItem]) async throws -> Data {
-        let (data, response) = try await transfer("/api/draft-attachment", query: query, body: nil)
-        guard response.mimeType == "application/octet-stream" else { throw MailError.unexpected }
+    func attachment(_ source: AttachmentSource) async throws -> Data {
+        let (data, response) = try await transfer(source.path, query: source.query, body: nil)
+        guard response.mimeType == "application/octet-stream", data.count <= 25 * 1024 * 1024 else { throw MailError.unexpected }
         return data
     }
     func officeAttachmentPreview(query: [URLQueryItem], format: String) async throws -> Data {
