@@ -1164,6 +1164,40 @@ class Api(unittest.TestCase):
         self.assertIn("no repo mapped", prompt)
         self.assertNotIn("My request for this session:", prompt)
 
+    def test_open_in_claude_uses_the_running_t3_version(self):
+        with tempfile.TemporaryDirectory(dir=TMP) as home:
+            runtime = os.path.join(home, "runtime")
+            desktop = os.path.join(home, "bin", "t3")
+            os.makedirs(os.path.dirname(desktop))
+            os.symlink(FAKE_T3, desktop)
+            for version in ("0.1.7", "0.1.8"):
+                binary = os.path.join(runtime, "versions", version, "t3")
+                os.makedirs(os.path.dirname(binary))
+                os.symlink(FAKE_T3, binary)
+                with open(os.path.join(runtime, "service-state.json"), "w") as f:
+                    json.dump({"activeVersion": version}, f)
+                with patch.object(server, "T3_BIN", None), patch.dict(os.environ, T3CODE_HOME=home):
+                    self.assertEqual(server.t3_cli(), binary)
+
+    def test_open_in_claude_handles_t3_schema_mismatch_without_retrying(self):
+        failure = subprocess.CompletedProcess([], 1, "", "ServerOwnsDatabaseError\n    at /private/path")
+        with patch.object(server, "resolve_repo", return_value={"path": "/mapped"}), \
+                patch.object(server.subprocess, "run", return_value=failure) as cli:
+            status, _, body = self.req("/api/claude-thread", {"account": "a1", "folder": "INBOX", "uid": 10})
+        self.assertEqual(status, 502)
+        self.assertIn("running a different version", json.loads(body)["error"])
+        self.assertNotIn("/private/path", body.decode())
+        cli.assert_called_once()
+
+    def test_open_in_claude_falls_back_when_t3_cannot_find_the_mapped_project(self):
+        missing = subprocess.CompletedProcess([], 1, "", "No T3 Code project matches '/mapped'.")
+        success = subprocess.CompletedProcess([], 0, '{"threadId":"t-1"}\n', "")
+        with patch.object(server, "resolve_repo", return_value={"path": "/mapped"}), \
+                patch.object(server.subprocess, "run", side_effect=[missing, success]) as cli:
+            result = self.j("/api/claude-thread", body={"account": "a1", "folder": "INBOX", "uid": 10})
+        self.assertEqual([call.args[0][-2] for call in cli.call_args_list], ["/mapped", TMP])
+        self.assertEqual((result["project"], result["mapped"]), (TMP, False))
+
     def test_session_message_is_passed_with_exact_email_reference(self):
         ref = {"account": "a1", "folder": "INBOX", "uid": 10}
         self.assertEqual(self.req("/api/claude-thread", dict(ref, prompt=123))[0], 400)

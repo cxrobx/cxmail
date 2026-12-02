@@ -56,10 +56,7 @@ DEV = os.environ.get("CXMAIL_REMOTE_DEV") == "1"
 # The only thing here that can send mail: CXMail's own signed binary, through
 # its `remote` subcommands (never an MCP tool). It sends a draft only after a
 # person has reviewed it, and only if it hasn't changed since.
-# T3's own self-updating CLI first: it matches the database the T3 server has
-# migrated, where Homebrew's copy can lag behind it.
-T3_BIN = os.environ.get("CXMAIL_T3_BIN") or next(
-    (p for p in (os.path.expanduser("~/.t3/bin/t3"), "/opt/homebrew/bin/t3") if os.path.exists(p)), "t3")
+T3_BIN = os.environ.get("CXMAIL_T3_BIN")
 # Where a T3 thread starts when the correspondent isn't mapped to a repo in
 # CXMail Settings -> Claude repos. Must be a T3 project.
 T3_HOME_PROJECT = os.environ.get("CXMAIL_T3_HOME_PROJECT", os.path.expanduser("~"))
@@ -1084,30 +1081,65 @@ def resolve_repo(account, folder, uid):
     return {}
 
 
+def t3_cli():
+    if T3_BIN:
+        return T3_BIN
+    home = os.path.abspath(os.path.expanduser(os.environ.get("T3CODE_HOME", "").strip() or "~/.t3"))
+    runtime = os.path.join(home, "runtime")
+    # The boot service can be on a different version from the desktop launcher.
+    # Resolve its active runtime on each handoff so an update needs no CXMail restart.
+    try:
+        with open(os.path.join(runtime, "service-state.json"), encoding="utf-8") as f:
+            state = json.load(f)
+    except (OSError, ValueError):
+        state = {}
+    version = state.get("activeVersion") if isinstance(state, dict) else None
+    if isinstance(version, str) and re.fullmatch(r"\d+\.\d+\.\d+(?:[-+][a-zA-Z0-9.+-]+)?", version):
+        binary = os.path.join(runtime, "versions", version, "t3")
+        if os.path.isfile(binary) and os.access(binary, os.X_OK):
+            return binary
+    return next((p for p in (os.path.join(home, "bin", "t3"), "/opt/homebrew/bin/t3")
+                 if os.path.isfile(p) and os.access(p, os.X_OK)), "t3")
+
+
 def start_t3_thread(msg, prompt=""):
     repo = resolve_repo(msg["account"], msg["folder"], msg["uid"])
     title = "Mail: {}".format(msg["subject"])[:80]
-    attempts = [repo["path"]] if repo.get("path") else []
-    attempts.append(T3_HOME_PROJECT)
-    last = ""
+    mapped = repo.get("path")
+    attempts = (mapped, T3_HOME_PROJECT) if mapped and mapped != T3_HOME_PROJECT else (T3_HOME_PROJECT,)
+    binary = t3_cli()
     for project in attempts:
         try:
             p = subprocess.run(
-                [T3_BIN, "thread", "start", "--json", "--title", title, project, "-"],
-                input=claude_prompt(msg, repo if project == repo.get("path") else {}, prompt),
+                [binary, "thread", "start", "--json", "--title", title, project, "-"],
+                input=claude_prompt(msg, repo if project == mapped else {}, prompt),
                 capture_output=True, text=True, timeout=60,
             )
-        except (OSError, subprocess.TimeoutExpired) as e:
-            raise SendError("T3 didn't start a thread: {}".format(e))
+        except OSError as e:
+            sys.stderr.write("T3 handoff failed to run (errno {})\n".format(e.errno))
+            raise SendError("Couldn’t run T3 Code on the Mac. Check that T3 Code is available there.") from None
+        except subprocess.TimeoutExpired:
+            sys.stderr.write("T3 handoff timed out\n")
+            raise SendError("T3 Code took too long to respond. Check T3 before trying again.") from None
         if p.returncode == 0:
             try:
                 data = json.loads(p.stdout.strip().splitlines()[-1])
             except (ValueError, IndexError):
-                data = {"raw": p.stdout.strip()[-200:]}
-            return {"project": project, "title": title, "thread": data, "mapped": project == repo.get("path")}
-        # A mapped repo that isn't a T3 project: fall back to the home project.
-        last = (p.stderr or p.stdout).strip()[-300:]
-    raise SendError("T3 didn't start a thread: {}".format(last or "unknown error"))
+                data = None
+            if isinstance(data, dict) and isinstance(data.get("threadId"), str) and data["threadId"]:
+                return {"project": project, "title": title, "thread": data, "mapped": project == mapped}
+            sys.stderr.write("T3 handoff did not return a thread ID\n")
+            raise SendError("T3 Code didn’t return a session confirmation. Check T3 before trying again.")
+        diagnostic = p.stderr + p.stdout
+        # Only fall back if T3 rejected the project before it attempted to create a thread.
+        if "No T3 Code project matches '" in diagnostic:
+            continue
+        if "ServerOwnsDatabaseError" in diagnostic:
+            sys.stderr.write("T3 handoff blocked by a server/CLI schema mismatch\n")
+            raise SendError("T3 Code on the Mac is running a different version. Open T3 Code on the Mac and check for an update.")
+        sys.stderr.write("T3 handoff failed (exit {})\n".format(p.returncode))
+        raise SendError("T3 Code reported an error opening the session. Check T3 before trying again.")
+    raise SendError("T3 Code couldn’t find the mail project. Add it in T3 Code on the Mac and try again.")
 
 
 class Chat:
