@@ -86,15 +86,16 @@ pub struct AppState {
 
 impl AppState {
     pub fn open_read_conn(&self) -> Result<rusqlite::Connection, crate::error::AppError> {
-        let conn = rusqlite::Connection::open_with_flags(
-            &self.db_path,
-            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-        )?;
-        conn.busy_timeout(Duration::from_secs(5))?;
-        // Same reason as schema::initialize: keep sort spills off the SSD.
-        conn.execute_batch("PRAGMA temp_store = MEMORY;")?;
-        Ok(conn)
+        open_mail_read_conn(&self.db_path)
     }
+}
+
+pub fn open_mail_read_conn(path: &std::path::Path) -> Result<rusqlite::Connection, crate::error::AppError> {
+    let conn = rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    conn.busy_timeout(Duration::from_secs(5))?;
+    // Same reason as schema::initialize: keep sort spills off the SSD.
+    conn.execute_batch("PRAGMA temp_store = MEMORY;")?;
+    Ok(conn)
 }
 
 /// The safety-net sync stands down when any full sync finished this recently.
