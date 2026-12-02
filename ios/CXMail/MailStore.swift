@@ -25,7 +25,18 @@ final class MailStore {
     var category = "primary"
     var needsLane: NeedsYouLane = .needsResponse
     var account = ""
-    var query = ""
+    var searchText = ""
+    var searchSender = ""
+    var searchDate: SearchDate = .any
+    var searchAttachments = false
+    var query: String {
+        var terms = [searchText.trimmingCharacters(in: .whitespacesAndNewlines)]
+        let sender = searchSender.replacingOccurrences(of: "\"", with: "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !sender.isEmpty { terms.append("from:\"\(sender)\"") }
+        if let date = searchDate.operatorText { terms.append(date) }
+        if searchAttachments { terms.append("has:attachment") }
+        return terms.filter { !$0.isEmpty }.joined(separator: " ")
+    }
     var searchStatus: String?
     private var searchCursor: String?
     private var searchAccount: String?

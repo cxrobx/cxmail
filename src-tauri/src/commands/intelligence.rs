@@ -495,8 +495,16 @@ pub async fn hybrid_hits(
     filters: &db::search::SearchFilters,
     semantic: bool,
 ) -> Result<(Vec<db::knowledge::KnowledgeHit>, Option<String>), AppError> {
+    retrieve_hits(|| state.open_read_conn(), filters, semantic).await
+}
+
+async fn retrieve_hits(
+    open_read_conn: impl Fn() -> Result<rusqlite::Connection, AppError>,
+    filters: &db::search::SearchFilters,
+    semantic: bool,
+) -> Result<(Vec<db::knowledge::KnowledgeHit>, Option<String>), AppError> {
     let mut hits = {
-        let c = state.open_read_conn()?;
+        let c = open_read_conn()?;
         db::knowledge::retrieve(&c, filters, None, 30)?
     };
     if !semantic
@@ -508,7 +516,7 @@ pub async fn hybrid_hits(
         return Ok((hits, None));
     }
     let available = {
-        let c = state.open_read_conn()?;
+        let c = open_read_conn()?;
         let accounts = db::accounts::list(&c)?;
         db::intelligence::options(&c)?.iter().any(|o| {
             o.semantic_search
@@ -539,7 +547,7 @@ pub async fn hybrid_hits(
         Err(e) => return Ok((hits, Some(e.to_string()))),
     };
     let more = {
-        let c = state.open_read_conn()?;
+        let c = open_read_conn()?;
         db::knowledge::retrieve(&c, filters, Some((&client.key(), &vector)), 30)?
     };
     hits.extend(more.into_iter().filter(|h| h.result.score <= -client.minimum_similarity()));
@@ -561,6 +569,14 @@ pub async fn answer_mail_search(
     query: String,
     account_ids: Option<Vec<String>>,
 ) -> Result<MailAnswer, AppError> {
+    answer_mail(|| state.open_read_conn(), query, account_ids).await
+}
+
+pub async fn answer_mail(
+    open_read_conn: impl Fn() -> Result<rusqlite::Connection, AppError>,
+    query: String,
+    account_ids: Option<Vec<String>>,
+) -> Result<MailAnswer, AppError> {
     if query.trim().is_empty() || query.chars().count() > 2_000 {
         return Err(AppError::General(
             "Enter a question under 2,000 characters".into(),
@@ -576,13 +592,13 @@ pub async fn answer_mail_search(
         }
     }
     filters.account_ids = account_ids;
-    let (mut sources, warning) = hybrid_hits(&state, &filters, true).await?;
+    let (mut sources, warning) = retrieve_hits(&open_read_conn, &filters, true).await?;
     if sources.is_empty() {
         let results = {
-            let c = state.open_read_conn()?;
+            let c = open_read_conn()?;
             db::search::search(&c, &filters, 8, 0, false)?
         };
-        let c = state.open_read_conn()?;
+        let c = open_read_conn()?;
         for result in results {
             let text =
                 db::messages::get_body(&c, &result.account_id, &result.folder_name, result.uid)?

@@ -171,6 +171,28 @@ async fn main() -> anyhow::Result<()> {
         return Ok(());
     }
 
+    if args.len() == 3 && args[1] == "remote" && args[2] == "answer-mail" {
+        #[derive(serde::Deserialize)]
+        struct AnswerRequest {
+            query: String,
+            account_ids: Vec<String>,
+        }
+        let request: AnswerRequest = serde_json::from_reader(std::io::stdin().lock())?;
+        let result = cxmail_lib::answer_mail(
+            || cxmail_lib::open_mail_read_conn(&db_path),
+            request.query,
+            Some(request.account_ids),
+        ).await;
+        match result {
+            Ok(answer) => println!("{}", serde_json::to_string(&answer)?),
+            Err(error) => {
+                println!("{}", serde_json::json!({"error": error.to_string()}));
+                std::process::exit(1);
+            }
+        }
+        return Ok(());
+    }
+
     // What this build can sign in to. remote/install-send-helper.sh refuses a phone
     // helper without the Google client (gotcha #70). Never prints the client itself.
     if args.len() == 3 && args[1] == "remote" && args[2] == "build-info" {

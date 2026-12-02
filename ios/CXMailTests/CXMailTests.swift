@@ -248,12 +248,12 @@ final class CXMailTests: XCTestCase {
 
     func testHybridSearchUsesRankedResultsAndStatus() async throws {
         let store=MailStore(api:api(),cache:cache())
-        store.tab = .search; store.query = "project"
+        store.tab = .search; store.searchText = "project"
         await store.load()
         XCTAssertEqual(store.rows.map(\.uid),[10,11])
         XCTAssertEqual(store.searchStatus,"ready")
         XCTAssertFalse(store.hasMore)
-        store.query = "no match"
+        store.searchText = "no match"
         await store.load()
         XCTAssertTrue(store.rows.isEmpty)
         XCTAssertEqual(store.searchStatus,"ready")
@@ -262,11 +262,11 @@ final class CXMailTests: XCTestCase {
         Fixtures.searchDelay = .milliseconds(100)
         defer { Fixtures.searchDelay = .zero }
         let store=MailStore(api:api(),cache:cache())
-        store.tab = .search; store.query = "project"
+        store.tab = .search; store.searchText = "project"
         let oldKey=store.listKey
         let load=Task { await store.load() }
         try await Task.sleep(for: .milliseconds(30))
-        store.query = "no match"
+        store.searchText = "no match"
         await load.value
         XCTAssertNil(store.searchStatus, "Old query cannot install its semantic status or cursor during debounce")
         XCTAssertNil(store.snapshot.lists[oldKey], "Old response must not be committed as current search state")
@@ -278,7 +278,7 @@ final class CXMailTests: XCTestCase {
         Fixtures.expireSearchCursor = true
         defer { Fixtures.expireSearchCursor = false }
         let store=MailStore(api:api(),cache:cache())
-        store.tab = .search; store.query = "project"
+        store.tab = .search; store.searchText = "project"
         await store.load()
         XCTAssertTrue(store.hasMore)
         await store.load(more:true)
@@ -287,23 +287,36 @@ final class CXMailTests: XCTestCase {
         XCTAssertEqual(store.rows.map(\.uid),[10,11])
         XCTAssertTrue(store.online); XCTAssertNil(store.error)
     }
+    func testSearchFiltersApplyToTheQueryAndCacheKey() {
+        let store = MailStore(api: api(), cache: cache())
+        store.tab = .search
+        store.searchText = "quarterly budget"
+        let key = store.listKey
+        store.searchSender = "Avery Example"
+        store.searchAttachments = true
+        XCTAssertEqual(store.query, "quarterly budget from:\"Avery Example\" has:attachment")
+        XCTAssertNotEqual(store.listKey, key)
+        store.searchDate = .week
+        XCTAssertTrue(store.query.contains("after:"))
+    }
+
     func testBusySemanticSearchRetriesOnce() async throws {
         Fixtures.searchBusyCount = 1
         defer { Fixtures.searchBusyCount = 0 }
         let store=MailStore(api:api(),cache:cache())
-        store.tab = .search; store.query = "project"
+        store.tab = .search; store.searchText = "project"
         await store.load()
         XCTAssertEqual(store.searchStatus,"ready")
         XCTAssertTrue(store.online)
     }
     func testTypingRetainsResultsWhileNextQueryIsLoading() async throws {
         let store=MailStore(api:api(),cache:cache())
-        store.tab = .search; store.query = "project"
+        store.tab = .search; store.searchText = "project"
         await store.load()
         let previous=store.rows
         Fixtures.searchDelay = .milliseconds(100)
         defer { Fixtures.searchDelay = .zero }
-        store.query = "no match"
+        store.searchText = "no match"
         let load=Task { await store.load() }
         try await Task.sleep(for: .milliseconds(30))
         XCTAssertEqual(store.rows,previous,"Typing must not blank to skeletons on every query")

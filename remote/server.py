@@ -1755,6 +1755,18 @@ class Handler(BaseHTTPRequestHandler):
                     return self._send(200, message_image_policy(ref))
                 except SendError:
                     return self._err(502, "Could not update sender image trust. Try again.")
+            if url.path == "/api/answer-mail":
+                query = data.get("query")
+                account = data.get("account", "")
+                if not isinstance(query, str) or not query.strip() or len(query) > 2000 or not isinstance(account, str):
+                    return self._err(400, "Enter a question under 2,000 characters.")
+                with db() as c:
+                    scope = [a["id"] for a in accounts(c)
+                             if (a["id"] == account if account else not a["hidden"])]
+                try:
+                    return self._send(200, run_send_bin("answer-mail", payload={"query": query, "account_ids": scope}))
+                except SendError:
+                    return self._err(502, "Ask Mail couldn’t answer. Try again or check Mail intelligence on the Mac.")
             if url.path == "/api/action":
                 m = {
                     "account": str(data.get("account", "")),

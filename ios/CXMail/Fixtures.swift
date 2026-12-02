@@ -158,6 +158,17 @@ import UIKit
             imageSenderTrusted = body?["trusted"] as? Bool ?? false
             result = imagePolicy()
         case "/api/body", "/api/draft-body": return Data((ProcessInfo.processInfo.arguments.contains("--fixed-width-email") ? fixedWidthHTML : html).utf8)
+        case "/api/answer-mail":
+            let scope = body?["account"] as? String ?? ""
+            guard scope.isEmpty || scope == "work" else {
+                result = ["text": "No supporting messages in this scope.", "sources": [], "uncited": false]
+                break
+            }
+            result = [
+                "text": "The team is ready to pick this up. [1]",
+                "sources": [["result": ["account_id": "work", "folder_name": "INBOX", "uid": 10, "subject": "A good place to pick this up"], "source": "Email"]],
+                "uncited": false
+            ]
         case "/api/folders": result = [["name": "Archive", "label": "Archive", "type": "archive"], ["name": "Projects", "label": "Projects", "type": "other"]]
         case "/api/draft-link":
             if draftLinkUnavailable || ProcessInfo.processInfo.arguments.contains("--draft-link-unavailable") { throw URLError(.notConnectedToInternet) }

@@ -313,6 +313,9 @@ struct MailboxView: View {
                     }
                 }
             }
+            if tab == .search {
+                Section { MailSearchFilters(store: store) }
+            }
             if tab == .search, !store.query.isEmpty, let status = store.searchStatusText {
                 Section {
                     HStack {
@@ -387,7 +390,7 @@ struct MailboxView: View {
                 }.buttonStyle(.plain).foregroundStyle(Color.accentColor).padding(.horizontal, 16).padding(.vertical, 8)
             }
         }
-        .modifier(MailSearch(enabled: tab == .search, query: $store.query, focused: searchFocused))
+        .modifier(MailSearch(enabled: tab == .search, query: $store.searchText, focused: searchFocused))
         .sensoryFeedback(.selection, trigger: store.category)
         .sensoryFeedback(.selection, trigger: store.selected)
     }
@@ -519,7 +522,7 @@ struct MailSearch: ViewModifier {
     func body(content: Content) -> some View {
         if enabled {
             content
-                .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search all mail")
+                .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search mail")
                 .searchFocused(focused)
                 .searchPresentationToolbarBehavior(.avoidHidingContent)
                 .autocorrectionDisabled()

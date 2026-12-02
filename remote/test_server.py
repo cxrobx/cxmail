@@ -433,6 +433,17 @@ class Api(unittest.TestCase):
             self.assertEqual(self.req("/api/search?q=accommodation&account=a2&cursor="+cursor)[0],410)
             run.assert_called_once()
 
+    def test_ask_mail_keeps_account_and_filters_together(self):
+        answer = dict(text="See [1].", sources=[], uncited=False)
+        with patch.object(server, "run_send_bin", return_value=answer) as helper:
+            query = "What did we approve? has:attachment"
+            self.assertEqual(self.req("/api/answer-mail", dict(query=query), login=None)[0], 403)
+            self.assertEqual(self.req("/api/answer-mail", dict(query=" "))[0], 400)
+            self.assertEqual(self.req("/api/answer-mail", dict(query=query, account="a1"))[0], 200)
+            helper.assert_called_once_with("answer-mail", payload=dict(query=query, account_ids=["a1"]))
+            self.assertEqual(self.req("/api/answer-mail", dict(query=query, account="missing"))[0], 200)
+            helper.assert_called_with("answer-mail", payload=dict(query=query, account_ids=[]))
+
     def test_search_preview_is_message_text_even_when_recipient_metadata_matched(self):
         # This is the actual shared FTS schema/behavior: -1 picks the matching
         # recipients column, whose stored form is JSON. It is search evidence,
