@@ -300,12 +300,14 @@ final class CXMailUITests: XCTestCase {
         capture("Writing area and desktop signature")
         let from = app.buttons["composeFrom"]
         from.tap()
-        let personal = app.buttons["personal@example.com"]
+        // The mailbox's account tabs share these addresses. Limit the lookup
+        // to the native From menu's options.
+        let personal = app.collectionViews.buttons["personal@example.com"]
         XCTAssertTrue(personal.waitForExistence(timeout: 5))
         personal.tap()
         XCTAssertFalse(signature.exists)
         from.tap()
-        app.buttons["me@example.com"].tap()
+        app.collectionViews.buttons["me@example.com"].tap()
         XCTAssertTrue(signature.waitForExistence(timeout: 5))
         app.buttons["showComposeCopies"].tap()
         XCTAssertTrue(app.textFields["composeCc"].exists)

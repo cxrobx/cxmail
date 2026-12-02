@@ -426,9 +426,15 @@ final class CXMailTests: XCTestCase {
         let store = MailStore(api: api, cache: cache())
         let message = try APIClient.decoder.decode(MailMessage.self, from: JSONSerialization.data(withJSONObject: Fixtures.message()))
         store.rows = [message]; FailingProtocol.calls = 0
-        let succeeded = await store.action("archive", message)
-        XCTAssertFalse(succeeded); XCTAssertEqual(store.rows, [message])
-        XCTAssertNotNil(store.error); XCTAssertTrue(store.pending.isEmpty)
+        let queued = await store.action("archive", message)
+        XCTAssertTrue(queued)
+        XCTAssertTrue(store.visibleRows.isEmpty)
+        XCTAssertEqual(FailingProtocol.calls, 0)
+        for _ in 0..<100 where store.mutationFeedback == nil {
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        XCTAssertEqual(store.visibleRows, [message])
+        XCTAssertNotNil(store.mutationFeedback); XCTAssertTrue(store.pending.isEmpty)
         XCTAssertEqual(FailingProtocol.calls, 1)
         do { let _: OK = try await api.post("/api/send", body: message.ref.payload); XCTFail("Must fail") } catch { }
         XCTAssertEqual(FailingProtocol.calls, 2, "Sending must never retry itself")
@@ -509,7 +515,7 @@ final class CXMailTests: XCTestCase {
         relaunched.clearDraft()
         XCTAssertNil(MailStore(api: api(), cache: disk).recoveredDraft)
     }
-    func testReadFlagPreservesOfflineBodyAndInvalidatesOtherLists() async throws {
+    func testReadFlagUpdatesOtherCachedListsAndPreservesOfflineBody() async throws {
         Fixtures.read = []; Fixtures.archived = []
         let store = MailStore(api: api(), cache: cache())
         await store.load()
@@ -521,7 +527,8 @@ final class CXMailTests: XCTestCase {
         XCTAssertTrue(success)
         XCTAssertTrue(store.snapshot.messages[ref.id]?.read == true)
         XCTAssertEqual(store.snapshot.html[ref.id], html)
-        XCTAssertNil(store.snapshot.lists["old-search"])
+        XCTAssertEqual(store.snapshot.lists["old-search"]?.first?.ref, ref)
+        XCTAssertEqual(store.snapshot.lists["old-search"]?.first?.read, true)
         let relaunched = MailStore(api: api(), cache: store.cache)
         XCTAssertEqual(relaunched.snapshot.html[ref.id], html)
     }
