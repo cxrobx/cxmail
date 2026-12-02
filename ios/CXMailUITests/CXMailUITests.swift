@@ -748,6 +748,7 @@ final class CXMailUITests: XCTestCase {
         if keyboard.height > 0 && keyboard.minY < app.frame.maxY {
             XCTAssertFalse(app.buttons["openChat"].exists, "Chat must hide while the keyboard is exposed")
             XCTAssertFalse(app.buttons["compose"].exists, "New message must hide while the keyboard is exposed")
+            XCTAssertFalse(app.buttons["searchFromFilter"].exists, "Filters must leave room for results while typing")
             XCTAssertLessThanOrEqual(hide.frame.maxY,keyboard.minY+1)
         } else {
             XCTAssertGreaterThan(app.frame.width, 867, "Only the wide iPad harness may run without an exposed software keyboard")
@@ -767,6 +768,7 @@ final class CXMailUITests: XCTestCase {
         waitForExpectations(timeout:5)
         XCTAssertTrue(app.buttons["openChat"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["compose"].exists)
+        XCTAssertTrue(app.buttons["searchFromFilter"].exists, "Search filters return after keyboard dismissal")
         XCTAssertEqual(search.value as? String,query,"Hiding keyboard must retain the search query")
         XCTAssertTrue(app.buttons["message-10"].exists,"Hiding keyboard must retain the results")
         XCTAssertFalse(app.staticTexts["readerSubject"].exists,"Keyboard dismissal must not open a message underneath the rail")

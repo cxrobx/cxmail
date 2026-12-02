@@ -346,7 +346,7 @@ struct MailboxView: View {
                     }
                 }
             }
-            if tab == .search {
+            if tab == .search && !(keyboardVisible && searchFocused.wrappedValue) {
                 Section { MailSearchFilters(store: store) }
             }
             if tab == .search, !store.query.isEmpty, let status = store.searchStatusText {

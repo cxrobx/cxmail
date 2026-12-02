@@ -49,14 +49,19 @@ struct MailSearchFilters: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 16) { filters.fixedSize() }
-                VStack(alignment: .leading, spacing: 0) { filters }
-            }
-            if !store.searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                Button(action: ask) { Label(request == nil ? "Ask Mail" : "Asking Mail…", systemImage: "sparkles") }
-                    .disabled(request != nil).frame(minHeight: 44)
-                    .accessibilityIdentifier("askMail")
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 16) {
+                    filters
+                    if !store.searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        Button(action: ask) {
+                            Label(request == nil ? "Ask Mail" : "Asking Mail…", systemImage: "sparkles")
+                                .frame(minHeight: 44)
+                        }
+                        .disabled(request != nil)
+                        .accessibilityIdentifier("askMail")
+                    }
+                }
+                .lineLimit(1)
             }
             if let error { Text(error).font(.footnote).foregroundStyle(.secondary) }
             if let answer {
