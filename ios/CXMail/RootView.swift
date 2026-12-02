@@ -24,6 +24,11 @@ struct RootView: View {
         .tint(Color.accentColor)
         .preferredColorScheme(appearance.colorScheme)
         .environment(campaigns)
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if !store.deferredActions.isEmpty || store.mutationFeedback != nil {
+                MailActionFeedback(store: store)
+            }
+        }
         .safeAreaInset(edge: .top, spacing: 0) {
             if store.pendingDraftLink != nil {
                 VStack(alignment: .leading, spacing: 8) {
@@ -91,7 +96,9 @@ struct RootView: View {
             guard url.scheme == "cxmail" else { return }
             if let path = CampaignRoute.path(from: url) { settings = false; campaigns.open(path); return }
             if url.host == "compose" { store.newDraft() }
-            if let tab = MailTab(rawValue: url.host ?? "") { store.tab = tab }
+            if url.host == "unread" {
+                store.category = "unread"; store.tab = .inbox; store.selected = nil
+            } else if let tab = MailTab(rawValue: url.host ?? "") { store.tab = tab }
         }
         .alert("CXMail", isPresented: Binding(get: { store.notice != nil }, set: { if !$0 { store.notice = nil } })) {
             Button("OK", role: .cancel) { store.notice = nil }
@@ -131,7 +138,7 @@ struct MailWorkspace: View {
                         if let ref = store.selected {
                             destination(ref)
                                 .toolbar { ToolbarItem(placement: .topBarLeading) {
-                                    Button("Inbox", systemImage: "tray") { store.selected = nil }.accessibilityIdentifier("dockInbox")
+                                    Button(tab.title, systemImage: tab.symbol) { store.selected = nil }.accessibilityIdentifier("dockInbox")
                                 } }
                         } else { MailboxView(store: store, tab: tab, split: true, settings: $settings, searchFocused: $searchFocused, keyboardVisible: keyboardVisible) }
                     }
@@ -143,7 +150,7 @@ struct MailWorkspace: View {
                             .toolbar {
                                 if layout.overlay && hasSelection {
                                     ToolbarItem(placement: .topBarLeading) {
-                                        Button("Hide inbox", systemImage: "sidebar.left") { setColumns(.detailOnly) }
+                                        Button("Hide \(tab.title)", systemImage: "sidebar.left") { setColumns(.detailOnly) }
                                             .accessibilityIdentifier("hideInbox")
                                     }
                                 }
@@ -154,13 +161,13 @@ struct MailWorkspace: View {
                         NavigationStack {
                             Group {
                                 if store.tab == tab, let ref = store.selected { destination(ref, split: true, sidebar: layout.overlay || columns == .detailOnly) }
-                                else { ContentUnavailableView("Choose a message", systemImage: "envelope.open", description: Text(layout.overlay ? "Open Inbox to choose a message." : "Your conversation will open here.")) }
+                                else { ContentUnavailableView("Choose a message", systemImage: "envelope.open", description: Text(layout.overlay ? "Open \(tab.title) to choose a message." : "Your conversation will open here.")) }
                             }
                             .toolbar {
                                 SearchKeyboardToolbar(enabled: tab == .search, focused: $searchFocused)
                                 if layout.overlay || columns == .detailOnly {
                                     ToolbarItem(placement: .topBarLeading) {
-                                        Button("Show inbox", systemImage: "sidebar.left") { setColumns(.all) }
+                                        Button("Show \(tab.title)", systemImage: "sidebar.left") { setColumns(.all) }
                                             .accessibilityIdentifier("showInbox")
                                     }
                                 }
@@ -248,7 +255,11 @@ struct MailboxView: View {
     var largeTitle = false
     @Environment(CampaignsStore.self) private var campaigns
     @State private var scheduled = false
-    let categories = ["all", "primary", "starred", "updates", "promotions", "social"]
+    let categories = ["all", "primary", "unread", "starred", "updates", "promotions", "social"]
+    private var visibleRows: [MailMessage] {
+        tab == .needsYou ? store.visibleRows.filter { ($0.needsLane ?? .needsResponse) == store.needsLane } : store.visibleRows
+    }
+
     var body: some View {
         List {
             if tab == .drafts, let ref = store.unavailableDraft, store.account.isEmpty || store.account == ref.account {
@@ -265,13 +276,25 @@ struct MailboxView: View {
                     }.padding(.vertical, 8)
                 }
             }
-            if let error = store.error {
+            if let error = store.mailboxError {
                 Section {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Label("Connection needs attention", systemImage: "wifi.exclamationmark").font(.headline)
+                    VStack(alignment: .leading, spacing: 6) {
+                        Label(mailboxStatusTitle, systemImage: store.mailboxOffline ? "wifi.slash" : "exclamationmark.circle")
+                            .font(.subheadline.weight(.semibold))
+                        if let refresh = store.lastMailboxRefresh {
+                            Text("Last refreshed \(refresh.formatted(date: .abbreviated, time: .shortened))")
+                                .font(.footnote).foregroundStyle(.secondary)
+                        }
                         Text(error).font(.subheadline).foregroundStyle(.secondary)
                         Button("Try again") { Task { await store.load() } }.accessibilityIdentifier("retryConnection")
                     }.padding(.vertical, 8)
+                }
+            }
+            if let error = store.error {
+                Section {
+                    Label(error, systemImage: "exclamationmark.circle")
+                        .font(.subheadline).foregroundStyle(.secondary)
+                        .padding(.vertical, 8)
                 }
             }
             if let draft = store.recoveredDraft {
@@ -299,14 +322,13 @@ struct MailboxView: View {
                 }
             }
             Section {
-                if store.loading && store.rows.isEmpty {
+                if store.loading && visibleRows.isEmpty {
                     ForEach(0..<5) { _ in MessageRow(message: Self.placeholder, sent: false).redacted(reason: .placeholder).accessibilityHidden(true) }
-                } else if store.rows.isEmpty {
-                    ContentUnavailableView(tab == .search ? (store.query.isEmpty ? "Search your mail" : "No matching mail") : "You’re all caught up", systemImage: tab.symbol,
-                        description: Text(tab == .search ? (store.query.isEmpty ? "Find words, people, or describe what you remember." : "Try different words or choose another account.") : "Pull to refresh or choose another mailbox."))
+                } else if visibleRows.isEmpty {
+                    ContentUnavailableView(emptyTitle, systemImage: tab.symbol, description: Text(emptyDescription))
                         .listRowBackground(Color.clear)
                 } else {
-                    ForEach(store.rows) { message in
+                    ForEach(visibleRows) { message in
                         Button {
                             store.unavailableDraft = nil
                             if tab == .drafts && !split { store.review = message.ref }
@@ -369,6 +391,33 @@ struct MailboxView: View {
         .sensoryFeedback(.selection, trigger: store.category)
         .sensoryFeedback(.selection, trigger: store.selected)
     }
+    private var mailboxStatusTitle: String {
+        if store.mailboxOffline { return visibleRows.isEmpty ? "Offline" : "Offline · showing saved mail" }
+        return "Couldn’t refresh \(tab.title)"
+    }
+    private var emptyTitle: String {
+        if store.mailboxOffline { return "No saved mail for this view" }
+        if store.mailboxError != nil { return "Mail unavailable" }
+        switch tab {
+        case .search: return store.query.isEmpty ? "Search your mail" : "No matching mail"
+        case .needsYou: return store.needsLane == .waiting ? "No outstanding replies" : "You’re caught up"
+        case .drafts: return "No drafts"
+        case .sent: return "No sent mail"
+        case .inbox: return "You’re all caught up"
+        }
+    }
+    private var emptyDescription: String {
+        if store.mailboxError != nil { return "Try refreshing this view again." }
+        switch tab {
+        case .search: return store.query.isEmpty ? "Find words, people, or describe what you remember." : "Try different words or choose another account."
+        case .needsYou: return store.needsLane == .waiting
+            ? "Conversations will appear here while you wait for a response."
+            : "Messages asking for a reply, decision, follow-up, or review will appear here."
+        case .drafts: return "Drafts saved on the mini will appear here."
+        case .sent: return "Messages you send will appear here."
+        case .inbox: return "Pull to refresh or choose another mailbox."
+        }
+    }
     private var mailboxControls: some View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
@@ -401,9 +450,22 @@ struct MailboxView: View {
                                     }
                             }.foregroundStyle(store.category == category ? Color.accentColor : .secondary)
                                 .accessibilityAddTraits(store.category == category ? .isSelected : [])
+                                .accessibilityIdentifier("inboxFilter-\(category)")
                         }
                     }
                 }.contentMargins(.horizontal, 16, for: .scrollContent)
+            }
+            if tab == .needsYou {
+                Menu {
+                    Picker("Queue", selection: $store.needsLane) {
+                        ForEach(NeedsYouLane.allCases) { lane in Text(lane.title).tag(lane) }
+                    }
+                } label: {
+                    Label(store.needsLane.title, systemImage: "line.3.horizontal.decrease.circle")
+                        .font(.subheadline.weight(.semibold)).frame(minHeight: 44)
+                }
+                .accessibilityIdentifier("needsYouLane")
+                .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16)
             }
         }
         .buttonStyle(.plain)
@@ -480,8 +542,16 @@ struct MessageRow: View {
                     if let date = message.timestamp { Text(date, format: .dateTime.month(.abbreviated).day()).font(.caption2).foregroundStyle(.secondary).monospacedDigit().fixedSize() }
                 }
                 Text(message.subject).font(.subheadline.weight(message.read ? .regular : .semibold)).lineLimit(2)
-                if !message.snippet.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    Text(message.snippet).font(.footnote).foregroundStyle(.secondary).lineLimit(2)
+                let preview = message.needsEvidence.flatMap { $0.isEmpty ? nil : $0 } ?? message.snippet
+                if !preview.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    Text(preview).font(.footnote).foregroundStyle(.secondary).lineLimit(2)
+                }
+                if let deadline = message.needsDeadline {
+                    Label("Due \(deadline)", systemImage: "calendar")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                if let needsActionLabel {
+                    Text(needsActionLabel).font(.caption2.weight(.medium)).foregroundStyle(.secondary)
                 }
             }
         }
@@ -490,5 +560,16 @@ struct MessageRow: View {
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
         .accessibilityValue(message.read ? "Read" : "Unread")
+    }
+
+    private var needsActionLabel: String? {
+        switch message.needsAction {
+        case "decision": "Decision"
+        case "reply": "Reply"
+        case "follow_up": "Follow up"
+        case "review": "Review"
+        case "alert": "Alert"
+        default: nil
+        }
     }
 }

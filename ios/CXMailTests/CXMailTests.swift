@@ -180,6 +180,72 @@ final class CXMailTests: XCTestCase {
         XCTAssertEqual(store.composer?.id, original?.id)
         XCTAssertNotNil(store.pendingDraftLink); XCTAssertNil(store.review)
     }
+    func testMailActionUndoRestoresTheRowWithoutMutatingTheFixture() async throws {
+        let store = MailStore(api: api(), cache: cache())
+        await store.load()
+        let row = try XCTUnwrap(store.rows.first)
+        let staged = await store.action("archive", row)
+        XCTAssertTrue(staged)
+        XCTAssertFalse(store.visibleRows.contains { $0.ref == row.ref })
+        XCTAssertTrue(store.snapshot.lists[store.listKey]?.contains { $0.ref == row.ref } ?? false)
+        store.undoMailActions()
+        XCTAssertTrue(store.visibleRows.contains { $0.ref == row.ref })
+        await store.load()
+        XCTAssertTrue(store.rows.contains { $0.ref == row.ref })
+    }
+
+    func testNeedsYouLoadsBothLanesAndRespectsAccountScope() async {
+        let store = MailStore(api: api(), cache: cache())
+        store.tab = .needsYou
+        await store.load()
+        XCTAssertEqual(store.rows.map(\.needsLane), [.needsResponse, .waiting])
+        XCTAssertEqual(store.rows.first?.needsDeadline, "2026-12-03")
+        XCTAssertNotNil(store.lastMailboxRefresh)
+        XCTAssertFalse(store.hasMore)
+        store.account = "personal"
+        await store.load()
+        XCTAssertTrue(store.rows.isEmpty)
+    }
+
+    func testCacheMigrationPreservesUnreadAndNormalizesDrafts() async throws {
+        let directory = cache()
+        let old = MailStore(api: api(), cache: directory)
+        await old.load()
+        let row = try XCTUnwrap(old.rows.first)
+        let legacy = MailSnapshot(lists: [
+            "unread|primary||": [row],
+            "drafts|promotions||project": [row]
+        ])
+        try directory.save(legacy, name: "mail-v2.json")
+        let migrated = MailStore(api: api(), cache: directory)
+        migrated.category = "unread"
+        XCTAssertEqual(migrated.snapshot.lists[migrated.listKey]?.first?.ref, row.ref)
+        migrated.tab = .drafts
+        XCTAssertEqual(migrated.snapshot.lists[migrated.listKey]?.first?.ref, row.ref)
+    }
+
+    func testCacheReconciliationRetainsUnrelatedListsAndExactIdentity() async throws {
+        let store = MailStore(api: api(), cache: cache())
+        await store.load()
+        let row = try XCTUnwrap(store.rows.first)
+        var differentAccount = row
+        differentAccount.account = "personal"
+        let inbox = store.listKey
+        let unread = "inbox|unread||"
+        let sent = "sent|||"
+        store.snapshot.saveList([row, differentAccount], key: inbox)
+        store.snapshot.saveList([row, differentAccount], key: unread)
+        store.snapshot.saveList([differentAccount], key: sent)
+        let dates = store.snapshot.listDates
+        store.updateCachedLists(for: "read", message: row)
+        XCTAssertEqual(store.snapshot.lists[inbox]?.first?.read, true)
+        XCTAssertEqual(store.snapshot.lists[unread], [differentAccount])
+        store.updateCachedLists(for: "archive", message: row)
+        XCTAssertEqual(store.snapshot.lists[inbox], [differentAccount])
+        XCTAssertEqual(store.snapshot.lists[sent], [differentAccount])
+        XCTAssertEqual(store.snapshot.listDates, dates)
+    }
+
     func testHybridSearchUsesRankedResultsAndStatus() async throws {
         let store=MailStore(api:api(),cache:cache())
         store.tab = .search; store.query = "project"

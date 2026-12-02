@@ -2,6 +2,20 @@ import SwiftUI
 
 enum ChatContextScope: String { case mail, currentEmail }
 
+struct DeferredMailAction {
+    let name: String
+    let message: MailMessage
+    let folder: String?
+
+    var feedback: String {
+        switch name {
+        case "archive": "Marked for archive"
+        case "trash": "Marked for Trash"
+        default: "Marked to move"
+        }
+    }
+}
+
 @MainActor @Observable
 final class MailStore {
     let api: APIClient
@@ -9,6 +23,7 @@ final class MailStore {
     var snapshot: MailSnapshot
     var tab: MailTab = .inbox
     var category = "primary"
+    var needsLane: NeedsYouLane = .needsResponse
     var account = ""
     var query = ""
     var searchStatus: String?
@@ -34,7 +49,18 @@ final class MailStore {
     var hasMore = false
     var online = false
     var error: String?
+    private(set) var mailboxError: String?
+    private(set) var mailboxOffline = false
+    var lastMailboxRefresh: Date? { snapshot.listDates?[listKey] }
     var notice: String?
+    var mutationFeedback: String?
+    private(set) var deferredActions: [DeferredMailAction] = []
+    private var committingActions = Set<String>()
+    private var undoTask: Task<Void, Never>?
+    var visibleRows: [MailMessage] {
+        let hidden = Set(deferredActions.map { $0.message.id }).union(committingActions)
+        return hidden.isEmpty ? rows : rows.filter { !hidden.contains($0.id) }
+    }
     var sessionPromptRef: MessageRef?
     var sessionPrompt = ""
     private var openingSessions = Set<MessageRef>()
@@ -69,11 +95,14 @@ final class MailStore {
         return snapshot.messages[ref.id]?.subject ?? rows.first(where: { $0.ref == ref })?.subject
     }
     private var generation = 0
-    var listKey: String { "\(tab.rawValue)|\(category)|\(account)|\(query)" }
+    var listKey: String {
+        "\(tab.rawValue)|\(tab == .inbox ? category : "")|\(account)|\(tab == .search ? query : "")"
+    }
 
     init(api: APIClient, cache: MailCache = .init()) {
         self.api = api; self.cache = cache
         snapshot = cache.load("mail-v2.json") ?? .init()
+        snapshot.migrateListKeys()
         // The first remote protocol could cache MCP metadata as body text.
         cache.remove("mail.json")
         recoveredDraft = cache.load("draft.json")
@@ -142,15 +171,19 @@ final class MailStore {
                 rows = snapshot.lists[key] ?? []
                 searchStatus = nil
             }
+            hasMore = false
             error = nil; searchCursor = nil
             if tab == .search { searchAccount = account } else { searchAccount = nil }
         }
+        mailboxError = nil; mailboxOffline = false
         defer { if token == generation { loading = false; loadingMore = false } }
-        if tab == .search && query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { rows = []; hasMore = false; return }
+        let emptySearch = tab == .search && query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        if emptySearch { rows = []; searchStatus = nil }
         do {
             let accounts: [MailAccount] = try await api.get("/api/accounts")
             guard token == generation, key == listKey, !Task.isCancelled else { return }
             snapshot.accounts = accounts
+            if emptySearch { online = true; persist(); return }
             var items = [URLQueryItem(name: "account", value: account)]
             if tab == .search {
                 items += [.init(name: "q", value: query), .init(name: "client", value: api.searchSession), .init(name: "generation", value: String(token))]
@@ -165,23 +198,29 @@ final class MailStore {
                 }
                 guard token == generation, key == listKey, !Task.isCancelled else { return }
                 online = true; error = nil
-                snapshot.lists[key] = rows; snapshot.savedAt = Date(); persist(); return
+                if searchStatus != "busy" { snapshot.saveList(rows, key: key); persist() }
+                return
             }
             if more, let last = rows.last { items.append(.init(name: "before", value: last.date)) }
-            let fetched: [MailMessage] = try await api.get(tab == .drafts ? "/api/drafts" : "/api/messages", query: items)
+            let path: String
+            switch tab {
+            case .drafts: path = "/api/drafts"
+            case .needsYou: path = "/api/needs-you"
+            default: path = "/api/messages"
+            }
+            let fetched: [MailMessage] = try await api.get(path, query: items)
             guard token == generation, key == listKey, !Task.isCancelled else { return }
             var seen = Set<String>()
             rows = (more ? rows + fetched : fetched).filter { seen.insert($0.id).inserted }
-            hasMore = fetched.count == 50 && tab != .drafts
+            hasMore = fetched.count == 50 && (tab == .inbox || tab == .sent)
             online = true; error = nil
-            print("CXMail: connected; \(accounts.count) accounts, \(rows.count) messages loaded")
-            snapshot.lists[key] = rows
-            // Bound disk use; old search results are disposable.
-            if snapshot.lists.count > 20 { snapshot.lists = [key: rows] }
-            snapshot.savedAt = Date(); persist()
+            snapshot.saveList(rows, key: key); persist()
         } catch {
             guard token == generation, key == listKey, !Task.isCancelled else { return }
-            online = false; self.error = friendly(error)
+            if !more { rows = snapshot.lists[key] ?? []; searchStatus = nil }
+            mailboxOffline = error is URLError
+            if mailboxOffline { online = false }
+            mailboxError = mailboxOffline ? "Check Tailscale and that CXMail is running on the mini." : friendly(error)
         }
     }
     private func searchPage(_ items: [URLQueryItem]) async throws -> SearchPage {
@@ -236,47 +275,91 @@ final class MailStore {
         if !images { snapshot.html[ref.id] = document.html; persist() }
         return document
     }
-    func action(_ name: String, _ message: MailMessage, folder: String? = nil) async -> Bool {
-        guard !pending.contains(message.id) else { return false }
-        pending.insert(message.id); defer { pending.remove(message.id) }
-        let previous = rows
-        let key = listKey
-        generation += 1
-        let token = generation
-        loading = false; loadingMore = false
-        switch name {
-        case "archive", "trash", "move": rows.removeAll { $0.id == message.id }
-        default:
-            if let index = rows.firstIndex(where: { $0.id == message.id }) {
-                if name == "star" || name == "unstar" { rows[index].starred = name == "star" }
-                if name == "read" || name == "unread" { rows[index].read = name == "read" }
+    /// Reconcile the exact message in saved views while retaining unrelated mail.
+    func updateCachedLists(for action: String, message: MailMessage) {
+        for key in Array(snapshot.lists.keys) {
+            guard let index = snapshot.lists[key]?.firstIndex(where: { $0.ref == message.ref }) else { continue }
+            switch action {
+            case "archive", "trash", "move":
+                snapshot.lists[key]?.remove(at: index)
+            case "read" where key.hasPrefix("inbox|unread|"):
+                snapshot.lists[key]?.remove(at: index)
+            case "unstar" where key.hasPrefix("inbox|starred|"):
+                snapshot.lists[key]?.remove(at: index)
+            case "read", "unread":
+                snapshot.lists[key]?[index].read = action == "read"
+            case "star", "unstar":
+                snapshot.lists[key]?[index].starred = action == "star"
+            default:
+                break
             }
         }
+    }
+    func action(_ name: String, _ message: MailMessage, folder: String? = nil) async -> Bool {
+        guard !pending.contains(message.id), !committingActions.contains(message.id),
+              !deferredActions.contains(where: { $0.message.id == message.id }) else { return false }
+        if ["archive", "trash", "move"].contains(name) {
+            mutationFeedback = nil
+            deferredActions.append(.init(name: name, message: message, folder: folder))
+            if selected == message.ref { selected = nil }
+            undoTask?.cancel()
+            undoTask = Task { [weak self] in
+                do { try await Task.sleep(for: .seconds(5)) }
+                catch { return }
+                await self?.commitDeferredActions()
+            }
+            return true
+        }
+        return await performAction(name, message, folder: folder)
+    }
+
+    func undoMailActions() {
+        undoTask?.cancel()
+        undoTask = nil
+        deferredActions.removeAll()
+    }
+
+    private func commitDeferredActions() async {
+        undoTask = nil
+        let actions = deferredActions
+        committingActions.formUnion(actions.map { $0.message.id })
+        deferredActions.removeAll()
+        for action in actions {
+            _ = await performAction(action.name, action.message, folder: action.folder)
+            committingActions.remove(action.message.id)
+        }
+    }
+
+    private func performAction(_ name: String, _ message: MailMessage, folder: String?) async -> Bool {
+        pending.insert(message.id); defer { pending.remove(message.id) }
         do {
             var body = message.ref.payload; body["action"] = name
             if let folder { body["to_folder"] = folder }
-            let _: OK = try await api.post("/api/action", body: body)
-            // Invalidate every list so switching tabs cannot resurrect moved mail.
-            snapshot.lists = [:]
-            if ["archive", "trash", "move"].contains(name) {
+            let response: OK = try await api.post("/api/action", body: body)
+            guard response.ok else { throw MailError.unexpected }
+            let moved = ["archive", "trash", "move"].contains(name)
+            if moved {
                 snapshot.messages.removeValue(forKey: message.id); snapshot.html.removeValue(forKey: message.id)
             } else if var cached = snapshot.messages[message.id] {
                 if name == "read" || name == "unread" { cached.read = name == "read" }
                 if name == "star" || name == "unstar" { cached.starred = name == "star" }
                 snapshot.messages[message.id] = cached
             }
-            snapshot.lists[listKey] = rows; persist()
-            if ["archive", "trash", "move"].contains(name), selected == message.ref { selected = nil }
-            if name != "read" { notice = ["archive": "Archived", "trash": "Moved to Trash", "move": "Moved", "star": "Starred", "unstar": "Star removed", "unread": "Marked unread"][name] }
+            updateCachedLists(for: name, message: message)
+            if moved || (tab == .inbox && ((category == "unread" && name == "read") || (category == "starred" && name == "unstar"))) {
+                rows.removeAll { $0.ref == message.ref }
+            } else if let index = rows.firstIndex(where: { $0.ref == message.ref }) {
+                if name == "read" || name == "unread" { rows[index].read = name == "read" }
+                if name == "star" || name == "unstar" { rows[index].starred = name == "star" }
+            }
+            persist()
+            if moved, selected == message.ref { selected = nil }
             return true
         } catch {
-            // A cancelled request is not a failed one: the reader's
-            // `.task(id:)` cancels its automatic mark-read when you leave the
-            // message, often after the mini already applied it. Keep the
-            // optimistic state and stay quiet; the next refresh reconciles.
             if Self.isCancellation(error) { return false }
-            if listKey == key && generation == token { rows = previous }
-            self.error = friendly(error); return false
+            let action = ["trash": "move to Trash", "read": "mark read", "unread": "mark unread"][name] ?? name
+            mutationFeedback = "Couldn’t confirm \(action) for “\(message.subject)”. \(friendly(error))"
+            return false
         }
     }
     /// Notify Me / Stop Notifying for the message's whole conversation, like iOS Mail.
@@ -293,7 +376,12 @@ final class MailStore {
             var body = message.ref.payload; body["enabled"] = on
             let _: OK = try await api.post("/api/notifications/thread", body: body)
             // Other copies of the thread pick up the flag on the next list refresh.
-            snapshot.lists = [:]; snapshot.lists[listKey] = rows; persist()
+            for key in Array(snapshot.lists.keys) {
+                if let index = snapshot.lists[key]?.firstIndex(where: { $0.ref == message.ref }) {
+                    snapshot.lists[key]?[index].notify = on
+                }
+            }
+            persist()
             notice = on ? "You’ll be notified of replies" : "Reply notifications off"
             if on, !api.fixture, !PushNotifications.shared.enabled { await PushNotifications.shared.enable() }
         } catch {
@@ -390,7 +478,8 @@ final class MailStore {
         } else {
             result = try await api.post("/api/draft", body: body)
         }
-        clearDraft(draft); snapshot.lists = [:]; persist(); return result
+        clearDraft(draft)
+        return result
     }
     func persist() {
         do { try cache.save(snapshot, name: "mail-v2.json") }
@@ -398,12 +487,8 @@ final class MailStore {
     }
     func refreshAfterMissingDraft(_ ref: MessageRef) async {
         // The mini confirmed this exact server revision is gone. Invalidate
-        // every saved list, keeping unrelated drafts and locally typed replies.
-        generation += 1; loading = false; loadingMore = false
-        rows.removeAll { $0.ref == ref }
-        for key in snapshot.lists.keys { snapshot.lists[key]?.removeAll { $0.ref == ref } }
-        snapshot.messages.removeValue(forKey: ref.id); snapshot.html.removeValue(forKey: ref.id)
-        persist()
+        // that revision in every saved list, keeping unrelated drafts and locally typed replies.
+        removeCachedDraft(ref)
         await load()
         // A different selection made during refresh belongs to the user.
         if selected == ref { selected = nil }
@@ -413,6 +498,13 @@ final class MailStore {
             linkedReview = nil
             notice = Self.linkedDraftGoneNotice
         }
+    }
+    func removeCachedDraft(_ ref: MessageRef) {
+        generation += 1; loading = false; loadingMore = false
+        rows.removeAll { $0.ref == ref }
+        for key in Array(snapshot.lists.keys) { snapshot.lists[key]?.removeAll { $0.ref == ref } }
+        snapshot.messages.removeValue(forKey: ref.id); snapshot.html.removeValue(forKey: ref.id)
+        persist()
     }
     static let linkedDraftGoneNotice = "That draft was already sent or deleted, so there’s nothing to open. Check Sent to confirm."
     func clearCache() {

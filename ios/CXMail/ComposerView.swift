@@ -563,7 +563,8 @@ struct ReviewView: View {
         do {
             var body = preview.ref.payload; body["digest"] = preview.digest
             let result: SendResult = try await store.api.post("/api/send", body: body)
-            store.snapshot.lists = [:]; store.persist(); store.review = nil; store.selected = nil
+            if result.draftRemoved { store.removeCachedDraft(preview.ref) }
+            store.review = nil; store.selected = nil
             dismiss(); store.notice = result.draftRemoved ? "Sent." : result.note ?? "Sent. Check Drafts on the Mac for the remaining copy."
             await store.load()
         } catch MailError.draftUnavailable {

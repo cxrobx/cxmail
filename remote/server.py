@@ -188,6 +188,29 @@ SUMMARY_COLS = (
     "m.thread_root_id, m.message_id"
 )
 
+def needs_you_rows(conn, queue, account):
+    # Needs You is an aggregate queue and uses the desktop's hidden-account rule.
+    visible = {a["id"] for a in accounts(conn) if not a["hidden"]}
+    rows = []
+    for item in queue:
+        aid = item["account_id"]
+        if aid not in visible or (account and account != aid):
+            continue
+        record = conn.execute(
+            "SELECT " + SUMMARY_COLS + " FROM messages m "
+            "WHERE m.account_id = ? AND m.folder_name = ? AND m.uid = ?",
+            (aid, item["folder_name"], item["uid"]),
+        ).fetchone()
+        if not record:
+            continue
+        row = row_summary(record)
+        if item["lane"] == "waiting":
+            row.update(from_name=item["from_name"], from_email=item["from_email"])
+        row.update(needs_lane=item["lane"], needs_action=item["action_type"],
+                   needs_evidence=item["request"], needs_deadline=item["deadline"])
+        rows.append(row)
+    return rows
+
 
 def list_messages(conn, view, account, before):
     accts = accounts(conn)
@@ -1485,6 +1508,15 @@ class Handler(BaseHTTPRequestHandler):
                         return self._send(409,{"error":str(e),"code":"search_superseded"})
                     except SearchBusy as e:
                         return self._send(429,{"error":str(e),"code":"search_busy"})
+            if url.path == "/api/needs-you":
+                try:
+                    queue = run_send_bin("needs-you")
+                except SendError:
+                    return self._err(502, "Couldn’t load Needs You from the mini. Try again.")
+                if not isinstance(queue, list):
+                    return self._err(502, "The mini returned an unexpected Needs You response.")
+                with db() as c:
+                    return self._send(200, with_notify(PENDING.apply(needs_you_rows(c, queue, q.get("account")))))
             if url.path == "/api/messages":
                 with db() as c:
                     if q.get("q"):

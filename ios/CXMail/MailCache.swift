@@ -5,7 +5,42 @@ struct MailSnapshot: Codable {
     var lists: [String: [MailMessage]] = [:]
     var messages: [String: MailMessage] = [:]
     var html: [String: String] = [:]
-    var savedAt: Date?
+    var listDates: [String: Date]?
+
+    /// Older clients included the inbox category and search text in every key.
+    /// Normalize that cache once on load so saved mail remains available after upgrade.
+    mutating func migrateListKeys() {
+        for key in Array(lists.keys).sorted() {
+            let parts = key.split(separator: "|", maxSplits: 3, omittingEmptySubsequences: false)
+            guard parts.count == 4 else { continue }
+            let (tab, category, account, query) = (String(parts[0]), String(parts[1]), String(parts[2]), String(parts[3]))
+            let view = tab == "unread" ? "inbox|unread" : tab == "inbox" ? "inbox|\(category)" : "\(tab)|"
+            let normalized = "\(view)|\(account)|\(tab == "search" ? query : "")"
+            guard key != normalized, let rows = lists.removeValue(forKey: key) else { continue }
+            let date = listDates?.removeValue(forKey: key)
+            if lists[normalized] == nil {
+                lists[normalized] = rows
+                if let date { listDates?[normalized] = date }
+            }
+        }
+    }
+
+    mutating func saveList(_ rows: [MailMessage], key: String) {
+        lists[key] = rows
+        var dates = listDates ?? [:]
+        dates[key] = Date()
+        // Keep several searches without letting them evict recent mailboxes.
+        let searches = lists.keys.filter { $0.hasPrefix("search|") }
+        let mailboxes = lists.keys.filter { !$0.hasPrefix("search|") }
+        func oldest(_ keys: [String], limit: Int) -> [String] {
+            Array(keys.sorted { (dates[$0] ?? .distantPast, $0) > (dates[$1] ?? .distantPast, $1) }.dropFirst(limit))
+        }
+        for stale in oldest(searches, limit: 8) + oldest(mailboxes, limit: 64) {
+            lists.removeValue(forKey: stale)
+            dates.removeValue(forKey: stale)
+        }
+        listDates = dates
+    }
 }
 
 /// Local mail and draft recovery use data protection, no cloud backup, no credentials.

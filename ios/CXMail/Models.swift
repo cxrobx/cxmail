@@ -82,6 +82,10 @@ struct MailMessage: Codable, Hashable, Identifiable {
         return policy.permitsAutomaticImages && policy.senderEmail.caseInsensitiveCompare(fromEmail ?? "") == .orderedSame
     }
     var bodyError: String?
+    var needsLane: NeedsYouLane?
+    var needsAction: String?
+    var needsEvidence: String?
+    var needsDeadline: String?
     var ref: MessageRef { .init(account: account, folder: folder, uid: uid) }
     var id: String { ref.id }
     var sender: String { fromName.flatMap { $0.isEmpty ? nil : $0 } ?? fromEmail ?? "Unknown sender" }
@@ -149,12 +153,18 @@ struct ScheduledSend: Decodable, Identifiable {
 struct OK: Decodable { var ok: Bool }
 
 enum MailTab: String, CaseIterable, Identifiable, Codable {
-    case inbox, unread, drafts, sent, search
+    case inbox, needsYou = "needs-you", drafts, sent, search
     var id: String { rawValue }
-    var title: String { rawValue.capitalized }
+    var title: String { self == .needsYou ? "Needs You" : rawValue.capitalized }
     var symbol: String {
-        switch self { case .inbox: "tray"; case .unread: "envelope.badge"; case .drafts: "doc"; case .sent: "paperplane"; case .search: "magnifyingglass" }
+        switch self { case .inbox: "tray"; case .needsYou: "checklist"; case .drafts: "doc"; case .sent: "paperplane"; case .search: "magnifyingglass" }
     }
+}
+
+enum NeedsYouLane: String, CaseIterable, Identifiable, Codable {
+    case needsResponse = "needs_response", waiting
+    var id: String { rawValue }
+    var title: String { self == .needsResponse ? "Needs my response" : "Waiting on them" }
 }
 
 struct DraftRevision: Codable, Equatable {

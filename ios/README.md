@@ -29,6 +29,8 @@ account, set `CXMAIL_ASC_KEY_PATH`, `CXMAIL_ASC_KEY_ID`, and
 ## Behavior
 
 - Inbox categories, Unread, Drafts, Sent, per-account selection and search.
+- Needs You shows the mini’s action queue, with Needs my response and Waiting on
+  them lanes, request evidence, deadlines and links to the underlying messages.
 - Native message navigation, swipe/context actions, archive, star, read/unread,
   move and recoverable Trash; linked conversation messages.
 - Plain-text composing/reply/reply-all, local recovery, save on the mini, and
@@ -56,8 +58,10 @@ account, set `CXMAIL_ASC_KEY_PATH`, `CXMAIL_ASC_KEY_ID`, and
   interruption and new-chat controls. Closing the sheet pauses polling without
   killing the conversation. Returning resumes it. This shares the server's one
   remote chat slot with the PWA.
-- Recent inboxes and up to 100 opened messages are available offline. Local mail
-  and recovered replies have iOS data protection and are excluded from backups.
+- Recent mailboxes and up to 100 opened messages are available offline. The
+  mailbox reports when it is showing saved mail and when that view last
+  refreshed. Local mail and recovered replies have iOS data protection and are
+  excluded from backups.
   No offline mail mutations or phone-side send queue; failures are explicit.
 
 HTML is already sanitized by the mini, then rendered in an ephemeral WKWebView

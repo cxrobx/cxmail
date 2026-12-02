@@ -393,6 +393,18 @@ class Api(unittest.TestCase):
         self.assertEqual(code, 200, raw)
         return json.loads(raw)
 
+    def test_needs_you_hydrates_visible_messages_and_keeps_the_queue_scope(self):
+        item = dict(account_id="a1", folder_name="INBOX", uid=10, lane="needs_response",
+                    action_type="reply", request="Please confirm the budget.", deadline="2026-12-03")
+        with patch.object(server, "run_send_bin", return_value=[item, dict(item, uid=999)]) as helper:
+            self.assertEqual(self.req("/api/needs-you", login=None)[0], 403)
+            self.assertEqual(self.j("/api/needs-you?account=missing"), [])
+            rows = self.j("/api/needs-you?account=a1")
+            self.assertEqual(len(rows), 1)
+            self.assertEqual((rows[0]["subject"], rows[0]["needs_lane"], rows[0]["needs_deadline"]),
+                             ("Quarterly budget", "needs_response", "2026-12-03"))
+            helper.assert_called_with("needs-you")
+
     def test_hybrid_search_hydrates_helper_results_and_pins_cursor_scope(self):
         # Shape is the real Rust SearchPage contract; only references/snippets
         # come from the helper. Authoritative mailbox summaries are hydrated here.

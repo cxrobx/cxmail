@@ -121,8 +121,19 @@ import UIKit
                       "html": q["account"] == "personal" ? NSNull() as Any : signature]
         case "/api/messages":
             if ProcessInfo.processInfo.arguments.contains("--offline") { throw URLError(.notConnectedToInternet) }
-            if ProcessInfo.processInfo.arguments.contains("--empty") || (q["q"] != nil && q["q"] != "project") { result = [[String: Any]]() }
+            if ProcessInfo.processInfo.arguments.contains("--empty") || q["account"] == "personal" || (q["q"] != nil && q["q"] != "project") { result = [[String: Any]]() }
             else { result = (10...17).map { message($0) }.filter { !archived.contains($0["uid"] as! Int) && (q["view"] != "unread" || !($0["read"] as! Bool)) && (q["view"] != "starred" || ($0["starred"] as! Bool)) } }
+        case "/api/needs-you":
+            if ProcessInfo.processInfo.arguments.contains("--offline") { throw URLError(.notConnectedToInternet) }
+            var needsResponse = message(10)
+            needsResponse["needs_lane"] = "needs_response"
+            needsResponse["needs_action"] = "reply"
+            needsResponse["needs_evidence"] = "Could you confirm a time this week?"
+            needsResponse["needs_deadline"] = "2026-12-03"
+            var waiting = message(11)
+            waiting["needs_lane"] = "waiting"
+            waiting["needs_action"] = "follow_up"
+            result = q["account"] == "personal" ? [] : [needsResponse, waiting]
         case "/api/search":
             if q["cursor"] != nil && expireSearchCursor { expireSearchCursor = false; throw MailError.searchExpired }
             if q["mode"] != "keyword" && searchBusyCount > 0 { searchBusyCount -= 1; throw MailError.searchBusy }

@@ -127,6 +127,25 @@ async fn main() -> anyhow::Result<()> {
         return cxmail_mcp::risk_eval::run(&db_path).await;
     }
 
+    // The phone's queue and mail answers share the desktop's read-only paths.
+    if args.len() == 3 && args[1] == "remote" && args[2] == "needs-you" {
+        let result = cxmail_lib::open_mail_read_conn(&db_path).and_then(|conn| {
+            cxmail_lib::db::action_queue::list(
+                &conn,
+                100,
+                cxmail_lib::email::triage_gate::effective_mode().may_surface(),
+            )
+        });
+        match result {
+            Ok(items) => println!("{}", serde_json::to_string(&items)?),
+            Err(error) => {
+                println!("{}", serde_json::json!({"error": error.to_string()}));
+                std::process::exit(1);
+            }
+        }
+        return Ok(());
+    }
+
     // Search is read-only, including startup: the resident app owns migrations.
     if args.len()==3 && args[1]=="remote" && matches!(args[2].as_str(), "enable-local-search" | "index-search") {
         let result = if args[2]=="enable-local-search" {

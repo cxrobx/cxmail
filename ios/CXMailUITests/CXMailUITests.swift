@@ -232,8 +232,8 @@ final class CXMailUITests: XCTestCase {
         XCTAssertLessThanOrEqual(app.buttons["compose"].frame.height, 52)
         XCTAssertLessThanOrEqual(app.buttons["openChat"].frame.width, 52, "Chat is its own compact icon button")
         XCTAssertLessThanOrEqual(app.buttons["compose"].frame.width, 52)
-        XCTAssertTrue(app.buttons["All"].exists)
-        XCTAssertLessThan(app.buttons["All"].frame.minX, app.buttons["Primary"].frame.minX)
+        XCTAssertTrue(app.buttons["inboxFilter-all"].exists)
+        XCTAssertLessThan(app.buttons["inboxFilter-all"].frame.minX, app.buttons["inboxFilter-primary"].frame.minX)
         XCTAssertFalse(app.buttons["All mail"].exists)
         capture("Dense glass inbox")
     }
@@ -812,7 +812,17 @@ final class CXMailUITests: XCTestCase {
     }
     func testOfflineAndEmptyStates() {
         launch(["--offline"])
-        XCTAssertTrue(app.buttons["retryConnection"].waitForExistence(timeout: 10)); capture("Offline")
+        XCTAssertTrue(app.buttons["retryConnection"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["No saved mail for this view"].exists)
+        XCTAssertFalse(app.staticTexts["You’re all caught up"].exists)
+        capture("Offline without saved mail")
+        app.terminate(); launch()
+        XCTAssertTrue(app.buttons["message-10"].waitForExistence(timeout: 10))
+        app.terminate(); launch(["--offline"], reset: false)
+        XCTAssertTrue(app.staticTexts["Offline · showing saved mail"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label BEGINSWITH %@", "Last refreshed")).firstMatch.exists)
+        XCTAssertTrue(app.buttons["message-10"].exists)
+        capture("Offline with saved mail")
         app.terminate(); launch(["--empty"])
         XCTAssertTrue(app.staticTexts["You’re all caught up"].waitForExistence(timeout: 10)); capture("Empty inbox")
     }
