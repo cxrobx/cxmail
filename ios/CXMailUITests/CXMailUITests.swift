@@ -879,6 +879,7 @@ final class CXMailUITests: XCTestCase {
         XCTAssertTrue(app.buttons["readerArchive"].isHittable)
         XCTAssertEqual(app.buttons["message-11"].frame.width, 455.5, accuracy: 1, "The active fold determines the inbox width")
         XCTAssertEqual(app.webViews.firstMatch.frame.minX - app.buttons["message-11"].frame.maxX, 52, accuracy: 2, "Keep the measured 40pt division plus the 12pt email margin free")
+        XCTAssertFalse(app.otherElements["mailSplitDivider"].exists)
         XCTAssertLessThanOrEqual(app.buttons["readerReply"].frame.maxX, app.frame.maxX)
         XCTAssertGreaterThan(app.buttons["readerReply"].frame.minX, app.buttons["message-11"].frame.maxX + 39)
         let hierarchy = XCTAttachment(string: app.debugDescription); hierarchy.name = "Open viewport hierarchy"; hierarchy.lifetime = .keepAlways; add(hierarchy)
@@ -901,6 +902,21 @@ final class CXMailUITests: XCTestCase {
         XCTAssertLessThan(detail.minX - inbox.maxX, 24, "The status safe area must not leave a second blank strip inside the inbox")
         XCTAssertGreaterThan(inbox.width, 290, "The 329pt flat inbox must retain its usable width")
         capture("Flat Duo glass workspace")
+        let divider = app.descendants(matching: .any)["mailSplitDivider"].firstMatch
+        XCTAssertTrue(divider.waitForExistence(timeout: 5))
+        let handle = divider.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        handle.press(forDuration: 0.1, thenDragTo: handle.withOffset(CGVector(dx: 90, dy: 0)))
+        let mailbox = app.buttons["message-11"]
+        let resized = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in mailbox.frame.width > inbox.width + 40 }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [resized], timeout: 5), .completed)
+        XCTAssertLessThan(app.webViews.firstMatch.frame.width, detail.width - 40)
+        XCTAssertTrue(app.webViews.staticTexts["Hi Chris,"].exists, "Resizing must keep the selected reader open")
+        let preferredWidth = mailbox.frame.width
+        capture("Resized Duo mailbox and reader")
+        app.terminate()
+        launch(["--duo-flat", "--show-reader"], reset: false)
+        XCTAssertTrue(app.webViews.staticTexts["Hi Chris,"].waitForExistence(timeout: 15))
+        XCTAssertEqual(app.buttons["message-11"].frame.width, preferredWidth, accuracy: 2, "Flat split preference persists across launches")
     }
     func testSplitPaneStatusInset() {
         // Constrain the same split tree on the Duo runtime too. The closed

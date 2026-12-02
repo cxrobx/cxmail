@@ -166,9 +166,10 @@ The layout uses available geometry, not a device-name or size-class guess.
 Closed upright (382 usable points) and closed sideways use mailbox-to-message navigation.
 Open tall starts with a full-width reader and a closed inbox drawer. The sidebar
 button opens the inbox over the message; selecting an email closes it again.
-Open wide becomes inbox + reader. Flat, the inbox takes about 38% of the usable
-width, leaving most of the space for the email. On iOS 27.1+, an active division
-region supplies the fold gap and pane boundary while the device is partly folded.
+Open wide becomes inbox + reader. Flat, the inbox starts at about 38% of the usable
+width. Drag the divider to resize the panes. Each keeps at least 300pt, and the
+width preference applies across mail tabs and launches. On iOS 27.1+, an active
+division region supplies the fold gap and pane boundary while the device is partly folded.
 Outdated division geometry during rotation is rejected when a pane cannot fit.
 The native split container owns each column's safe area, so the status column
 does not reserve another blank strip inside the inbox. System safe areas protect

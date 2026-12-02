@@ -125,6 +125,8 @@ struct MailWorkspace: View {
     let tab: MailTab
     @Binding var settings: Bool
     @State private var columns: NavigationSplitViewVisibility = .detailOnly
+    @AppStorage(DuoLayout.inboxFractionStorageKey) private var inboxFraction = 0.0
+    @GestureState private var dividerTranslation: CGFloat = 0
     @FocusState private var searchFocused: Bool
     @State private var keyboardVisible = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -132,6 +134,8 @@ struct MailWorkspace: View {
     var body: some View {
         GeometryReader { geometry in
             let layout = geometry.mailLayout
+            let width = geometry.size.width
+            let inboxWidth = layout.inboxWidth(total: width, fraction: inboxFraction, offset: dividerTranslation)
             Group {
                 if store.chatDocked && store.tab == tab {
                     DockedChatWorkspace(store: store, chat: chat) {
@@ -155,8 +159,8 @@ struct MailWorkspace: View {
                                     }
                                 }
                             }
-                            .navigationSplitViewColumnWidth(min: layout.leading + layout.gap - 1,
-                                ideal: layout.leading + layout.gap - 1, max: layout.leading + layout.gap - 1)
+                            .navigationSplitViewColumnWidth(min: inboxWidth + layout.gap - 1,
+                                ideal: inboxWidth + layout.gap - 1, max: inboxWidth + layout.gap - 1)
                     } detail: {
                         NavigationStack {
                             Group {
@@ -180,6 +184,11 @@ struct MailWorkspace: View {
                     .modifier(MailSplitStyle(overlay: layout.overlay))
                     // Wide Duo geometry can arrive before its size-class update.
                     .environment(\.horizontalSizeClass, .regular)
+                    .overlay(alignment: .leading) {
+                        if layout.adjustable && columns != .detailOnly {
+                            splitDivider(layout: layout, width: width, inboxWidth: inboxWidth)
+                        }
+                    }
                 } else {
                     NavigationStack {
                         MailboxView(store: store, tab: tab, split: false, settings: $settings, searchFocused: $searchFocused, keyboardVisible: keyboardVisible)
@@ -208,6 +217,30 @@ struct MailWorkspace: View {
         .ignoresSafeArea(.keyboard, edges: tab == .search && !store.chatDocked ? .bottom : [])
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in keyboardVisible = true }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in keyboardVisible = false }
+    }
+    private func splitDivider(layout: DuoLayout, width: CGFloat, inboxWidth: CGFloat) -> some View {
+        Capsule()
+            .fill(.secondary)
+            .frame(width: 4, height: 44)
+            .frame(width: 24, height: 56)
+            .contentShape(Rectangle())
+            .offset(x: inboxWidth - 12)
+            .gesture(DragGesture(minimumDistance: 2, coordinateSpace: .global)
+                .updating($dividerTranslation) { value, translation, _ in translation = value.translation.width }
+                .onEnded { value in
+                    inboxFraction = layout.inboxWidth(total: width, fraction: inboxFraction, offset: value.translation.width) / width
+                })
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Mailbox and reader divider")
+            .accessibilityValue("\(Int(inboxWidth / width * 100)) percent mailbox")
+            .accessibilityAdjustableAction { direction in
+                switch direction {
+                case .increment: inboxFraction = layout.inboxWidth(total: width, fraction: inboxFraction, offset: 24) / width
+                case .decrement: inboxFraction = layout.inboxWidth(total: width, fraction: inboxFraction, offset: -24) / width
+                @unknown default: break
+                }
+            }
+            .accessibilityIdentifier("mailSplitDivider")
     }
     private var hasSelection: Bool { store.tab == tab && store.selected != nil }
     /// The drawer can only close once a message is open; a dismissal tap or

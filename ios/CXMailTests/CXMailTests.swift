@@ -373,6 +373,10 @@ final class CXMailTests: XCTestCase {
         XCTAssertTrue(wide.split); XCTAssertEqual(wide.leading, 455.5); XCTAssertEqual(wide.gap, 40)
         let flat = DuoLayout.resolve(width: 867, height: 635, fold: nil)
         XCTAssertGreaterThan(867 - flat.leading - flat.gap, 500)
+        XCTAssertEqual(flat.inboxWidth(total: 867, fraction: 0), flat.leading)
+        XCTAssertEqual(flat.inboxWidth(total: 867, fraction: 0.9), 566)
+        XCTAssertEqual(flat.inboxWidth(total: 867, fraction: 0.1), 300)
+        XCTAssertEqual(wide.inboxWidth(total: 867, fraction: 0.9), 455.5)
         // A transient previous-orientation region must not create an off-screen pane.
         XCTAssertTrue(DuoLayout.resolve(width: 867, height: 635, fold: CGRect(x: 900, y: 0, width: 40, height: 669)).split)
     }
