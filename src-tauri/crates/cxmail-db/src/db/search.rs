@@ -95,6 +95,28 @@ pub struct SearchResult {
 ///   FTS5's binary NOT, so negations are dropped and `None` is returned.
 /// - `prefix == true` appends `*` to the last positive token (as-you-type).
 pub fn build_match_expr(input: &str, prefix: bool) -> Option<String> {
+    let tokens = match_tokens(input);
+    let positives: Vec<&(String, bool)> = tokens.iter().filter(|(_, neg)| !neg).collect();
+    if positives.is_empty() {
+        return None;
+    }
+
+    let mut parts: Vec<String> = Vec::new();
+    for (idx, (text, _)) in positives.iter().enumerate() {
+        let mut term = format!("\"{}\"", text.replace('"', "\"\""));
+        if prefix && idx == positives.len() - 1 {
+            term.push('*');
+        }
+        parts.push(term);
+    }
+    let mut expr = parts.join(" AND ");
+    for (text, _) in tokens.iter().filter(|(_, neg)| *neg) {
+        expr.push_str(&format!(" NOT \"{}\"", text.replace('"', "\"\"")));
+    }
+    Some(expr)
+}
+
+fn match_tokens(input: &str) -> Vec<(String, bool)> {
     let chars: Vec<char> = input.chars().collect();
     let n = chars.len();
     let mut i = 0;
@@ -144,25 +166,7 @@ pub fn build_match_expr(input: &str, prefix: bool) -> Option<String> {
         }
     }
 
-    let positives: Vec<&(String, bool)> = tokens.iter().filter(|(_, neg)| !neg).collect();
-    let negatives: Vec<&(String, bool)> = tokens.iter().filter(|(_, neg)| *neg).collect();
-    if positives.is_empty() {
-        return None;
-    }
-
-    let mut parts: Vec<String> = Vec::new();
-    for (idx, (text, _)) in positives.iter().enumerate() {
-        let mut term = format!("\"{}\"", text.replace('"', "\"\""));
-        if prefix && idx == positives.len() - 1 {
-            term.push('*');
-        }
-        parts.push(term);
-    }
-    let mut expr = parts.join(" AND ");
-    for (text, _) in negatives {
-        expr.push_str(&format!(" NOT \"{}\"", text.replace('"', "\"\"")));
-    }
-    Some(expr)
+    tokens
 }
 
 /// One AND-composed search over FTS5 + message metadata.
@@ -202,6 +206,14 @@ fn search_ordered(conn: &Connection, f: &SearchFilters, limit: u32, offset: u32,
         .keywords
         .as_deref()
         .and_then(|k| build_match_expr(k, prefix));
+    let exclusions = if keywords_expr.is_none() && f.has_any_filter() {
+        f.keywords.as_deref().map(match_tokens).unwrap_or_default()
+            .into_iter().filter(|(_, negated)| *negated)
+            .map(|(text, _)| format!("\"{}\"", text.replace('"', "\"\"")))
+            .collect::<Vec<_>>().join(" OR ")
+    } else {
+        String::new()
+    };
     let match_expr: Option<String> = {
         let fname = f
             .filename
@@ -226,6 +238,13 @@ fn search_ordered(conn: &Connection, f: &SearchFilters, limit: u32, offset: u32,
     if let Some(ref expr) = match_expr {
         conditions.push(format!("messages_fts MATCH ?{idx}"));
         params.push(Box::new(expr.clone()));
+        idx += 1;
+    }
+    if !exclusions.is_empty() {
+        conditions.push(format!(
+            "m.id NOT IN (SELECT rowid FROM messages_fts WHERE messages_fts MATCH ?{idx})"
+        ));
+        params.push(Box::new(exclusions));
         idx += 1;
     }
     let (metadata, values, next_idx) = metadata_predicates(f, idx);

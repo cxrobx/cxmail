@@ -41,7 +41,12 @@ probe covers paraphrases and null queries. “Most recent” is explicit date-or
 intent. The local companion indexer is bounded, newest-first, and independent of
 the desktop window. It never uses a remote embedding provider.
 Keyword and semantic hits share all metadata/account filters. Keyword results remain
-available without an embeddings provider. Source-linked answers are explicit,
+available without an embeddings provider and appear before semantic results on Mac
+and iOS. Quoted metadata values such as `from:"Sam Smith"` keep meaning search
+available. Quoted keyword phrases and exclusions use whole-message keyword search.
+The indexer packs existing vectors locally into a disposable binary cache. JSON
+vectors remain readable by older helpers and are used while the cache catches up.
+Source-linked answers are explicit,
 use only retrieved content, and validate citation ids against actual results.
 A citation outside the results is an error; an answer that cites nothing (the
 evidence was insufficient) is shown and marked unverified.

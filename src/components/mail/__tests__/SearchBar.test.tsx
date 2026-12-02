@@ -214,6 +214,31 @@ describe('SearchBar', () => {
     });
   });
 
+  it('shows keyword results while meaning search runs and keeps an opened message selected', async () => {
+    type Response = Awaited<ReturnType<typeof api.messages.aiSearch>>;
+    let finish!: (result: Response) => void;
+    const full = new Promise<Response>((resolve) => { finish = resolve; });
+    const preview: Response = {
+      results: [sampleResult],
+      applied_filters: [{ kind: 'keywords', value: 'budget' }],
+      used_ai: false,
+      ai_failed: false,
+    };
+    vi.mocked(api.messages.aiSearch).mockResolvedValueOnce(preview).mockReturnValueOnce(full);
+    const user = userEvent.setup();
+    render(<SearchBar />);
+    await user.type(screen.getByRole('textbox', { name: 'Search emails' }), 'budget');
+    await user.keyboard('{Enter}');
+    await waitFor(() => expect(useMailStore.getState().searchResults).toEqual([sampleResult]));
+    expect(api.messages.aiSearch).toHaveBeenNthCalledWith(1, 'budget', undefined, { keywordOnly: true });
+    expect(api.messages.serverSearch).not.toHaveBeenCalled();
+    act(() => useMailStore.getState().setSelectedMessage(7, 'acc-1', 'INBOX'));
+    const meaningMatch = { ...sampleResult, uid: 8, semantic_match: true };
+    await act(async () => finish({ ...preview, results: [sampleResult, meaningMatch] }));
+    expect(useMailStore.getState().searchResults).toEqual([sampleResult, meaningMatch]);
+    expect(useMailStore.getState().selectedMessageUid).toBe(7);
+  });
+
   it('shows recent searches when focusing an empty input and re-runs on click', async () => {
     useUIStore.setState({ recentSearches: ['quarterly numbers'] });
     const user = userEvent.setup();

@@ -15,6 +15,7 @@ const CANDIDATES: usize = 500;
 pub struct SearchPage {
     pub results: Vec<SearchResult>,
     pub semantic_status: String,
+    pub newest: bool,
 }
 fn open(path: &Path) -> Result<Connection, AppError> {
     Ok(Connection::open_with_flags(
@@ -122,7 +123,7 @@ pub async fn search(
             .map(|a| a.id.clone())
             .collect(),
     );
-    let strict = query.contains('"') || query.split_whitespace().any(|s| s.starts_with('-'));
+    let strict = search_parse::requires_literal_match(filters.keywords.as_deref());
     let classic = db::search::ranked_search(&c, &filters, CANDIDATES as u32, !strict)?;
     let mut lanes = lexical_lanes(&c, &filters, classic, strict)?;
     let available = db::intelligence::options(&c)?.iter().any(|o| {
@@ -152,10 +153,20 @@ pub async fn search(
                 &key,
                 filters.account_ids.as_deref().unwrap_or(&[]),
             )?;
-            drop(c);
             if progress.embedded == 0 {
                 status = "indexing".into();
             } else {
+                let ready_status = if progress.pending > 0 {
+                    "partial"
+                } else {
+                    "ready"
+                };
+                if filters.has_any_filter()
+                    && !db::knowledge::has_semantic_candidates(&c, &filters, &key)?
+                {
+                    return page(&c, lanes, offset, ready_status, newest);
+                }
+                drop(c);
                 match tokio::time::timeout(
                     Duration::from_secs(12),
                     client.embed_query(&[words.chars().take(1_600).collect()]),
@@ -167,18 +178,19 @@ pub async fn search(
                         // retrieve rechecks opt-in and metadata after the await.
                         lanes.push((
                             1.0,
-                            db::knowledge::retrieve(&c, &filters, Some((&key, &v[0])), CANDIDATES)?
-                                .into_iter()
-                                .filter(|h| h.result.score <= -client.minimum_similarity())
-                                .map(|h| h.result)
-                                .collect(),
+                            db::knowledge::retrieve_semantic(
+                                &c,
+                                &filters,
+                                &key,
+                                &v[0],
+                                client.minimum_similarity(),
+                                CANDIDATES,
+                            )?
+                            .into_iter()
+                            .map(|h| h.result)
+                            .collect(),
                         ));
-                        status = if progress.pending > 0 {
-                            "partial"
-                        } else {
-                            "ready"
-                        }
-                        .into();
+                        status = ready_status.into();
                     }
                     _ => log::warn!(
                         "Companion semantic search unavailable; retaining lexical results"
@@ -187,7 +199,7 @@ pub async fn search(
             }
         }
     }
-    if !semantic {
+    if !semantic && status == "unavailable" {
         status = "keyword".into();
     }
     page(&open(path)?, lanes, offset, &status, newest)
@@ -242,6 +254,7 @@ fn page(
             .take(CANDIDATES * 3)
             .collect(),
         semantic_status: status.into(),
+        newest,
     })
 }
 
@@ -266,22 +279,37 @@ mod tests {
             tx.execute("INSERT INTO knowledge_chunks(message_id,source,chunk_index,text,embedding,embedding_key) VALUES(?1,'Email',0,'Fictional scale probe',?2,'scale')",rusqlite::params![id,json]).unwrap();
         }
         tx.commit().unwrap();
-        let began = std::time::Instant::now();
-        let hits = db::knowledge::retrieve(
-            &c,
-            &SearchFilters {
-                account_ids: Some(vec!["a".into()]),
-                ..Default::default()
-            },
-            Some(("scale", &vector)),
-            500,
-        )
-        .unwrap();
-        assert_eq!(hits.len(), 500);
+        let filters = SearchFilters {
+            account_ids: Some(vec!["a".into()]),
+            ..Default::default()
+        };
+        let run = || {
+            let mut elapsed = Vec::new();
+            let mut ranked = Vec::new();
+            for _ in 0..3 {
+                let began = std::time::Instant::now();
+                ranked = db::knowledge::retrieve(&c, &filters, Some(("scale", &vector)), 500)
+                    .unwrap()
+                    .into_iter()
+                    .map(|hit| (hit.result.uid, hit.result.score))
+                    .collect::<Vec<_>>();
+                elapsed.push(began.elapsed().as_millis());
+            }
+            elapsed.sort_unstable();
+            (ranked, elapsed[1])
+        };
+        let (legacy, legacy_ms) = run();
+        let mut packed = 0;
+        while packed < 44_117 {
+            let count = db::knowledge::repack_vectors(&c, "scale", 256).unwrap();
+            assert!(count > 0);
+            packed += count;
+        }
+        let (binary, packed_ms) = run();
+        assert_eq!(legacy.len(), 500);
+        assert_eq!(legacy, binary);
         println!(
-            "SCALE_PROBE passages=44117 dimensions=768 serialized_bytes={} scan_ms={}",
-            json.len() * 44_117,
-            began.elapsed().as_millis()
+            "SCALE_PROBE passages=44117 dimensions=768 legacy_ms={legacy_ms} packed_ms={packed_ms}"
         );
     }
     fn fixture() -> Connection {
@@ -350,6 +378,84 @@ mod tests {
         assert!(fuse(&c, lexical_lanes(&c, &f, classic, true).unwrap())
             .unwrap()
             .is_empty());
+    }
+
+    #[test]
+    fn filtered_paraphrases_return_only_the_best_eligible_mail() {
+        let c = fixture();
+        for (account, uid, subject) in [
+            ("a", 1, "Overnight reservation confirmation"),
+            ("a", 2, "Similar message without an attachment"),
+            ("a", 3, "Unrelated attachment"),
+            ("hidden", 4, "Private matching message"),
+        ] {
+            mail(
+                &c,
+                account,
+                "INBOX",
+                uid,
+                subject,
+                "Your accommodation is confirmed.",
+                &format!("<{uid}>"),
+            );
+        }
+        c.execute(
+            "UPDATE messages SET from_name='Sam Smith',has_attachments=(uid<>2)",
+            [],
+        )
+        .unwrap();
+        c.execute("UPDATE knowledge_chunks SET embedding='[0.55,0.84]' WHERE message_id=(SELECT id FROM messages WHERE uid=3)", []).unwrap();
+        let parsed = search_parse::parse(
+            r#"from:"Sam Smith" has:attachment after:2026-11-01 hotel booking"#,
+            chrono::NaiveDate::from_ymd_opt(2026, 11, 20).unwrap(),
+        );
+        assert!(!search_parse::requires_literal_match(
+            parsed.filters.keywords.as_deref()
+        ));
+        assert!(db::knowledge::has_semantic_candidates(&c, &parsed.filters, "model").unwrap());
+        let empty = SearchFilters {
+            from: Some("Other sender".into()),
+            ..parsed.filters.clone()
+        };
+        assert!(!db::knowledge::has_semantic_candidates(&c, &empty, "model").unwrap());
+        assert!(db::search::ranked_search(&c, &parsed.filters, 50, true)
+            .unwrap()
+            .is_empty());
+        let excluding = SearchFilters {
+            keywords: Some("-accommodation".into()),
+            ..parsed.filters.clone()
+        };
+        assert!(db::search::ranked_search(&c, &excluding, 50, false)
+            .unwrap()
+            .is_empty());
+        for _ in 0..2 {
+            let matches = db::knowledge::retrieve_semantic(
+                &c,
+                &parsed.filters,
+                "model",
+                &[1.0, 0.0],
+                0.70,
+                50,
+            )
+            .unwrap();
+            assert_eq!(
+                matches.iter().map(|m| m.result.uid).collect::<Vec<_>>(),
+                [1]
+            );
+            db::knowledge::repack_vectors(&c, "model", 32).unwrap();
+        }
+        // A legacy writer's replacement must invalidate the previously packed vector.
+        c.execute("UPDATE knowledge_chunks SET embedding='[0.0,1.0]' WHERE message_id=(SELECT id FROM messages WHERE uid=1)", []).unwrap();
+        assert!(db::knowledge::retrieve_semantic(
+            &c,
+            &parsed.filters,
+            "model",
+            &[1.0, 0.0],
+            0.70,
+            50
+        )
+        .unwrap()
+        .is_empty());
     }
     #[test]
     fn latest_keeps_exact_project_hits_above_newer_semantic_suggestions() {
@@ -670,7 +776,15 @@ pub async fn index_local(path: &Path) -> Result<serde_json::Value, AppError> {
         }
     }
     let progress = db::knowledge::progress(&c, &key)?;
+    let mut repacking = false;
+    while std::time::Instant::now() < deadline {
+        repacking = db::knowledge::repack_vectors(&c, &key, 256)? == 256;
+        if !repacking {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
     Ok(
-        serde_json::json!({"embedded":embedded,"pending":progress.pending,"total_embedded":progress.embedded}),
+        serde_json::json!({"embedded":embedded,"pending":progress.pending,"total_embedded":progress.embedded,"repacking":repacking}),
     )
 }

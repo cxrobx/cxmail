@@ -183,20 +183,42 @@ export default function SearchBar() {
       setAnswer(null); setAnswerBusy(false); setAnswerError(""); setSemanticWarning("");
       addRecentSearch(q);
       let committedFilters: AppliedFilter[] | null = null;
+      let finished = false;
+      let previewFilters: AppliedFilter[] | undefined;
+      const isCurrent = () => request === generation.current && context === latestContext.current;
+      const stillOwnsPreview = () => !previewFilters || (
+        useMailStore.getState().searchQuery === q &&
+        useMailStore.getState().searchFilters === previewFilters
+      );
+      void api.messages.aiSearch(q, scopeIds, { keywordOnly: true }).then((preview) => {
+        if (finished || !isCurrent() || preview.results.length === 0) return;
+        previewFilters = preview.applied_filters;
+        setSearchResults(q, preview.results, previewFilters, { scopedToGroup: scoped, scopeIds });
+      }).catch(() => { /* The full request owns error reporting. */ });
       try {
         const resp = await api.messages.aiSearch(q, scopeIds);
-        if (request !== generation.current || context !== latestContext.current) return;
+        finished = true;
+        if (!isCurrent()) return;
+        if (!stillOwnsPreview()) { setIsSearching(false); return; }
         setSemanticWarning(resp.semantic_warning ? "Meaning search is unavailable. Showing keyword and document matches." : "");
         committedFilters = resp.applied_filters;
         setSearchResults(q, resp.results, resp.applied_filters, {
           aiFallback: resp.ai_failed,
           scopedToGroup: scoped,
           scopeIds,
+          preserveSelection: !!previewFilters,
         });
         if (resp.results.length < 10) {
           void runServerSearch(q, filtersFromChips(resp.applied_filters), scopeIds);
         }
       } catch {
+        finished = true;
+        if (!isCurrent()) return;
+        if (previewFilters) {
+          if (stillOwnsPreview()) setSemanticWarning("Showing keyword and document matches. Press Return to retry meaning search.");
+          setIsSearching(false);
+          return;
+        }
         if (hasOperators(q)) {
           if (request === generation.current && context === latestContext.current) {
             setSearchError("Couldn’t apply the search filters. Press Return to try again.");

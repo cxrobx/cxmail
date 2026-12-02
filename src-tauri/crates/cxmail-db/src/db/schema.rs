@@ -1,7 +1,7 @@
 use chrono::{DateTime, FixedOffset, Utc};
 use rusqlite::{Connection, Result};
 
-const CURRENT_VERSION: i32 = 69;
+const CURRENT_VERSION: i32 = 70;
 
 /// Initialize the database, creating tables if needed and running migrations.
 pub fn initialize(conn: &Connection) -> Result<()> {
@@ -240,6 +240,9 @@ pub fn initialize(conn: &Connection) -> Result<()> {
 
     if version < 69 {
         migrate_v69_voice_origins(conn)?;
+    }
+    if version < 70 {
+        super::knowledge::create_vector_cache(conn)?;
     }
 
     set_schema_version(conn, CURRENT_VERSION)?;
@@ -2787,7 +2790,7 @@ mod tests {
         set_schema_version(&conn, 68).unwrap();
 
         initialize(&conn).unwrap();
-        assert_eq!(get_schema_version(&conn).unwrap(), 69);
+        assert_eq!(get_schema_version(&conn).unwrap(), super::CURRENT_VERSION);
         super::super::voice_origins::record(
             &conn, "draft", "a", "reader@inbox.example", "Subject", "new draft",
         ).unwrap();

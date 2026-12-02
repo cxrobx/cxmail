@@ -301,19 +301,21 @@ export const api = {
         limit: opts?.limit ?? null,
         offset: opts?.offset ?? null,
       }),
-    aiSearch: (query: string, accountIds?: string[]) =>
+    aiSearch: (query: string, accountIds?: string[], options?: { keywordOnly?: boolean }) =>
       invoke<AiSearchResponse>("ai_search_messages", {
         query,
         accountIds: accountIds ?? null,
+        keywordOnly: options?.keywordOnly ?? null,
       }),
     searchWithFilters: (
       filters: SearchFilters,
-      opts?: { limit?: number; offset?: number },
+      opts?: { limit?: number; offset?: number; includeMeaning?: boolean },
     ) =>
       invoke<SearchResult[]>("search_with_filters", {
         filters,
         limit: opts?.limit ?? null,
         offset: opts?.offset ?? null,
+        includeMeaning: opts?.includeMeaning ?? null,
       }),
     serverSearch: (filters: SearchFilters, accountIds?: string[]) =>
       invoke<SearchResult[]>("server_search", {

@@ -514,6 +514,14 @@ class Api(unittest.TestCase):
                 self.assertEqual([r['uid'] for r in first['results']+second['results']],list(reversed(ids)))
                 self.assertIsNone(second['next_cursor'])
                 run.assert_called_once()
+            # The helper orders explicit latest searches with lexical matches
+            # ahead of looser suggestions. The snapshot must keep that order.
+            result = subprocess.CompletedProcess([], 0, json.dumps({
+                'results': hits, 'semantic_status': 'ready', 'newest': True,
+            }), '')
+            with patch.object(server.subprocess, 'run', return_value=result):
+                first = self.j('/api/search?q=latest+fictional')
+                self.assertEqual([r['uid'] for r in first['results']], ids[:50])
         finally:
             with sqlite3.connect(FIXTURE) as c:
                 c.executemany("DELETE FROM messages WHERE account_id='a1' AND folder_name='INBOX' AND uid=?",[(uid,) for uid in ids])

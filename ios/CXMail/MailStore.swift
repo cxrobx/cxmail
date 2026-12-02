@@ -254,8 +254,9 @@ final class MailStore {
         } else {
             let keyword: SearchPage = try await searchPage(items + [.init(name: "mode", value: "keyword")])
             guard token == generation, key == listKey, !Task.isCancelled else { return }
-            rows = keyword.results; searchStatus = "keyword"
+            rows = keyword.results; searchStatus = keyword.semanticStatus
             searchCursor = keyword.nextCursor; hasMore = keyword.nextCursor != nil
+            if keyword.semanticStatus == "exact" || keyword.semanticStatus == "disabled" { return }
             do { page = try await searchPage(items) }
             catch {
                 guard token == generation, key == listKey, !Task.isCancelled else { return }

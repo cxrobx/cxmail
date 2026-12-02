@@ -22,6 +22,18 @@ pub struct ParsedQuery {
     pub found_operators: bool,
 }
 
+/// Inspect the text that remains after metadata operators have been consumed.
+/// Quotes around a sender or folder value aren't phrase searches.
+pub fn requires_literal_match(keywords: Option<&str>) -> bool {
+    keywords.is_some_and(|text| {
+        text.contains('"')
+            || text.split_whitespace().any(|term| {
+                term.strip_prefix('-')
+                    .is_some_and(|rest| rest.chars().any(char::is_alphanumeric))
+            })
+    })
+}
+
 /// Parse `larger:2M` / `smaller:500K` style sizes into bytes.
 /// Accepts bare bytes, K/KB, M/MB, G/GB (case-insensitive).
 fn parse_size(value: &str) -> Option<i64> {
@@ -350,6 +362,20 @@ pub fn parse(input: &str, today: NaiveDate) -> ParsedQuery {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn metadata_quotes_allow_semantic_matches_but_keyword_quotes_and_exclusions_do_not() {
+        for (query, exact) in [
+            (r#"from:"Avery Example" has:attachment hotel booking"#, false),
+            (r#"in:"Project Mail" after:2026-07-01 hotel booking"#, false),
+            (r#"from:"Avery Example" "hotel booking""#, true),
+            ("has:attachment hotel -newsletter", true),
+            ("hotel -", false),
+        ] {
+            let parsed = parse(query, today());
+            assert_eq!(requires_literal_match(parsed.filters.keywords.as_deref()), exact, "{query}");
+        }
+    }
 
     fn today() -> NaiveDate {
         // Frozen: Wednesday 2026-07-01.

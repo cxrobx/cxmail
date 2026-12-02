@@ -480,7 +480,7 @@ export default function MessageList() {
       const f = filtersFromChips(remaining);
       if (scopeIds) f.account_ids = scopeIds;
       try {
-        const results = await api.messages.searchWithFilters(f);
+        const results = await api.messages.searchWithFilters(f, { includeMeaning: true });
         if (!stillCurrent()) return;
         setSearchResults(queryFromChips(remaining), results, remaining, {
           scopedToGroup: searchScopedToGroup,
@@ -626,7 +626,7 @@ export default function MessageList() {
             </EmailContextMenu>
             );
           })}
-          {searchResults.filter((r) => !r.from_server).length >= 50 && !searchExhausted && (
+          {searchResults.filter((r) => !r.from_server && !r.semantic_match).length >= 50 && !searchExhausted && (
             <button
               onClick={() => void loadMoreResults()}
               disabled={searchLoadingMore}

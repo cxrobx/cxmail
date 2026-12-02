@@ -140,7 +140,7 @@ interface MailState {
     query: string,
     results: SearchResult[],
     filters?: AppliedFilter[] | null,
-    opts?: { aiFallback?: boolean; scopedToGroup?: boolean; scopeIds?: string[] },
+    opts?: { aiFallback?: boolean; scopedToGroup?: boolean; scopeIds?: string[]; preserveSelection?: boolean },
   ) => void;
   /** Append results (dedup by account/folder/uid); used by load-more and the
    * server-search fallback. */
@@ -519,7 +519,7 @@ export const useMailStore = create<MailState>((set, get) => ({
       };
     }),
   setSearchResults: (query, results, filters, opts) =>
-    set({
+    set((state) => ({
       searchQuery: query,
       searchResults: results,
       searchFilters: filters ?? null,
@@ -527,9 +527,16 @@ export const useMailStore = create<MailState>((set, get) => ({
       searchScopedToGroup: opts?.scopedToGroup ?? false,
       searchScopeIds: opts?.scopeIds ?? null,
       serverSearchStatus: "idle",
-      selectedMessageUid: null,
-      selectedMessageAccountId: null,
-    }),
+      ...(opts?.preserveSelection && results.some((result) =>
+        result.uid === state.selectedMessageUid &&
+        result.account_id === state.selectedMessageAccountId &&
+        result.folder_name === state.selectedMessageFolder,
+      ) ? {} : {
+        selectedMessageUid: null,
+        selectedMessageAccountId: null,
+        selectedMessageFolder: null,
+      }),
+    })),
   appendSearchResults: (results, fromServer) =>
     set((state) => {
       const seen = new Set(

@@ -68,6 +68,89 @@ pub fn chunks(text: &str) -> Vec<String> {
         .collect()
 }
 
+/// Disposable binary copies avoid parsing JSON on each query. Old helpers
+/// can still read and update the JSON; their writes invalidate packed copies.
+pub(crate) fn create_vector_cache(c: &Connection) -> rusqlite::Result<()> {
+    c.execute_batch(
+        "CREATE TABLE IF NOT EXISTS knowledge_vectors (
+            chunk_id INTEGER PRIMARY KEY REFERENCES knowledge_chunks(id) ON DELETE CASCADE,
+            vector BLOB NOT NULL
+        );
+        CREATE TRIGGER IF NOT EXISTS knowledge_vector_invalidate AFTER UPDATE OF embedding, embedding_key ON knowledge_chunks
+        WHEN old.embedding IS NOT new.embedding OR old.embedding_key IS NOT new.embedding_key BEGIN
+            DELETE FROM knowledge_vectors WHERE chunk_id = old.id;
+        END;
+        CREATE TRIGGER IF NOT EXISTS knowledge_vector_delete AFTER DELETE ON knowledge_chunks BEGIN
+            DELETE FROM knowledge_vectors WHERE chunk_id = old.id;
+        END;",
+    )
+}
+
+fn has_vector_cache(c: &Connection) -> rusqlite::Result<bool> {
+    c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='knowledge_vectors')",
+        [],
+        |r| r.get(0),
+    )
+}
+
+fn pack_vector(vector: &[f32]) -> Vec<u8> {
+    vector
+        .iter()
+        .flat_map(|value| value.to_le_bytes())
+        .collect()
+}
+
+/// Repack existing vectors locally without model calls. The empty blob marks
+/// malformed legacy data so a bad row can't block the rest of the backfill.
+pub fn repack_vectors(c: &Connection, key: &str, limit: usize) -> Result<usize, AppError> {
+    if !has_vector_cache(c)? {
+        return Ok(0);
+    }
+    // Read/pack first, then compare the original text on insert. This avoids
+    // stale cache fills and a read-to-write upgrade during concurrent sync.
+    let batch = {
+        let mut stmt = c.prepare(&format!(
+            "SELECT k.id,k.embedding {}
+             AND k.embedding_key=?1 AND octet_length(k.embedding)>2
+             AND NOT EXISTS(SELECT 1 FROM knowledge_vectors v WHERE v.chunk_id=k.id)
+             ORDER BY k.id LIMIT ?2",
+            eligible_sql()
+        ))?;
+        let rows = stmt
+            .query_map(params![key, limit as i64], |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        rows
+    };
+    if batch.is_empty() {
+        return Ok(0);
+    }
+    let packed = batch
+        .iter()
+        .map(|(_, json)| {
+            serde_json::from_str::<Vec<f32>>(json)
+                .ok()
+                .filter(|v| validate_vector(v).is_ok())
+                .map_or_else(Vec::new, |v| pack_vector(&v))
+        })
+        .collect::<Vec<_>>();
+    let tx = c.unchecked_transaction()?;
+    {
+        let mut insert = tx.prepare(&format!(
+            "INSERT OR IGNORE INTO knowledge_vectors(chunk_id,vector)
+             SELECT k.id,?1 {} AND k.id=?2 AND k.embedding_key=?3 AND k.embedding=?4",
+            eligible_sql()
+        ))?;
+        for ((id, json), vector) in batch.iter().zip(packed) {
+            insert.execute(params![vector, id, key, json])?;
+        }
+    }
+    tx.commit()?;
+    Ok(batch.len())
+}
+
 pub fn index_source(
     c: &Connection,
     message_id: i64,
@@ -158,7 +241,7 @@ pub fn progress(c: &Connection, key: &str) -> Result<IndexProgress, AppError> {
     Ok(c.query_row(
         &format!(
             "SELECT count(*),
-              COALESCE(sum(k.embedding_key=?1 AND k.embedding IS NOT NULL AND k.embedding<>'[]'),0),
+              COALESCE(sum(k.embedding_key=?1 AND octet_length(k.embedding)>2),0),
               COALESCE(sum(k.embedding IS NULL OR COALESCE(k.embedding_key,'')<>?1),0) {}",
             eligible_sql()
         ),
@@ -181,7 +264,7 @@ pub fn progress_in_accounts(c: &Connection, key: &str, ids: &[String]) -> Result
     let mut bind: Vec<&dyn rusqlite::types::ToSql> = vec![&key];
     for id in ids { bind.push(id); }
     Ok(c.query_row(&format!("SELECT count(*),
-        COALESCE(sum(k.embedding_key=?1 AND k.embedding IS NOT NULL AND k.embedding<>'[]'),0),
+        COALESCE(sum(k.embedding_key=?1 AND octet_length(k.embedding)>2),0),
         COALESCE(sum(k.embedding IS NULL OR COALESCE(k.embedding_key,'')<>?1),0)
         FROM knowledge_chunks k JOIN messages m ON m.id=k.message_id
         JOIN intelligence_accounts i ON i.account_id=m.account_id
@@ -196,12 +279,23 @@ pub fn save_embedding(
 ) -> Result<bool, AppError> {
     validate_vector(vector)?;
     let json = serde_json::to_string(vector).map_err(|e| AppError::General(e.to_string()))?;
-    Ok(c.execute(
+    let cached = has_vector_cache(c)?;
+    let changed = c.execute(
         "UPDATE knowledge_chunks SET embedding=?1,embedding_key=?2 WHERE id=?3 AND text=?4
       AND EXISTS(SELECT 1 FROM intelligence_accounts i JOIN messages m ON m.account_id=i.account_id
                  WHERE m.id=knowledge_chunks.message_id AND i.semantic_search=1)",
         params![json, key, chunk.id, chunk.text],
-    )? == 1)
+    )? == 1;
+    if changed && cached {
+        // Compare with the current row in case an older helper concurrently
+        // changed or removed the source after the UPDATE.
+        c.execute(
+            "INSERT OR REPLACE INTO knowledge_vectors(chunk_id,vector)
+             SELECT id,?1 FROM knowledge_chunks WHERE id=?2 AND embedding_key=?3 AND embedding=?4",
+            params![pack_vector(vector), chunk.id, key, json],
+        )?;
+    }
+    Ok(changed)
 }
 
 pub fn validate_vector(v: &[f32]) -> Result<(), AppError> {
@@ -276,16 +370,48 @@ pub fn lexical_search(
         .collect::<rusqlite::Result<Vec<_>>>()?)
 }
 pub fn cosine(a: &[f32], b: &[f32]) -> Option<f32> {
-    if a.len() != b.len() || validate_vector(a).is_err() || validate_vector(b).is_err() {
+    if a.len() != b.len() || validate_vector(a).is_err() {
         return None;
     }
-    let (mut dot, mut aa, mut bb) = (0f64, 0f64, 0f64);
-    for (&x, &y) in a.iter().zip(b) {
-        dot += x as f64 * y as f64;
-        aa += (x as f64).powi(2);
-        bb += (y as f64).powi(2);
+    score_vector(a, squared_norm(a), b.iter().copied())
+}
+
+fn squared_norm(vector: &[f32]) -> f64 {
+    vector.iter().map(|&x| f64::from(x).powi(2)).sum()
+}
+
+fn score_vector(query: &[f32], query_norm: f64, values: impl Iterator<Item = f32>) -> Option<f32> {
+    let (mut dot, mut norm) = (0f64, 0f64);
+    for (&x, y) in query.iter().zip(values) {
+        dot += f64::from(x) * f64::from(y);
+        norm += f64::from(y).powi(2);
     }
-    Some((dot / (aa * bb).sqrt()) as f32)
+    (norm.is_finite() && norm > 0.0).then(|| (dot / (query_norm * norm).sqrt()) as f32)
+}
+
+fn score_stored_vector(
+    query: &[f32],
+    norm: f64,
+    stored: rusqlite::types::ValueRef<'_>,
+) -> Option<f32> {
+    use rusqlite::types::ValueRef;
+    match stored {
+        ValueRef::Blob(bytes) if bytes.len() == query.len() * 4 => score_vector(
+            query,
+            norm,
+            bytes
+                .chunks_exact(4)
+                .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])),
+        ),
+        ValueRef::Text(json) => {
+            let vector = serde_json::from_slice::<Vec<f32>>(json).ok()?;
+            if vector.len() != query.len() {
+                return None;
+            }
+            score_vector(query, norm, vector.into_iter())
+        }
+        _ => None,
+    }
 }
 
 pub fn retrieve(
@@ -294,21 +420,91 @@ pub fn retrieve(
     vector: Option<(&str, &[f32])>,
     limit: usize,
 ) -> Result<Vec<KnowledgeHit>, AppError> {
-    retrieve_ordered(c, f, vector, limit, false)
+    retrieve_ordered(
+        c,
+        f,
+        vector.map(|(key, query)| (key, query, 0.35)),
+        limit,
+        false,
+    )
 }
 
-pub fn ranked_documents(c: &Connection, f: &SearchFilters, limit: usize) -> Result<Vec<KnowledgeHit>, AppError> {
+pub fn ranked_documents(
+    c: &Connection,
+    f: &SearchFilters,
+    limit: usize,
+) -> Result<Vec<KnowledgeHit>, AppError> {
     retrieve_ordered(c, f, None, limit, true)
 }
-fn retrieve_ordered(c: &Connection, f: &SearchFilters, vector: Option<(&str, &[f32])>, limit: usize, relevance: bool) -> Result<Vec<KnowledgeHit>, AppError> {
-    if f.account_ids.as_ref().is_some_and(|ids| ids.is_empty()) {
+
+pub fn retrieve_semantic(
+    c: &Connection,
+    f: &SearchFilters,
+    key: &str,
+    query: &[f32],
+    minimum: f32,
+    limit: usize,
+) -> Result<Vec<KnowledgeHit>, AppError> {
+    retrieve_ordered(c, f, Some((key, query, minimum.max(0.35))), limit, false)
+}
+
+/// An empty filtered vector scope can settle without a model request.
+pub fn has_semantic_candidates(
+    c: &Connection,
+    filters: &SearchFilters,
+    key: &str,
+) -> Result<bool, AppError> {
+    if filters
+        .account_ids
+        .as_ref()
+        .is_some_and(|ids| ids.is_empty())
+    {
+        return Ok(false);
+    }
+    let (mut predicates, mut bind, next) = super::search::metadata_predicates(filters, 1);
+    predicates.push(semantic_predicate(next));
+    predicates.push("octet_length(k.embedding)>2".into());
+    bind.push(Box::new(key.to_owned()));
+    let sql = format!(
+        "SELECT EXISTS(SELECT 1 FROM knowledge_chunks k JOIN messages m ON m.id=k.message_id WHERE {})",
+        predicates.join(" AND ")
+    );
+    let bind = bind.iter().map(|value| value.as_ref()).collect::<Vec<_>>();
+    Ok(c.query_row(&sql, bind.as_slice(), |row| row.get(0))?)
+}
+
+fn semantic_predicate(index: usize) -> String {
+    format!("k.embedding_key=?{index} AND k.embedding IS NOT NULL AND EXISTS(SELECT 1 FROM intelligence_accounts i WHERE i.account_id=m.account_id AND i.semantic_search=1)")
+}
+
+fn compare_hits(a: &KnowledgeHit, b: &KnowledgeHit) -> std::cmp::Ordering {
+    a.result
+        .score
+        .total_cmp(&b.result.score)
+        .then_with(|| b.result.date.cmp(&a.result.date))
+        .then_with(|| a.result.account_id.cmp(&b.result.account_id))
+        .then_with(|| a.result.folder_name.cmp(&b.result.folder_name))
+        .then_with(|| a.result.uid.cmp(&b.result.uid))
+}
+
+fn retrieve_ordered(
+    c: &Connection,
+    f: &SearchFilters,
+    vector: Option<(&str, &[f32], f32)>,
+    limit: usize,
+    relevance: bool,
+) -> Result<Vec<KnowledgeHit>, AppError> {
+    if limit == 0 || f.account_ids.as_ref().is_some_and(|ids| ids.is_empty()) {
         return Ok(Vec::new());
     }
     let (mut conditions, mut bind, mut idx) = super::search::metadata_predicates(f, 1);
     let lexical = vector.is_none();
-    if let Some((key, v)) = vector {
+    let packed = !lexical && has_vector_cache(c)?;
+    let mut query_norm = 0.0;
+    if let Some((key, v, _)) = vector {
         validate_vector(v)?;
-        conditions.push(format!("k.embedding_key=?{idx} AND k.embedding IS NOT NULL AND EXISTS(SELECT 1 FROM intelligence_accounts i WHERE i.account_id=m.account_id AND i.semantic_search=1)"));
+        query_norm = squared_norm(v);
+        conditions.push(semantic_predicate(idx));
         bind.push(Box::new(key.to_string()));
         idx += 1;
     } else {
@@ -324,85 +520,66 @@ fn retrieve_ordered(c: &Connection, f: &SearchFilters, vector: Option<(&str, &[f
         idx += 1;
     }
     let sql=format!("SELECT m.account_id,m.folder_name,m.uid,m.subject,m.from_name,m.from_email,m.date,m.is_read,m.has_attachments,
-        k.source,k.text,k.embedding,{} FROM knowledge_chunks k JOIN messages m ON m.id=k.message_id {} WHERE {} {}",
+        k.source,k.text,{},{} FROM knowledge_chunks k JOIN messages m ON m.id=k.message_id {} WHERE {} {}",
+        if lexical {"NULL"} else if packed {"COALESCE(v.vector,k.embedding)"} else {"k.embedding"},
         if lexical && relevance {"bm25(knowledge_fts)"}else{"0.0"},
-        if lexical{"JOIN knowledge_fts ON knowledge_fts.rowid=k.id"}else{""},conditions.join(" AND "),
+        if lexical{"JOIN knowledge_fts ON knowledge_fts.rowid=k.id"}else if packed {"LEFT JOIN knowledge_vectors v ON v.chunk_id=k.id"}else{""},conditions.join(" AND "),
         if lexical{format!("ORDER BY {} LIMIT ?{idx}", if relevance {"bm25(knowledge_fts), datetime(m.date) DESC, k.id"} else {"datetime(m.date) DESC"})}else{String::new()});
     if lexical {
         bind.push(Box::new((limit * 4) as i64));
     }
     let bound: Vec<&dyn rusqlite::types::ToSql> = bind.iter().map(|x| x.as_ref()).collect();
     let mut stmt = c.prepare(&sql)?;
-    let rows = stmt.query_map(bound.as_slice(), |r| {
-        Ok((
-            KnowledgeHit {
-                result: SearchResult {
-                    account_id: r.get(0)?,
-                    folder_name: r.get(1)?,
-                    uid: r.get(2)?,
-                    subject: r.get(3)?,
-                    from_name: r.get(4)?,
-                    from_email: r.get(5)?,
-                    date: r.get(6)?,
-                    is_read: r.get(7)?,
-                    has_attachments: r.get(8)?,
-                    snippet: String::new(),
-                    score: r.get(12)?,
-                    semantic_match: !lexical,
-                },
-                source: r.get(9)?,
-                text: r.get(10)?,
-                semantic: !lexical,
-            },
-            r.get::<_, Option<String>>(11)?,
-        ))
-    })?;
+    let mut rows = stmt.query(bound.as_slice())?;
     let mut hits: HashMap<(String, String, u32), KnowledgeHit> = HashMap::new();
-    for row in rows {
-        let (mut hit, json) = row?;
-        if let Some((_, query)) = vector {
-            let Some(v) = json.and_then(|s| serde_json::from_str::<Vec<f32>>(&s).ok()) else {
-                continue;
-            };
-            let Some(score) = cosine(query, &v) else {
-                continue;
-            };
-            if score < 0.35 {
-                continue;
+    while let Some(r) = rows.next()? {
+        let score = if let Some((_, query, minimum)) = vector {
+            match score_stored_vector(query, query_norm, r.get_ref(11)?) {
+                Some(score) if score >= minimum => -score,
+                _ => continue,
             }
-            hit.result.score = -score;
+        } else {
+            r.get(12)?
+        };
+        let key = (r.get(0)?, r.get(1)?, r.get(2)?);
+        if hits.get(&key).is_some_and(|old| score >= old.result.score) {
+            continue;
         }
+        let mut hit = KnowledgeHit {
+            result: SearchResult {
+                account_id: key.0.clone(),
+                folder_name: key.1.clone(),
+                uid: key.2,
+                subject: r.get(3)?,
+                from_name: r.get(4)?,
+                from_email: r.get(5)?,
+                date: r.get(6)?,
+                is_read: r.get(7)?,
+                has_attachments: r.get(8)?,
+                snippet: String::new(),
+                score,
+                semantic_match: !lexical,
+            },
+            source: r.get(9)?,
+            text: r.get(10)?,
+            semantic: !lexical,
+        };
         hit.result.snippet = format!(
             "{}: {}",
             hit.source,
             hit.text.chars().take(220).collect::<String>()
         );
-        let key = (
-            hit.result.account_id.clone(),
-            hit.result.folder_name.clone(),
-            hit.result.uid,
-        );
-        if hits
-            .get(&key)
-            .is_none_or(|old| hit.result.score < old.result.score)
-        {
-            hits.insert(key, hit);
-        }
+        hits.insert(key, hit);
         // Keep memory bounded while streaming the index.
         if hits.len() > limit * 4 {
             let mut ordered: Vec<_> = hits.into_iter().collect();
-            ordered.sort_by(|a, b| a.1.result.score.total_cmp(&b.1.result.score));
+            ordered.sort_unstable_by(|a, b| compare_hits(&a.1, &b.1));
             ordered.truncate(limit * 2);
             hits = ordered.into_iter().collect();
         }
     }
     let mut hits: Vec<_> = hits.into_values().collect();
-    hits.sort_by(|a, b| {
-        a.result
-            .score
-            .total_cmp(&b.result.score)
-            .then_with(|| b.result.date.cmp(&a.result.date))
-    });
+    hits.sort_unstable_by(compare_hits);
     hits.truncate(limit);
     Ok(hits)
 }

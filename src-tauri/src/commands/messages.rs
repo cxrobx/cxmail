@@ -1550,31 +1550,35 @@ pub async fn search_messages(
 fn merge_knowledge_results(
     mut results: Vec<db::search::SearchResult>,
     hits: Vec<db::knowledge::KnowledgeHit>,
-    limit: usize,
+    meaning_limit: usize,
 ) -> Vec<db::search::SearchResult> {
+    let mut added = 0;
     for hit in hits {
-        if let Some(existing) = results.iter_mut().find(|r| {
+        if results.iter().any(|r| {
             r.account_id == hit.result.account_id
                 && r.folder_name == hit.result.folder_name
                 && r.uid == hit.result.uid
         }) {
-            if hit.source != "Email" {
-                existing.snippet = hit.result.snippet;
-            }
-        } else {
-            results.push(hit.result);
+            continue;
         }
+        if added == meaning_limit { break; }
+        added += 1;
+        results.push(hit.result);
     }
-    let date_key = |s: &str| {
-        chrono::DateTime::parse_from_rfc3339(s)
-            .map(|d| d.timestamp()).ok()
-            .or_else(|| chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M:%S")
-                .ok().map(|d| d.and_utc().timestamp()))
-            .unwrap_or(i64::MIN)
-    };
-    results.sort_by(|a, b| date_key(&b.date).cmp(&date_key(&a.date)));
-    results.truncate(limit);
     results
+}
+
+fn lexical_mail_page(
+    conn: &rusqlite::Connection,
+    filters: &db::search::SearchFilters,
+    limit: u32,
+    offset: u32,
+) -> Result<Vec<db::search::SearchResult>, AppError> {
+    if crate::email::search_parse::requires_literal_match(filters.keywords.as_deref()) {
+        db::search::search(conn, filters, limit, offset, false)
+    } else {
+        db::knowledge::lexical_search(conn, filters, limit, offset, false)
+    }
 }
 
 /// One chip of the applied-filter row shown above search results.
@@ -1707,19 +1711,25 @@ pub async fn ai_search_messages(
     state: State<'_, AppState>,
     query: String,
     account_ids: Option<Vec<String>>,
+    keyword_only: Option<bool>,
 ) -> Result<AiSearchResponse, AppError> {
     use crate::email;
 
     let today = chrono::Local::now().date_naive();
     let parsed = email::search_parse::parse(&query, today);
     let mut filters = parsed.filters;
+    let keyword_only = keyword_only.unwrap_or(false);
 
     // The LLM adds value only for multi-word free text with no explicit
     // operators (an operator query means the user already speaks the syntax).
     let word_count = query.split_whitespace().count();
     let mut used_ai = false;
     let mut ai_failed = false;
-    if !parsed.found_operators && word_count >= 3 {
+    if !keyword_only
+        && !parsed.found_operators
+        && word_count >= 3
+        && !email::search_parse::requires_literal_match(filters.keywords.as_deref())
+    {
         if let Ok(client) = email::inference::InferenceClient::load() {
             match email::ai::parse_search_query(&client, &query).await {
                 Ok(llm) => {
@@ -1740,11 +1750,16 @@ pub async fn ai_search_messages(
 
     let results = {
         let conn = state.open_read_conn()?;
-        db::knowledge::lexical_search(&conn, &filters, 50, 0, false)?
+        lexical_mail_page(&conn, &filters, 50, 0)?
     };
-    let (hits, semantic_warning) =
-        super::intelligence::hybrid_hits(&state, &filters, !parsed.found_operators).await?;
-    let results = merge_knowledge_results(results, hits, 50);
+    let (results, semantic_warning) = if keyword_only {
+        (results, None)
+    } else {
+        let (hits, warning) = super::intelligence::semantic_hits(&state, &filters).await?;
+        // Keep the chronological keyword page intact for lexical load-more.
+        // Meaning-only matches are bounded and ranked by similarity below it.
+        (merge_knowledge_results(results, hits, 12), warning)
+    };
     Ok(AiSearchResponse {
         applied_filters: applied_filters_from(&filters),
         results,
@@ -1762,9 +1777,20 @@ pub async fn search_with_filters(
     filters: db::search::SearchFilters,
     limit: Option<u32>,
     offset: Option<u32>,
+    include_meaning: Option<bool>,
 ) -> Result<Vec<db::search::SearchResult>, AppError> {
-    let conn = state.open_read_conn()?;
-    db::knowledge::lexical_search(&conn,&filters,limit.unwrap_or(50).min(200),offset.unwrap_or(0),false)
+    let offset = offset.unwrap_or(0);
+    let results = lexical_mail_page(
+        &state.open_read_conn()?,
+        &filters,
+        limit.unwrap_or(50).min(200),
+        offset,
+    )?;
+    if offset == 0 && include_meaning.unwrap_or(false) {
+        let (hits, _) = super::intelligence::semantic_hits(&state, &filters).await?;
+        return Ok(merge_knowledge_results(results, hits, 12));
+    }
+    Ok(results)
 }
 
 /// Per-account cap on server-search hits ingested per query. The newest N

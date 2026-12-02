@@ -430,7 +430,9 @@ def hybrid_search(conn, query, account=None, cursor=None, keyword=False, client=
         hits, status = cached[3:]
     else:
         data = search_helper(query, account, keyword, client, generation)
-        hits = recent_search_results(data["results"][:1500])
+        hits = data["results"][:1500]
+        if data.get("newest") is not True:
+            hits = recent_search_results(hits)
         status = data.get("semantic_status", "unavailable")
         token = secrets.token_urlsafe(18)
         offset = 0
@@ -2071,7 +2073,7 @@ def index_search_loop():
                 raise ValueError("Invalid indexing helper response")
             if p.returncode:
                 sys.stderr.write("Local mail indexing unavailable: {}\n".format(str(result.get("error","helper failed"))[:240]))
-            elif result.get("pending", 0) > 0:
+            elif result.get("pending", 0) > 0 or result.get("repacking"):
                 delay = 5
             if result.get("embedded", 0):
                 sys.stderr.write("Mail indexing: {} passages, {} pending\n".format(result["embedded"], result["pending"]))

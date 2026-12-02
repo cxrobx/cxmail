@@ -320,7 +320,18 @@ pub async fn run_pass(state: &AppState, budget: Duration) -> Result<PassStats, A
     }
     if options.iter().any(|o| o.semantic_search) {
         match EmbeddingClient::load() {
-            Ok(client) => embed_backlog(state, &client, deadline, &mut stats).await?,
+            Ok(client) => {
+                embed_backlog(state, &client, deadline, &mut stats).await?;
+                let key = client.key();
+                while Instant::now() < deadline {
+                    let packed = {
+                        let conn = state.db.safe_lock();
+                        db::knowledge::repack_vectors(&conn, &key, 256)?
+                    };
+                    if packed < 256 { break; }
+                    tokio::task::yield_now().await;
+                }
+            }
             Err(e) => {
                 stats.failed += 1;
                 log::warn!("Semantic indexing unavailable: {e}");
@@ -427,12 +438,14 @@ async fn embed_backlog(
                 match client.embed(&texts).await {
                     Ok(vectors) => {
                         let c = state.db.safe_lock();
+                        let tx = c.unchecked_transaction()?;
                         for (chunk, v) in pending.iter().zip(vectors) {
-                            if db::knowledge::save_embedding(&c, chunk, &key, &v)? {
+                            if db::knowledge::save_embedding(&tx, chunk, &key, &v)? {
                                 stats.embedded += 1;
                                 settled += 1;
                             }
                         }
+                        tx.commit()?;
                     }
                     Err(e) => {
                         stats.failed += 1;
@@ -488,32 +501,25 @@ pub async fn dismiss_reply_suggestion(
     db::intelligence::dismiss_suggestion(&c, id)
 }
 
-/// Returns extra hits without changing keyword search availability. Explicit
-/// metadata filters and account scope apply inside both retrieval paths.
-pub async fn hybrid_hits(
+/// Adds meaning matches to an existing keyword and document search page.
+pub async fn semantic_hits(
     state: &AppState,
     filters: &db::search::SearchFilters,
-    semantic: bool,
 ) -> Result<(Vec<db::knowledge::KnowledgeHit>, Option<String>), AppError> {
-    retrieve_hits(|| state.open_read_conn(), filters, semantic).await
+    retrieve_semantic_hits(|| state.open_read_conn(), filters).await
 }
 
-async fn retrieve_hits(
+async fn retrieve_semantic_hits(
     open_read_conn: impl Fn() -> Result<rusqlite::Connection, AppError>,
     filters: &db::search::SearchFilters,
-    semantic: bool,
 ) -> Result<(Vec<db::knowledge::KnowledgeHit>, Option<String>), AppError> {
-    let mut hits = {
-        let c = open_read_conn()?;
-        db::knowledge::retrieve(&c, filters, None, 30)?
-    };
-    if !semantic
-        || filters
-            .keywords
-            .as_deref()
-            .is_none_or(|s| s.trim().is_empty())
+    if filters
+        .keywords
+        .as_deref()
+        .is_none_or(|s| s.trim().is_empty())
+        || email::search_parse::requires_literal_match(filters.keywords.as_deref())
     {
-        return Ok((hits, None));
+        return Ok((Vec::new(), None));
     }
     let available = {
         let c = open_read_conn()?;
@@ -529,12 +535,18 @@ async fn retrieve_hits(
         })
     };
     if !available {
-        return Ok((hits, None));
+        return Ok((Vec::new(), None));
     }
     let client = match EmbeddingClient::load() {
         Ok(c) => c,
-        Err(e) => return Ok((hits, Some(e.to_string()))),
+        Err(e) => return Ok((Vec::new(), Some(e.to_string()))),
     };
+    let key = client.key();
+    if filters.has_any_filter()
+        && !db::knowledge::has_semantic_candidates(&open_read_conn()?, filters, &key)?
+    {
+        return Ok((Vec::new(), None));
+    }
     let text = filters
         .keywords
         .as_ref()
@@ -542,15 +554,23 @@ async fn retrieve_hits(
         .chars()
         .take(1_600)
         .collect::<String>();
-    let vector = match client.embed_query(&[text]).await {
-        Ok(v) => v.into_iter().next().unwrap(),
-        Err(e) => return Ok((hits, Some(e.to_string()))),
-    };
-    let more = {
+    let vector =
+        match tokio::time::timeout(Duration::from_secs(12), client.embed_query(&[text])).await {
+            Ok(Ok(mut vectors)) => vectors.remove(0),
+            Ok(Err(e)) => return Ok((Vec::new(), Some(e.to_string()))),
+            Err(_) => return Ok((Vec::new(), Some("Meaning search timed out".into()))),
+        };
+    let hits = {
         let c = open_read_conn()?;
-        db::knowledge::retrieve(&c, filters, Some((&client.key(), &vector)), 30)?
+        db::knowledge::retrieve_semantic(
+            &c,
+            filters,
+            &key,
+            &vector,
+            client.minimum_similarity(),
+            50,
+        )?
     };
-    hits.extend(more.into_iter().filter(|h| h.result.score <= -client.minimum_similarity()));
     Ok((hits, None))
 }
 
@@ -584,7 +604,7 @@ pub async fn answer_mail(
     }
     let parsed = email::search_parse::parse(&query, chrono::Local::now().date_naive());
     let mut filters = parsed.filters;
-    if !parsed.found_operators {
+    if !parsed.found_operators && !email::search_parse::requires_literal_match(filters.keywords.as_deref()) {
         if let Ok(client) = email::inference::InferenceClient::load() {
             if let Ok(llm) = email::ai::parse_search_query(&client, &query).await {
                 super::messages::merge_llm_filters(&mut filters, llm);
@@ -592,7 +612,13 @@ pub async fn answer_mail(
         }
     }
     filters.account_ids = account_ids;
-    let (mut sources, warning) = retrieve_hits(&open_read_conn, &filters, true).await?;
+    let mut sources = if email::search_parse::requires_literal_match(filters.keywords.as_deref()) {
+        Vec::new()
+    } else {
+        db::knowledge::ranked_documents(&open_read_conn()?, &filters, 30)?
+    };
+    let (meaning, warning) = retrieve_semantic_hits(&open_read_conn, &filters).await?;
+    sources.extend(meaning);
     if sources.is_empty() {
         let results = {
             let c = open_read_conn()?;
