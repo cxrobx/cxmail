@@ -16,7 +16,7 @@ import CategoryTabs from "./CategoryTabs";
 import EmptyState from "@/components/shared/EmptyState";
 import LoadingSpinner from "@/components/shared/LoadingSpinner";
 import { groupMessagesByDate } from "@/lib/dateGroups";
-import { uidsForThreadAction } from "@/lib/threadActions";
+import { queueMessageAction } from "@/lib/messageActions";
 import { filtersFromChips, runServerSearch } from "@/lib/searchFilters";
 import { formatRelativeDate } from "@/lib/utils";
 import { openDraftForEdit } from "@/lib/draftCompose";
@@ -75,7 +75,7 @@ export default function MessageList() {
     setLoading,
     isSyncing,
     searchQuery,
-    searchResults,
+    searchResults: allSearchResults,
     clearSearch,
   } = useMailStore();
   const searchFilters = useMailStore((s) => s.searchFilters);
@@ -88,13 +88,13 @@ export default function MessageList() {
   const selectedAccountGroup = useMailStore((s) => s.selectedAccountGroup);
   const filterUnread = useMailStore((s) => s.filterUnread);
   const foldersByAccount = useMailStore((s) => s.foldersByAccount);
-  const pendingArchiveIds = useMailStore((s) => s.pendingArchiveIds);
-  const addPendingArchive = useMailStore((s) => s.addPendingArchive);
-  const removePendingArchive = useMailStore((s) => s.removePendingArchive);
+  const pendingMessageActionKeys = useMailStore((s) => s.pendingMessageActionKeys);
+  const searchResults = useMemo(() => allSearchResults.filter((result) =>
+    !pendingMessageActionKeys.has(messageSelectionKey(result.account_id, result.uid, result.folder_name)),
+  ), [allSearchResults, pendingMessageActionKeys]);
   const markMessageRead = useMailStore((s) => s.markMessageRead);
   const markMessageUnread = useMailStore((s) => s.markMessageUnread);
   const accounts = useAccountStore((s) => s.accounts);
-  const addToast = useUIStore((s) => s.addToast);
 
   // Stalled-conversation prompts, keyed by the row they attach to. Loaded once
   // per message-list refresh rather than per row: `list_nudges` is a single
@@ -350,42 +350,23 @@ export default function MessageList() {
   const visibleMessages = useMemo(() => {
     let list = messages;
     if (filterUnread) list = list.filter((m) => !m.is_read);
-    if (pendingArchiveIds.size > 0) {
+    if (pendingMessageActionKeys.size > 0) {
       list = list.filter((m) => {
         const aid = m.account_id ?? selectedAccountId;
         const fld = m.folder_name ?? selectedFolder ?? "INBOX";
-        return !pendingArchiveIds.has(messageSelectionKey(aid, m.uid, fld));
+        return !pendingMessageActionKeys.has(messageSelectionKey(aid, m.uid, fld));
       });
     }
     return list;
-  }, [messages, filterUnread, pendingArchiveIds, selectedAccountId, selectedFolder]);
+  }, [messages, filterUnread, pendingMessageActionKeys, selectedAccountId, selectedFolder]);
 
   const handleSwipeArchive = useCallback(
     (message: MessageSummary) => {
-      const aid = message.account_id ?? selectedAccountId;
-      const fld = message.folder_name ?? selectedFolder ?? "INBOX";
-      if (!aid) return;
-      const key = messageSelectionKey(aid, message.uid, fld);
-      addPendingArchive(key);
-      addToast({
-        message: "Archived",
-        type: "success",
-        duration: 5000,
-        action: {
-          label: "Undo",
-          onClick: () => removePendingArchive(key),
-        },
-        onExpire: () => {
-          removePendingArchive(key);
-          uidsForThreadAction(message, aid, fld)
-            .then((uids) =>
-              uids.length > 0 ? api.messages.archive(aid, fld, uids) : Promise.resolve(),
-            )
-            .catch((err) => console.error("[swipe-archive] IPC failed", err));
-        },
-      });
+      const accountId = message.account_id ?? selectedAccountId;
+      const folder = message.folder_name ?? selectedFolder ?? "INBOX";
+      if (accountId) queueMessageAction({ accountId, folder }, [message], "archive");
     },
-    [selectedAccountId, selectedFolder, addPendingArchive, removePendingArchive, addToast],
+    [selectedAccountId, selectedFolder],
   );
 
   const handleSwipeToggleRead = useCallback(
@@ -543,7 +524,7 @@ export default function MessageList() {
       try {
         const f = filtersFromChips(searchFilters);
         if (scopeIds) f.account_ids = scopeIds;
-        const offset = searchResults.filter((r) => !r.from_server && !r.semantic_match).length;
+        const offset = allSearchResults.filter((r) => !r.from_server && !r.semantic_match).length;
         const more = await api.messages.searchWithFilters(f, { offset });
         if (stillCurrent()) {
           if (more.length < 50) setSearchExhausted(true);

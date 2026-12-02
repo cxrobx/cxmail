@@ -1,11 +1,21 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { renderHook } from '@testing-library/react';
+import { act, renderHook } from '@testing-library/react';
 import { useKeyboardShortcuts } from '@/hooks/useKeyboardShortcuts';
-import { useMailStore } from '@/stores/mailStore';
+import { messageSelectionKey, useMailStore } from '@/stores/mailStore';
+import { useUIStore } from '@/stores/uiStore';
 import { api } from '@/lib/tauri';
 
 vi.mock('@/lib/tauri', () => ({
-  api: { messages: { toggleStar: vi.fn(() => Promise.resolve()), toggleMute: vi.fn(() => Promise.resolve()), togglePin: vi.fn(() => Promise.resolve()), delete: vi.fn(() => Promise.resolve()) } },
+  api: {
+    messages: {
+      archive: vi.fn(() => Promise.resolve()),
+      toggleStar: vi.fn(() => Promise.resolve()),
+      toggleMute: vi.fn(() => Promise.resolve()),
+      togglePin: vi.fn(() => Promise.resolve()),
+      delete: vi.fn(() => Promise.resolve()),
+    },
+    system: { logClientError: vi.fn() },
+  },
 }));
 
 const msg = { uid: 7, account_id: 'a', folder_name: 'INBOX', is_flagged: false, is_pinned: false };
@@ -15,7 +25,10 @@ beforeEach(() => {
   useMailStore.setState({
     selectedAccountId: 'a', selectedFolder: 'INBOX', selectedMessageUid: 7,
     selectedMessageAccountId: 'a', messages: [msg, { ...msg, uid: 8 }] as never,
+    selectedMessageFolder: null, searchQuery: null, searchResults: [],
+    pendingMessageActionKeys: new Set(),
   });
+  useUIStore.setState({ toasts: [] });
   editable = document.createElement('div');
   editable.contentEditable = 'true';
   // jsdom does not implement isContentEditable.
@@ -25,6 +38,40 @@ beforeEach(() => {
 afterEach(() => {
   editable.remove();
   vi.clearAllMocks();
+  vi.useRealTimers();
+});
+
+describe('archive and trash shortcuts', () => {
+  it('keeps the source mail in place when Undo cancels a keyboard archive', async () => {
+    vi.useFakeTimers();
+    setup();
+    act(() => { press(document.body, { key: 'e', metaKey: true }); });
+    const key = messageSelectionKey('a', 7, 'INBOX');
+    expect(useMailStore.getState().pendingMessageActionKeys.has(key)).toBe(true);
+    expect(useMailStore.getState().selectedMessageUid).toBe(8);
+    expect(api.messages.archive).not.toHaveBeenCalled();
+
+    const undo = useUIStore.getState().toasts[0].action;
+    expect(undo?.label).toBe('Undo');
+    act(() => undo?.onClick());
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+    expect(useMailStore.getState().pendingMessageActionKeys.has(key)).toBe(false);
+    expect(useMailStore.getState().messages[0].uid).toBe(7);
+    expect(api.messages.archive).not.toHaveBeenCalled();
+  });
+
+  it('uses the selected search result folder even if the notification is dismissed', async () => {
+    vi.useFakeTimers();
+    useMailStore.getState().setSearchResults('report', []);
+    useMailStore.getState().setSelectedMessage(7, 'a', 'Projects');
+    setup();
+    act(() => { press(document.body, { key: '#', shiftKey: true }); });
+    const toast = useUIStore.getState().toasts[0];
+    act(() => useUIStore.getState().removeToast(toast.id));
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+    expect(api.messages.delete).toHaveBeenCalledExactlyOnceWith('a', 'Projects', [7]);
+    expect(useMailStore.getState().messages[0].uid).toBe(7);
+  });
 });
 
 function press(target: EventTarget, init: KeyboardEventInit, preventFirst = false) {

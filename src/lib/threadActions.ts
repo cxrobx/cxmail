@@ -20,7 +20,8 @@ import type { MessageSummary } from "@/types/email";
  * than silently no-op'ing.
  */
 export async function uidsForThreadAction(
-  message: MessageSummary,
+  message: Pick<MessageSummary, "uid" | "thread_root_id" | "thread_count"> &
+    Partial<Pick<MessageSummary, "account_id" | "folder_name">>,
   fallbackAccountId: string,
   fallbackFolder: string,
 ): Promise<number[]> {

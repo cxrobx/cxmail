@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect } from "react";
 import { useUIStore } from "@/stores/uiStore";
 import type { Toast as ToastType } from "@/stores/uiStore";
 import { motion, AnimatePresence } from "framer-motion";
@@ -16,19 +16,15 @@ const ICON_COLORS = {
   info: "text-blue-400",
 } as const;
 
-function ToastItem({ toast, onDismiss }: { toast: ToastType; onDismiss: () => void }) {
-  const duration = toast.duration ?? (toast.action ? 6000 : 4000);
+function ToastItem({ toast, onDismiss }: { toast: ToastType; onDismiss: (id: string) => void }) {
+  const duration = toast.duration === undefined ? (toast.action ? 6000 : 4000) : toast.duration;
   const Icon = ICONS[toast.type];
-  const onExpireRef = useRef(toast.onExpire);
-  onExpireRef.current = toast.onExpire;
 
   useEffect(() => {
-    const timer = setTimeout(() => {
-      onExpireRef.current?.();
-      onDismiss();
-    }, duration);
+    if (duration === null) return;
+    const timer = setTimeout(() => onDismiss(toast.id), duration);
     return () => clearTimeout(timer);
-  }, [duration, onDismiss]);
+  }, [duration, onDismiss, toast.id]);
 
   return (
     <motion.div
@@ -40,12 +36,12 @@ function ToastItem({ toast, onDismiss }: { toast: ToastType; onDismiss: () => vo
     >
       <div className="flex items-center gap-3 rounded-lg border border-border bg-surface px-4 py-3 shadow-2xl">
         <Icon className={`h-4 w-4 shrink-0 ${ICON_COLORS[toast.type]}`} />
-        <span className="text-sm text-content">{toast.message}</span>
+        <span role={toast.type === "error" ? "alert" : "status"} className="text-sm text-content">{toast.message}</span>
         {toast.action && (
           <button
             onClick={() => {
               toast.action!.onClick();
-              onDismiss();
+              onDismiss(toast.id);
             }}
             className="shrink-0 rounded-md border border-[#555] px-3 py-1 text-xs font-medium text-content hover:bg-elevated"
           >
@@ -53,7 +49,8 @@ function ToastItem({ toast, onDismiss }: { toast: ToastType; onDismiss: () => vo
           </button>
         )}
         <button
-          onClick={onDismiss}
+          onClick={() => onDismiss(toast.id)}
+          aria-label="Dismiss notification"
           className="shrink-0 rounded p-1 text-content-muted hover:text-content"
         >
           <X className="h-3.5 w-3.5" />
@@ -74,7 +71,7 @@ export default function Toast() {
           <ToastItem
             key={toast.id}
             toast={toast}
-            onDismiss={() => removeToast(toast.id)}
+            onDismiss={removeToast}
           />
         ))}
       </AnimatePresence>

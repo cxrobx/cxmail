@@ -1,13 +1,13 @@
 import * as ContextMenu from "@radix-ui/react-context-menu";
 import { useEffect, useRef, useState } from "react";
-import { User, Bell, Users, Tag, Check, MailMinus, UserMinus, Sparkles, Clipboard, Trash2, Inbox, MessageSquare } from "lucide-react";
+import { User, Bell, Users, Tag, Check, MailMinus, UserMinus, Sparkles, Clipboard, Trash2, Inbox, Archive, MessageSquare } from "lucide-react";
 import { writeText as clipboardWriteText } from "@tauri-apps/plugin-clipboard-manager";
 import { cn } from "@/lib/utils";
 import { api } from "@/lib/tauri";
 import { messageSelectionKey, useMailStore } from "@/stores/mailStore";
 import { useChatStore } from "@/stores/chatStore";
 import { useUnsubscribe } from "@/hooks/useUnsubscribe";
-import { uidsForThreadAction } from "@/lib/threadActions";
+import { queueMessageAction } from "@/lib/messageActions";
 import type { MessageSummary, EmailCategory } from "@/types/email";
 
 // Module-level Option tracker. Window keydown for Option DOES fire on this
@@ -65,7 +65,6 @@ export default function EmailContextMenu({ message, children, triggerClassName =
   const updateMessageCategory = useMailStore((s) => s.updateMessageCategory);
   const updateMessagesCategory = useMailStore((s) => s.updateMessagesCategory);
   const setCategoryCounts = useMailStore((s) => s.setCategoryCounts);
-  const removeMessages = useMailStore((s) => s.removeMessages);
 
   const { handleUnsubscribeResult, addToast } = useUnsubscribe();
 
@@ -195,57 +194,10 @@ export default function EmailContextMenu({ message, children, triggerClassName =
     }
   };
 
-  const handleDelete = async () => {
-    if (!accountId) return;
-    const targets = isMultiSelect
-      ? sameAccountSelection
-      : [message];
-    const keys = new Set(
-      targets.map((t) => messageSelectionKey(t.account_id ?? accountId, t.uid, t.folder_name ?? folder)),
-    );
-    removeMessages(keys);
-
-    const uidSet = new Set<number>();
-    await Promise.all(
-      targets.map(async (t) => {
-        const expanded = await uidsForThreadAction(t, accountId, folder);
-        for (const u of expanded) uidSet.add(u);
-      }),
-    );
-    const uids = Array.from(uidSet);
-    if (uids.length === 0) return;
-    try {
-      await api.messages.delete(accountId, folder, uids);
-    } catch (e) {
-      console.error("Failed to delete:", e);
-      addToast({ message: "Failed to move to Trash", type: "error" });
-    }
-  };
-
-  const handleMoveToInbox = async () => {
+  const handleMessageAction = (action: "archive" | "trash" | "inbox") => {
     if (!accountId) return;
     const targets = isMultiSelect ? sameAccountSelection : [message];
-    const keys = new Set(
-      targets.map((t) => messageSelectionKey(t.account_id ?? accountId, t.uid, t.folder_name ?? folder)),
-    );
-    removeMessages(keys);
-
-    // No thread expansion: in Gmail's All Mail a thread includes your own
-    // sent replies — expanding would move those into the Inbox too.
-    const uids = targets.map((t) => t.uid);
-    try {
-      // Gmail supports UID MOVE (RFC 6851), so move_message never hits its
-      // COPY+\Deleted+EXPUNGE fallback — expunging from All Mail would
-      // trash the message instead of unarchiving it.
-      await api.messages.move(accountId, folder, uids, "INBOX");
-      addToast({
-        message: uids.length > 1 ? `Moved ${uids.length} to Inbox` : "Moved to Inbox",
-        type: "success",
-      });
-    } catch (e) {
-      console.error("Failed to move to Inbox:", e);
-      addToast({ message: "Failed to move to Inbox", type: "error" });
-    }
+    queueMessageAction({ accountId, folder }, targets, action);
   };
 
   const handleCategoryChange = async (category: EmailCategory) => {
@@ -383,7 +335,7 @@ export default function EmailContextMenu({ message, children, triggerClassName =
           <ContextMenu.Separator className="my-1 h-px bg-border" />
           {isArchiveFolder && (
             <ContextMenu.Item
-              onSelect={handleMoveToInbox}
+              onSelect={() => handleMessageAction("inbox")}
               disabled={!accountId}
               className={cn(
                 "flex w-full cursor-pointer items-center gap-2.5 rounded-md px-2 py-2 text-left text-sm outline-none",
@@ -400,8 +352,17 @@ export default function EmailContextMenu({ message, children, triggerClassName =
               </span>
             </ContextMenu.Item>
           )}
+          {!isArchiveFolder && accountId && (
+            <ContextMenu.Item
+              onSelect={() => handleMessageAction("archive")}
+              className="flex w-full cursor-pointer items-center gap-2.5 rounded-md px-2 py-2 text-left text-sm text-content-secondary outline-none hover:bg-surface hover:text-content"
+            >
+              <Archive className="h-4 w-4 shrink-0" />
+              <span className="flex-1">{isMultiSelect ? `Archive ${sameAccountSelection.length} messages` : "Archive"}</span>
+            </ContextMenu.Item>
+          )}
           <ContextMenu.Item
-            onSelect={handleDelete}
+            onSelect={() => handleMessageAction("trash")}
             disabled={!accountId}
             className={cn(
               "flex w-full cursor-pointer items-center gap-2.5 rounded-md px-2 py-2 text-left text-sm outline-none",

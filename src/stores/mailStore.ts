@@ -129,9 +129,8 @@ interface MailState {
   clearInlineCompose: () => void;
   markMessageRead: (uid: number, accountId?: string | null) => void;
   markMessageUnread: (uid: number, accountId?: string | null) => void;
-  pendingArchiveIds: Set<string>;
-  addPendingArchive: (key: string) => void;
-  removePendingArchive: (key: string) => void;
+  pendingMessageActionKeys: Set<string>;
+  setPendingMessageActions: (keys: Set<string>, pending: boolean) => void;
   toggleMessagePin: (uid: number, accountId?: string | null) => void;
   toggleMessageMute: (uid: number, accountId?: string | null) => void;
   updateMessageCategory: (uid: number, category: EmailCategory, accountId?: string | null) => void;
@@ -195,7 +194,7 @@ export const useMailStore = create<MailState>((set, get) => ({
   syncError: null,
   accountsNeedingReauth: [],
   syncHealthByAccount: {},
-  pendingArchiveIds: new Set(),
+  pendingMessageActionKeys: new Set(),
   unsubscribedSenders: new Set(),
   setUnsubscribedSenders: (emails) =>
     set({ unsubscribedSenders: new Set(emails.map((e) => e.toLowerCase())) }),
@@ -432,19 +431,14 @@ export const useMailStore = create<MailState>((set, get) => ({
           : m
       ),
     })),
-  addPendingArchive: (key) =>
+  setPendingMessageActions: (keys, pending) =>
     set((state) => {
-      if (state.pendingArchiveIds.has(key)) return {};
-      const next = new Set(state.pendingArchiveIds);
-      next.add(key);
-      return { pendingArchiveIds: next };
-    }),
-  removePendingArchive: (key) =>
-    set((state) => {
-      if (!state.pendingArchiveIds.has(key)) return {};
-      const next = new Set(state.pendingArchiveIds);
-      next.delete(key);
-      return { pendingArchiveIds: next };
+      const next = new Set(state.pendingMessageActionKeys);
+      for (const key of keys) {
+        if (pending) next.add(key);
+        else next.delete(key);
+      }
+      return { pendingMessageActionKeys: next };
     }),
   toggleMessagePin: (uid, accountId) =>
     set((state) => ({
@@ -506,8 +500,8 @@ export const useMailStore = create<MailState>((set, get) => ({
       }
       const selectedAccountId =
         state.selectedMessageAccountId ?? (!state.isUnifiedInbox ? state.selectedAccountId : null);
-      const selectedFolder =
-        state.isUnifiedInbox || state.selectedGroupId !== null ? "INBOX" : state.selectedFolder;
+      const selectedFolder = state.selectedMessageFolder
+        ?? (state.isUnifiedInbox || state.selectedGroupId !== null ? "INBOX" : state.selectedFolder);
       const selectedKey = state.selectedMessageUid !== null
         ? messageSelectionKey(selectedAccountId, state.selectedMessageUid, selectedFolder)
         : null;
@@ -516,10 +510,11 @@ export const useMailStore = create<MailState>((set, get) => ({
       for (const k of keys) nextMulti.delete(k);
       return {
         messages: state.messages.filter((m) => !drop(m)),
+        searchResults: state.searchResults.filter((m) => !keys.has(messageSelectionKey(m.account_id, m.uid, m.folder_name))),
         messageCache: nextCache,
         selectedMessageUids: nextMulti,
         ...(clearSelection
-          ? { selectedMessageUid: null, selectedMessageAccountId: null }
+          ? { selectedMessageUid: null, selectedMessageAccountId: null, selectedMessageFolder: null }
           : {}),
       };
     }),

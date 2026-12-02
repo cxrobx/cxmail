@@ -1,5 +1,5 @@
 import { useEffect, useState, useRef, useCallback, useMemo } from "react";
-import { messageSelectionKey, useMailStore } from "@/stores/mailStore";
+import { useMailStore } from "@/stores/mailStore";
 import { useWindowStore } from "@/stores/windowStore";
 import { useAccountStore } from "@/stores/accountStore";
 import { api } from "@/lib/tauri";
@@ -13,7 +13,7 @@ import EmptyState from "@/components/shared/EmptyState";
 import LoadingSpinner from "@/components/shared/LoadingSpinner";
 import ThreadMessageCard from "./ThreadMessageCard";
 import type { MessageDetail, MessageSummary, OutgoingEmail, SavedDraftRef } from "@/types/email";
-import { Mail, Reply, ReplyAll, Forward, Clock, MailMinus, MailX, CheckSquare, Trash2 } from "lucide-react";
+import { Mail, Reply, ReplyAll, Forward, Clock, MailMinus, MailX, CheckSquare, Trash2, Archive } from "lucide-react";
 import SnoozePopover from "./SnoozePopover";
 import AISummary from "./AISummary";
 import SmartReplies from "./SmartReplies";
@@ -22,7 +22,7 @@ import CalendarEventCard from "./CalendarEventCard";
 import RecipientLines from "./RecipientLines";
 import TrackingBadge from "./TrackingBadge";
 import { useUnsubscribe } from "@/hooks/useUnsubscribe";
-import { uidsForThreadAction } from "@/lib/threadActions";
+import { archiveMessage, deleteMessage } from "@/lib/messageActions";
 import { isDraftFolder } from "@/lib/draftFolder";
 import { openDraftForEdit } from "@/lib/draftCompose";
 
@@ -45,7 +45,6 @@ export default function ReadingPane() {
     markMessageRead,
     setSelectedMessage,
     unsubscribedSenders,
-    removeMessages,
     inlineComposeTarget,
     inlineComposeProps,
     setInlineCompose,
@@ -407,52 +406,13 @@ export default function ReadingPane() {
     return () => window.removeEventListener("cxmail:compose-reply", handleReply);
   }, []);
 
-  // Delete the currently-displayed thread. Fans out to every member in the
-  // displayed folder (Gmail behavior). The list update + selection move
-  // happen synchronously for a snappy UI; the delete IPC runs after the
-  // thread-uid lookup resolves.
-  const deleteSelectedThread = useCallback(async () => {
-    if (!resolvedAccountId || !resolvedFolder || !selectedMessageUid) return;
-    const acct = resolvedAccountId;
-    const fld = resolvedFolder;
-    const uid = selectedMessageUid;
-
-    const idx = messages.findIndex(
-      (m) =>
-        m.uid === uid
-        && (!selectedMessageAccountId || m.account_id === selectedMessageAccountId)
-        && (m.folder_name ?? fld) === fld,
-    );
-    const target = messages[idx];
-    const next = messages[idx + 1] || messages[idx - 1];
-
-    // Snap the list/selection forward immediately.
-    if (target) {
-      removeMessages(
-        new Set([
-          messageSelectionKey(target.account_id ?? acct, target.uid, target.folder_name ?? fld),
-        ]),
-      );
-    }
-    setSelectedMessage(next?.uid ?? null, next?.account_id);
-
-    try {
-      const uids = target
-        ? await uidsForThreadAction(target, acct, fld)
-        : [uid];
-      await api.messages.delete(acct, fld, uids);
-    } catch (e) {
-      console.error("Failed to delete thread:", e);
-    }
-  }, [
-    resolvedAccountId,
-    resolvedFolder,
-    selectedMessageUid,
-    selectedMessageAccountId,
-    messages,
-    removeMessages,
-    setSelectedMessage,
-  ]);
+  const actOnSelectedThread = (action: typeof archiveMessage) => {
+    if (!resolvedAccountId || !resolvedFolder || selectedMessageUid === null) return;
+    action({ accountId: resolvedAccountId, folder: resolvedFolder, uid: selectedMessageUid });
+  };
+  const inArchive = resolvedAccountId && foldersByAccount[resolvedAccountId]?.some(
+    (folder) => folder.name === resolvedFolder && folder.folder_type === "archive",
+  );
 
   // Build the props payload for a new compose targeting the current thread.
   // Used for both inline reply and pop-out floating handoff.
@@ -686,7 +646,7 @@ export default function ReadingPane() {
                       postAction: {
                         label: "Move to Trash",
                         onClick: () => {
-                          void deleteSelectedThread();
+                          actOnSelectedThread(deleteMessage);
                         },
                       },
                       accountId: resolvedAccountId,
@@ -705,9 +665,19 @@ export default function ReadingPane() {
                 <MailMinus className="h-4 w-4" />
               </button>
             )}
+            {resolvedAccountId && resolvedFolder && selectedMessageUid && !inArchive && (
+              <button
+                onClick={() => actOnSelectedThread(archiveMessage)}
+                className="rounded p-1.5 text-content-secondary hover:bg-surface hover:text-content"
+                title="Archive"
+                aria-label="Archive"
+              >
+                <Archive className="h-4 w-4" />
+              </button>
+            )}
             {resolvedAccountId && resolvedFolder && selectedMessageUid && (
               <button
-                onClick={() => void deleteSelectedThread()}
+                onClick={() => actOnSelectedThread(deleteMessage)}
                 className="rounded p-1.5 text-content-secondary hover:bg-surface hover:text-content"
                 title="Move to Trash"
               >

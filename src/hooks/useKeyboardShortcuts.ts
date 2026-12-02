@@ -3,7 +3,7 @@ import { messageSelectionKey, useMailStore } from "@/stores/mailStore";
 import { useUIStore } from "@/stores/uiStore";
 import { useChatStore } from "@/stores/chatStore";
 import { api } from "@/lib/tauri";
-import { uidsForThreadAction } from "@/lib/threadActions";
+import { archiveMessage, deleteMessage } from "@/lib/messageActions";
 
 interface ShortcutHandlers {
   onCommandPalette: () => void;
@@ -16,12 +16,12 @@ export function useKeyboardShortcuts({ onCommandPalette, onShortcutSheet }: Shor
     selectedFolder,
     selectedMessageUid,
     selectedMessageAccountId,
+    selectedMessageFolder,
     messages,
     setSelectedMessage,
     setComposing,
     toggleMessagePin,
     toggleMessageMute,
-    removeMessages,
   } = useMailStore();
   const { toggleSidebar } = useUIStore();
 
@@ -34,7 +34,7 @@ export function useKeyboardShortcuts({ onCommandPalette, onShortcutSheet }: Shor
       );
       const actionAccountId = selectedMessageAccountId ?? selectedAccountId;
       const actionFolder =
-        selectedFolder ?? (selectedMessageAccountId ? "INBOX" : null);
+        selectedMessageFolder ?? selectedFolder ?? (selectedMessageAccountId ? "INBOX" : null);
 
       // Don't trigger in input/textarea/contenteditable
       const target = e.target as HTMLElement;
@@ -105,95 +105,39 @@ export function useKeyboardShortcuts({ onCommandPalette, onShortcutSheet }: Shor
       // j/k — navigate messages
       if (e.key === "j" || e.key === "k") {
         e.preventDefault();
-        if (messages.length === 0) return;
-        const currentIdx = messages.findIndex(
+        const { pendingMessageActionKeys } = useMailStore.getState();
+        const navigable = messages.filter((message) => !pendingMessageActionKeys.has(
+          messageSelectionKey(message.account_id ?? selectedAccountId, message.uid, message.folder_name ?? selectedFolder),
+        ));
+        if (navigable.length === 0) return;
+        const currentIdx = navigable.findIndex(
           (m) =>
             m.uid === selectedMessageUid
             && (!selectedMessageAccountId || m.account_id === selectedMessageAccountId),
         );
         if (e.key === "j") {
-          const next = Math.min(currentIdx + 1, messages.length - 1);
-          setSelectedMessage(messages[next].uid, messages[next].account_id);
+          const next = Math.min(currentIdx + 1, navigable.length - 1);
+          setSelectedMessage(navigable[next].uid, navigable[next].account_id);
         } else {
           const prev = Math.max(currentIdx - 1, 0);
-          setSelectedMessage(messages[prev].uid, messages[prev].account_id);
+          setSelectedMessage(navigable[prev].uid, navigable[prev].account_id);
         }
         return;
       }
 
-      // ⌘E — archive (whole thread within this folder). Deliberately NOT a
-      // bare key: a stray "e" press used to silently archive mail. Excluded
-      // from inputs so ⌘E while typing in search can't archive the selection.
-      // NOTE: src/lib/messageActions.ts copies this optimistic-removal
-      // pattern for the command palette — keep the two in lockstep.
-      if (
-        e.key === "e"
-        && (e.metaKey || e.ctrlKey)
-        && !inEditable
-        && actionAccountId && actionFolder && selectedMessageUid
-      ) {
-        e.preventDefault();
-        const idx = messages.findIndex(
-          (m) =>
-            m.uid === selectedMessageUid
-            && (!selectedMessageAccountId || m.account_id === selectedMessageAccountId),
-        );
-        const target = messages[idx];
-        const next = messages[idx + 1] || messages[idx - 1];
-        if (target) {
-          removeMessages(
-            new Set([
-              messageSelectionKey(
-                target.account_id ?? actionAccountId,
-                target.uid,
-                target.folder_name ?? actionFolder,
-              ),
-            ]),
-          );
+      // Archive and Trash share the same Undo window as the reader and list.
+      if (actionAccountId && actionFolder && selectedMessageUid !== null) {
+        const context = { accountId: actionAccountId, folder: actionFolder, uid: selectedMessageUid };
+        if (e.key === "e" && !e.repeat && (e.metaKey || e.ctrlKey)) {
+          e.preventDefault();
+          archiveMessage(context);
+          return;
         }
-        setSelectedMessage(next?.uid ?? null, next?.account_id);
-        const uidSrc = target ?? null;
-        if (uidSrc) {
-          uidsForThreadAction(uidSrc, actionAccountId, actionFolder)
-            .then((uids) =>
-              api.messages.archive(actionAccountId, actionFolder, uids),
-            )
-            .catch(console.error);
-        } else {
-          api.messages
-            .archive(actionAccountId, actionFolder, [selectedMessageUid])
-            .catch(console.error);
+        if (e.key === "#" && !e.repeat) {
+          e.preventDefault();
+          deleteMessage(context);
+          return;
         }
-        return;
-      }
-
-      // # — delete (whole thread within this folder)
-      if (e.key === "#" && actionAccountId && actionFolder && selectedMessageUid) {
-        e.preventDefault();
-        const idx = messages.findIndex(
-          (m) =>
-            m.uid === selectedMessageUid
-            && (!selectedMessageAccountId || m.account_id === selectedMessageAccountId),
-        );
-        const target = messages[idx];
-        const next = messages[idx + 1] || messages[idx - 1];
-        if (target) {
-          removeMessages(new Set([messageSelectionKey(target.account_id ?? actionAccountId, target.uid, target.folder_name ?? actionFolder)]));
-        }
-        setSelectedMessage(next?.uid ?? null, next?.account_id);
-        const uidSrc = target ?? null;
-        if (uidSrc) {
-          uidsForThreadAction(uidSrc, actionAccountId, actionFolder)
-            .then((uids) =>
-              api.messages.delete(actionAccountId, actionFolder, uids),
-            )
-            .catch(console.error);
-        } else {
-          api.messages
-            .delete(actionAccountId, actionFolder, [selectedMessageUid])
-            .catch(console.error);
-        }
-        return;
       }
 
       // r — reply to message
@@ -272,14 +216,14 @@ export function useKeyboardShortcuts({ onCommandPalette, onShortcutSheet }: Shor
       selectedFolder,
       selectedMessageUid,
       selectedMessageAccountId,
+      selectedMessageFolder,
       messages,
       setSelectedMessage,
       setComposing,
       toggleSidebar,
       toggleMessagePin,
       toggleMessageMute,
-      removeMessages,
-      onCommandPalette,
+        onCommandPalette,
       onShortcutSheet,
     ]
   );

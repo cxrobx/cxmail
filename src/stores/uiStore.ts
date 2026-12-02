@@ -467,9 +467,8 @@ export interface Toast {
   message: string;
   type: "success" | "error" | "info";
   action?: { label: string; onClick: () => void };
-  duration?: number;
-  /** Fires only when the duration timer elapses — not on action click or manual dismiss. */
-  onExpire?: () => void;
+  /** null keeps a toast visible until its owner or the user dismisses it. */
+  duration?: number | null;
 }
 
 interface UIState {
@@ -530,7 +529,7 @@ interface UIState {
   setLastFromAccountId: (id: string) => void;
   addRecentSearch: (query: string) => void;
   addRecentCommand: (id: string) => void;
-  addToast: (toast: Omit<Toast, "id">) => void;
+  addToast: (toast: Omit<Toast, "id">) => string;
   removeToast: (id: string) => void;
 }
 
@@ -621,10 +620,11 @@ export const useUIStore = create<UIState>()(
         set((state) => ({
           recentCommandIds: [id, ...state.recentCommandIds.filter((c) => c !== id)].slice(0, 8),
         })),
-      addToast: (toast) =>
-        set((state) => ({
-          toasts: [...state.toasts, { ...toast, id: crypto.randomUUID() }],
-        })),
+      addToast: (toast) => {
+        const id = crypto.randomUUID();
+        set((state) => ({ toasts: [...state.toasts, { ...toast, id }] }));
+        return id;
+      },
       removeToast: (id) =>
         set((state) => ({
           toasts: state.toasts.filter((t) => t.id !== id),

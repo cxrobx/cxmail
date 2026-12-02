@@ -112,7 +112,7 @@ export default function CommandPalette({ open, onClose }: CommandPaletteProps) {
 
     // Message actions for the selected message — rendered first. Target
     // resolution deliberately diverges from useKeyboardShortcuts by preferring
-    // selectedMessageFolder (search results span folders; the hook doesn't).
+    // selectedMessageFolder (search results span folders).
     const actionAccountId = selectedMessageAccountId ?? selectedAccountId;
     const actionFolder =
       selectedMessageFolder ?? selectedFolder ?? (selectedMessageAccountId ? "INBOX" : null);
@@ -126,7 +126,7 @@ export default function CommandPalette({ open, onClose }: CommandPaletteProps) {
       const uid = selectedMessageUid;
       const acct = actionAccountId;
       const folder = actionFolder;
-      const ctx = { accountId: acct, folder, uid, selectedMessageAccountId };
+      const ctx = { accountId: acct, folder, uid };
 
       cmds.push({
         id: "msg-reply",
