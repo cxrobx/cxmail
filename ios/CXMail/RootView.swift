@@ -336,7 +336,7 @@ struct MailboxView: View {
                             store.unavailableDraft = nil
                             if tab == .drafts && !split { store.review = message.ref }
                             else { store.selected = message.ref }
-                        } label: { MessageRow(message: message, sent: tab == .sent) }
+                        } label: { MessageRow(message: message, sent: tab == .sent, accountLabel: accountLabel(for: message)) }
                         .buttonStyle(.plain)
                         .listRowBackground(store.selected == message.ref && split ? Color.accentColor.opacity(0.14) : Color.clear)
                         .listRowInsets(.init(top: 0, leading: 16, bottom: 0, trailing: 16))
@@ -423,40 +423,33 @@ struct MailboxView: View {
     }
     private var mailboxControls: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 8) {
-                Menu {
-                    Picker("Account", selection: $store.account) {
-                        Text("All accounts").tag("")
-                        ForEach(store.snapshot.accounts) { Text($0.email).tag($0.id) }
-                    }
-                } label: {
-                    HStack(spacing: 8) {
-                        Image(systemName: "tray.2")
-                        Text(store.snapshot.accounts.first(where: { $0.id == store.account })?.email ?? "All accounts").lineLimit(1)
-                        Image(systemName: "chevron.down").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
-                    }.font(.subheadline.weight(.medium)).frame(minHeight: 44)
-                }.accessibilityLabel("Choose account").accessibilityIdentifier("accountMenu")
-                Spacer(minLength: 0)
+            HStack(spacing: 0) {
+                MailAccountTabs(accounts: store.snapshot.accounts, selected: store.account) { account in
+                    store.account = account
+                    store.selected = nil
+                }
                 campaignsButton
-                Button { settings = true } label: { Image(systemName: "gearshape").frame(minWidth: 44, minHeight: 44) }.accessibilityLabel("Settings")
-            }.padding(.leading, 16).padding(.trailing, 4)
+                Button { settings = true } label: {
+                    Image(systemName: "gearshape").frame(width: 44, height: 44).contentShape(Rectangle())
+                }.accessibilityLabel("Settings")
+            }.padding(.trailing, 4)
             if tab == .inbox {
                 ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 20) {
+                    HStack(spacing: 6) {
                         ForEach(categories, id: \.self) { category in
                             Button { store.category = category } label: {
                                 Text(category.capitalized)
                                     .font(.footnote.weight(store.category == category ? .semibold : .regular))
-                                    .frame(minHeight: 44)
-                                    .overlay(alignment: .bottom) {
-                                        if store.category == category { Capsule().fill(Color.accentColor).frame(height: 2).padding(.bottom, 4) }
-                                    }
+                                    .padding(.horizontal, 9).padding(.vertical, 5)
+                                    .background(store.category == category ? Color.accentColor.opacity(0.12) : .clear, in: Capsule())
+                                    .frame(minWidth: 44, minHeight: 44)
+                                    .contentShape(Rectangle())
                             }.foregroundStyle(store.category == category ? Color.accentColor : .secondary)
                                 .accessibilityAddTraits(store.category == category ? .isSelected : [])
                                 .accessibilityIdentifier("inboxFilter-\(category)")
                         }
                     }
-                }.contentMargins(.horizontal, 16, for: .scrollContent)
+                }.contentMargins(.horizontal, 8, for: .scrollContent)
             }
             if tab == .needsYou {
                 Menu {
@@ -499,6 +492,11 @@ struct MailboxView: View {
         .accessibilityValue(count > 0 ? "\(count) need\(count == 1 ? "s" : "") attention" : "")
         .accessibilityIdentifier("campaigns")
     }
+    private func accountLabel(for message: MailMessage) -> String? {
+        guard store.account.isEmpty,
+              let account = store.snapshot.accounts.first(where: { $0.id == message.account }) else { return nil }
+        return MailAccountTabs.displayName(for: account, in: store.snapshot.accounts)
+    }
     static let placeholder = MailMessage(account: "", folder: "", uid: 0, subject: "A note about next week", fromName: "Your correspondent", date: "", snippet: "A preview of your message will appear here.", read: false, starred: false, attachments: false)
 }
 
@@ -533,6 +531,8 @@ struct MailSearch: ViewModifier {
 struct MessageRow: View {
     let message: MailMessage
     let sent: Bool
+    var accountLabel: String? = nil
+
     var body: some View {
         HStack(alignment: .top, spacing: 8) {
             Circle().fill(message.read ? Color.clear : Color.accentColor).frame(width: 6, height: 6).padding(.top, 6)
@@ -542,6 +542,12 @@ struct MessageRow: View {
                         .font(.subheadline.weight(.semibold)).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
                     if message.starred { Image(systemName: "star.fill").font(.caption2).foregroundStyle(.orange).accessibilityLabel("Starred") }
                     if message.attachments { Image(systemName: "paperclip").font(.caption2).foregroundStyle(.secondary).accessibilityLabel("Has attachments") }
+                    if let accountLabel {
+                        Text(accountLabel).font(.caption2.weight(.medium)).foregroundStyle(.secondary)
+                            .lineLimit(1).truncationMode(.middle)
+                            .frame(maxWidth: 84, alignment: .trailing).fixedSize(horizontal: true, vertical: false)
+                            .accessibilityLabel("Account \(accountLabel)")
+                    }
                     if let date = message.timestamp { Text(date, format: .dateTime.month(.abbreviated).day()).font(.caption2).foregroundStyle(.secondary).monospacedDigit().fixedSize() }
                 }
                 Text(message.subject).font(.subheadline.weight(message.read ? .regular : .semibold)).lineLimit(2)

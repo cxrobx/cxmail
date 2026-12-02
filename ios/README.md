@@ -82,6 +82,10 @@ floating action capsules; earlier systems use a material fallback. The list is
 dense and unboxed. The icon uses the actual desktop CXMail artwork, adapted to
 the opaque iOS mask by `scripts/icon.swift`.
 
+The account strip switches between All and individual accounts across mail
+tabs and search. Inbox filters include Unread and Starred. All-account rows
+identify their receiving account.
+
 ## Appearance
 
 Settings → Appearance offers System, Light and Dark. The choice applies immediately

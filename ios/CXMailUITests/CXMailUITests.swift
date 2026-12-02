@@ -826,6 +826,25 @@ final class CXMailUITests: XCTestCase {
         app.terminate(); launch(["--empty"])
         XCTAssertTrue(app.staticTexts["You’re all caught up"].waitForExistence(timeout: 10)); capture("Empty inbox")
     }
+    func testAccountStripChangesScope() {
+        XCUIDevice.shared.orientation = .portrait
+        launch()
+        let all = app.buttons["accountTab-all"]
+        let work = app.buttons["accountTab-work"]
+        let personal = app.buttons["accountTab-personal"]
+        XCTAssertTrue(work.waitForExistence(timeout: 10))
+        XCTAssertLessThan(all.frame.minX, work.frame.minX)
+        XCTAssertEqual(work.label, "me@example.com")
+        XCTAssertTrue(app.buttons["message-10"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["message-10"].label.contains("Work"))
+        let accountTabs = app.descendants(matching: .any)["accountTabs"].firstMatch
+        if !personal.isHittable { accountTabs.swipeLeft() }
+        personal.tap()
+        XCTAssertTrue(app.staticTexts["You’re all caught up"].waitForExistence(timeout: 10))
+        if !all.isHittable { accountTabs.swipeRight() }
+        all.tap()
+        XCTAssertTrue(app.buttons["message-10"].waitForExistence(timeout: 10))
+    }
     func testOpenWideReaderKeepsInboxAndRespectsSafeArea() {
         XCUIDevice.shared.orientation = .landscapeLeft
         launch()

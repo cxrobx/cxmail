@@ -6,6 +6,11 @@ struct MailAccount: Codable, Identifiable, Hashable {
     let name: String?
     let color: String?
     let hidden: Bool
+
+    var shortLabel: String {
+        if let name = name?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty, name != email { return name }
+        return email.split(separator: "@", maxSplits: 1).dropFirst().first.map(String.init) ?? email
+    }
 }
 
 struct MailAddress: Codable, Hashable {
