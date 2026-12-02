@@ -13,6 +13,8 @@
 //!   cxmail-mcp remote chat [<account_id> <folder> <uid>] [--model <id>]
 //!                            CXMail Remote's chat: the desktop chat panel's
 //!                            launch and permission gate over JSON lines.
+//!   cxmail-mcp voice-export <out.jsonl>
+//!                            Reconcile and export the local voice dataset.
 //! Register with Claude Code via the repo-root `.mcp.json`:
 //!   { "mcpServers": { "cxmail": { "command": "./src-tauri/target/release/cxmail-mcp" } } }
 //! or globally with: claude mcp add cxmail /abs/path/to/cxmail-mcp
@@ -20,6 +22,53 @@
 
 use cxmail_lib::mcp::server::CxMailMcp;
 use rmcp::{transport::stdio, ServiceExt};
+
+fn voice_export(db_path: &std::path::Path, output: &std::path::Path) -> anyhow::Result<()> {
+    use cxmail_lib::db::{schema, voice_origins};
+    use std::io::{BufWriter, Write};
+    #[cfg(unix)]
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let conn = rusqlite::Connection::open_with_flags(
+        db_path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE,
+    )?;
+    conn.busy_timeout(std::time::Duration::from_secs(5))?;
+    schema::initialize(&conn)?;
+    let stats = voice_origins::reconcile(&conn)?;
+    let mut stmt = conn.prepare(
+        "SELECT account_id, recipient_email, created_at, similarity, ai_draft, sent_body,
+                COALESCE(source, 'assist')
+         FROM ai_draft_edits ORDER BY id",
+    )?;
+    let mut rows = stmt.query([])?;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    options.mode(0o600);
+    let mut writer = BufWriter::new(options.open(output)?);
+    let mut count = 0;
+    while let Some(row) = rows.next()? {
+        let entry = serde_json::json!({
+            "account_id": row.get::<_, String>(0)?,
+            "recipient_email": row.get::<_, Option<String>>(1)?,
+            "created_at": row.get::<_, String>(2)?,
+            "similarity": row.get::<_, f64>(3)?,
+            "ai_draft": row.get::<_, String>(4)?,
+            "sent_body": row.get::<_, String>(5)?,
+            "source": row.get::<_, String>(6)?,
+        });
+        serde_json::to_writer(&mut writer, &entry)?;
+        writer.write_all(b"\n")?;
+        count += 1;
+    }
+    writer.flush()?;
+    eprintln!(
+        "matched={} waiting_for_body={} unmatched={} exported={count}",
+        stats.matched, stats.waiting_for_body, stats.unmatched
+    );
+    Ok(())
+}
 
 /// Parse `--http <port>` / `--http=<port>`. Anything else (including no args)
 /// means stdio, exactly as before the flag existed.
@@ -63,6 +112,12 @@ async fn main() -> anyhow::Result<()> {
         .join("com.cxmail.app")
         .join("cxmail.db");
 
+    let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(String::as_str) == Some("voice-export") {
+        anyhow::ensure!(args.len() == 3, "usage: cxmail-mcp voice-export <out.jsonl>");
+        return voice_export(&db_path, std::path::Path::new(&args[2]));
+    }
+
     // Measurement mode, before the startup migration below: it opens the
     // database read-only and must not write to it (cxmail_mcp::risk_eval).
     if std::env::args().any(|a| a == "--set-openai-key-from-env") {
@@ -73,7 +128,6 @@ async fn main() -> anyhow::Result<()> {
     }
 
     // Search is read-only, including startup: the resident app owns migrations.
-    let args: Vec<String> = std::env::args().collect();
     if args.len()==3 && args[1]=="remote" && matches!(args[2].as_str(), "enable-local-search" | "index-search") {
         let result = if args[2]=="enable-local-search" {
             cxmail_lib::email::hybrid_search::enable_local(&db_path).map(|_|serde_json::json!({"ok":true}))

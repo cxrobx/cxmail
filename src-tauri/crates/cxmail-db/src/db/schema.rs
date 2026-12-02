@@ -1,7 +1,7 @@
 use chrono::{DateTime, FixedOffset, Utc};
 use rusqlite::{Connection, Result};
 
-const CURRENT_VERSION: i32 = 68;
+const CURRENT_VERSION: i32 = 69;
 
 /// Initialize the database, creating tables if needed and running migrations.
 pub fn initialize(conn: &Connection) -> Result<()> {
@@ -238,6 +238,10 @@ pub fn initialize(conn: &Connection) -> Result<()> {
         super::signatures::migrate_v68(conn)?;
     }
 
+    if version < 69 {
+        migrate_v69_voice_origins(conn)?;
+    }
+
     set_schema_version(conn, CURRENT_VERSION)?;
     Ok(())
 }
@@ -388,6 +392,36 @@ pub(crate) fn migrate_v67_campaigns(conn: &Connection) -> Result<()> {
         )?;
     }
     super::campaigns::create_tables(conn)
+}
+
+/// v69: keep authored MCP draft text and mark reconciled voice edits.
+fn migrate_v69_voice_origins(conn: &Connection) -> Result<()> {
+    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
+    if !table_has_column(&tx, "ai_draft_edits", "source")? {
+        tx.execute_batch("ALTER TABLE ai_draft_edits ADD COLUMN source TEXT;")?;
+    }
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS ai_draft_origins (
+            draft_id TEXT PRIMARY KEY NOT NULL,
+            account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+            recipient_email TEXT NOT NULL,
+            subject TEXT NOT NULL,
+            ai_text TEXT NOT NULL,
+            revisions INTEGER NOT NULL DEFAULT 1,
+            created_at TEXT NOT NULL DEFAULT (datetime('now')),
+            updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+            matched_folder TEXT,
+            matched_uid INTEGER,
+            matched_edit_id INTEGER,
+            matched_at TEXT
+        );
+        CREATE INDEX IF NOT EXISTS idx_ai_draft_origins_unmatched
+            ON ai_draft_origins(updated_at) WHERE matched_at IS NULL;
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_ai_draft_origins_claim
+            ON ai_draft_origins(account_id, matched_folder, matched_uid)
+            WHERE matched_uid IS NOT NULL;",
+    )?;
+    tx.commit()
 }
 
 pub(crate) fn migrate_v58_account_hidden_from_aggregates(conn: &Connection) -> Result<()> {
@@ -2736,6 +2770,42 @@ mod tests {
             )
             .unwrap();
         assert!(fks > 0, "a verdict must die with its message");
+    }
+
+    #[test]
+    fn migrate_v69_voice_origins_is_additive_and_idempotent() {
+        let conn = Connection::open_in_memory().unwrap();
+        initialize(&conn).unwrap();
+        conn.execute_batch(
+            "DROP TABLE ai_draft_origins;
+             ALTER TABLE ai_draft_edits DROP COLUMN source;
+             INSERT INTO accounts (id, email, provider, imap_host, smtp_host)
+             VALUES ('a', 'writer@outbox.example', 'imap', 'imap.outbox.example', 'smtp.outbox.example');
+             INSERT INTO ai_draft_edits (account_id, ai_draft, sent_body)
+             VALUES ('a', 'draft text', 'sent text');",
+        ).unwrap();
+        set_schema_version(&conn, 68).unwrap();
+
+        initialize(&conn).unwrap();
+        assert_eq!(get_schema_version(&conn).unwrap(), 69);
+        super::super::voice_origins::record(
+            &conn, "draft", "a", "reader@inbox.example", "Subject", "new draft",
+        ).unwrap();
+        super::migrate_v69_voice_origins(&conn).unwrap();
+        let legacy: (String, String, Option<String>) = conn.query_row(
+            "SELECT ai_draft, sent_body, source FROM ai_draft_edits", [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        ).unwrap();
+        assert_eq!(legacy, ("draft text".into(), "sent text".into(), None));
+        let revisions: i64 = conn.query_row(
+            "SELECT revisions FROM ai_draft_origins WHERE draft_id = 'draft'", [], |r| r.get(0),
+        ).unwrap();
+        assert_eq!(revisions, 1);
+        conn.execute("DELETE FROM accounts WHERE id = 'a'", []).unwrap();
+        let remaining: i64 = conn.query_row(
+            "SELECT count(*) FROM ai_draft_origins", [], |r| r.get(0),
+        ).unwrap();
+        assert_eq!(remaining, 0);
     }
 
     #[test]

@@ -2966,6 +2966,30 @@ fn enforce_dash_rule(subject: &mut String, body: &mut String) -> String {
     )
 }
 
+fn record_draft_origin(
+    conn: &rusqlite::Connection,
+    draft_id: &str,
+    account_id: &str,
+    to: &[String],
+    subject: &str,
+    body: &str,
+    is_html: Option<bool>,
+) {
+    let Some(recipient) = to.first() else {
+        return;
+    };
+    let plain;
+    let text = if is_html == Some(true) {
+        plain = db::voice_origins::html_to_paragraph_text(body);
+        &plain
+    } else {
+        body
+    };
+    if let Err(e) = db::voice_origins::record(conn, draft_id, account_id, recipient, subject, text) {
+        log::warn!("MCP draft origin: capture failed for {}: {}", draft_id, e);
+    }
+}
+
 static DATA_URI_RE: LazyLock<regex::Regex> =
     LazyLock::new(|| regex::Regex::new(r"data:[a-zA-Z0-9/+.-]+;base64,[A-Za-z0-9+/=]+").unwrap());
 
@@ -4609,13 +4633,22 @@ impl CxMailMcp {
         &self,
         Parameters(mut params): Parameters<ComposeDraftParams>,
     ) -> Result<CallToolResult, McpError> {
+        // Check the local Sent cache independently of this draft's outcome.
+        let reconcile = self
+            .open_db()
+            .map_err(|e| e.to_string())
+            .and_then(|conn| db::voice_origins::reconcile(&conn).map_err(|e| e.to_string()));
+        if let Err(e) = reconcile {
+            log::warn!("MCP compose_draft: voice reconciliation failed: {e}");
+        }
+
         // Before any IMAP work: an unknown layout is a caller error, not a
         // reason to silently produce a plain draft.
         validate_layout(params.layout.as_deref())?;
         // Exactly one author: the caller's `body`, or the external writer
         // driven by `instruction`. Resolved before anything else — a caller
         // error must not reach IMAP (#30's ordering rule), and a failed
-        // generation writes nothing anywhere.
+        // generation writes no draft.
         let source = resolve_authored_source(
             params.body.take(),
             params.instruction.take(),
@@ -4913,6 +4946,16 @@ impl CxMailMcp {
             log::warn!(
                 "MCP compose_draft: drafts row for {} not written: {}",
                 draft_id, e
+            );
+        } else {
+            record_draft_origin(
+                &conn,
+                &draft_id,
+                &params.account_id,
+                &params.to,
+                &email.subject,
+                &body,
+                params.is_html,
             );
         }
 
@@ -5471,6 +5514,16 @@ impl CxMailMcp {
             log::warn!(
                 "MCP edit_draft: drafts row for {} not advanced to UID {}: {}",
                 draft_id, new_uid, e
+            );
+        } else {
+            record_draft_origin(
+                &conn,
+                &draft_id,
+                &params.account_id,
+                &params.to,
+                &params.subject,
+                &body,
+                params.is_html,
             );
         }
 

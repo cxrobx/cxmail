@@ -35,6 +35,7 @@ pub mod unsubscribed;
 pub mod voice_archetypes;
 pub mod voice_buckets;
 pub mod voice_edits;
+pub mod voice_origins;
 pub mod voice_pinned_rules;
 pub mod voice_profiles;
 pub mod voice_profiles_recipient;
