@@ -119,3 +119,19 @@ export async function runServerSearch(
     if (current.searchQuery === query && JSON.stringify(current.searchScopeIds) === requestedScope) current.setServerSearchStatus("error");
   }
 }
+
+/** Mail search operators use the same quoted-token syntax as the Rust parser. */
+export function searchTokens(query: string): string[] {
+  return query.match(/(?:[^"\s]+|"[^"]*(?:"|$))+/gu) ?? [];
+}
+
+export function searchOperator(kind: string, value: string): string {
+  const clean = value.trim().replaceAll('"', "");
+  return /\s/.test(clean) ? `${kind}:"${clean}"` : `${kind}:${clean}`;
+}
+
+export function queryFromChips(chips: AppliedFilter[]): string {
+  return chips.map(({ kind, value }) =>
+    kind === "keywords" ? value : searchOperator(kind, value),
+  ).join(" ");
+}

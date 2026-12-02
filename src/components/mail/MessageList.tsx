@@ -18,6 +18,7 @@ import LoadingSpinner from "@/components/shared/LoadingSpinner";
 import { groupMessagesByDate } from "@/lib/dateGroups";
 import { queueMessageAction } from "@/lib/messageActions";
 import { filtersFromChips, runServerSearch } from "@/lib/searchFilters";
+import { queryFromChips } from "@/lib/searchFilters";
 import { formatRelativeDate } from "@/lib/utils";
 import { openDraftForEdit } from "@/lib/draftCompose";
 import { openMessageWindow } from "@/lib/openMessageWindow";
@@ -455,13 +456,6 @@ export default function MessageList() {
     selectedResultRef.current?.scrollIntoView({ block: "nearest" });
   }, [searchQuery, selectedMessageUid, selectedMessageAccountId]);
 
-  // Render special views (after all hooks to satisfy Rules of Hooks)
-  if (specialView === "needs_you") return <NeedsYouList />;
-  if (specialView === "snoozed") return <SnoozedList />;
-  if (specialView === "scheduled") return <ScheduledView />;
-  if (specialView === "followups") return <FollowupList />;
-  if (specialView === "calendar") return <CalendarView />;
-
   // Search results view
   if (searchQuery) {
     // The scope the search was COMMITTED with, not re-derived from the view:
@@ -469,16 +463,6 @@ export default function MessageList() {
     // from the account folder would widen a chip removal or load-more to
     // visible-only and make its results vanish.
     const scopeIds = searchScopeIds ?? undefined;
-    // What the scope banner names: the account folder, or the single hidden
-    // account the search was pinned to.
-    const scopeLabel = selectedAccountGroup
-      ?? (scopeIds?.length === 1
-        ? (() => {
-            const a = accounts.find((x) => x.id === scopeIds[0]);
-            return a ? a.display_name || a.email : null;
-          })()
-        : null);
-
     const requestContext = JSON.stringify([searchQuery, searchFilters, scopeIds ?? null]);
     const stillCurrent = () => {
       const current = useMailStore.getState();
@@ -498,23 +482,12 @@ export default function MessageList() {
       try {
         const results = await api.messages.searchWithFilters(f);
         if (!stillCurrent()) return;
-        setSearchResults(searchQuery, results, remaining, {
+        setSearchResults(queryFromChips(remaining), results, remaining, {
           scopedToGroup: searchScopedToGroup,
           scopeIds,
         });
       } catch (e) {
         console.error("Failed to re-run search after chip removal:", e);
-      }
-    };
-
-    const searchAllAccounts = async () => {
-      if (!searchFilters) return;
-      try {
-        const results = await api.messages.searchWithFilters(filtersFromChips(searchFilters));
-        if (!stillCurrent()) return;
-        setSearchResults(searchQuery, results, searchFilters, { scopedToGroup: false });
-      } catch (e) {
-        console.error("Failed to widen search to all accounts:", e);
       }
     };
 
@@ -547,14 +520,6 @@ export default function MessageList() {
           <div className="flex items-center justify-between">
             <span className="text-xs text-content-secondary">
               {searchResults.length} result{searchResults.length !== 1 ? "s" : ""} for &ldquo;{searchQuery}&rdquo;
-              {searchScopedToGroup && scopeLabel && (
-                <>
-                  {" "}in {scopeLabel} &middot;{" "}
-                  <button onClick={() => void searchAllAccounts()} className="text-accent hover:underline">
-                    Search all
-                  </button>
-                </>
-              )}
             </span>
             <button onClick={clearSearch} className="text-xs text-content-muted hover:text-content flex items-center gap-1">
               <X className="h-3 w-3" /> Clear
@@ -687,6 +652,12 @@ export default function MessageList() {
       </div>
     );
   }
+
+  if (specialView === "needs_you") return <NeedsYouList />;
+  if (specialView === "snoozed") return <SnoozedList />;
+  if (specialView === "scheduled") return <ScheduledView />;
+  if (specialView === "followups") return <FollowupList />;
+  if (specialView === "calendar") return <CalendarView />;
 
   if (!selectedFolder && !isUnifiedInbox && selectedGroupId === null) {
     return (

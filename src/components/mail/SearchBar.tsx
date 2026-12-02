@@ -3,10 +3,10 @@ import { api } from "@/lib/tauri";
 import { useMailStore } from "@/stores/mailStore";
 import { useAccountStore } from "@/stores/accountStore";
 import { useUIStore } from "@/stores/uiStore";
-import { filtersFromChips, runServerSearch } from "@/lib/searchFilters";
+import { filtersFromChips, runServerSearch, searchOperator, searchTokens } from "@/lib/searchFilters";
 import { searchScopeIds } from "@/lib/searchScope";
 import type { AppliedFilter, ContactResult, SearchResult, MailAnswer } from "@/types/email";
-import { X, Loader2, Sparkles, Clock, User } from "lucide-react";
+import { X, Loader2, Sparkles, Clock, User, Search, Check, ChevronDown } from "lucide-react";
 
 /** Trailing `from:partial` / `to:partial` token, for contact autocomplete. */
 function trailingContactToken(input: string): { op: string; partial: string } | null {
@@ -19,6 +19,25 @@ type DropdownItem =
   | { type: "recent"; query: string }
   | { type: "contact"; contact: ContactResult; op: string }
   | { type: "result"; result: SearchResult };
+
+function isAttachmentOperator(token: string): boolean {
+  return /^has:(?:"attachments?"|attachments?)$/i.test(token);
+}
+
+function hasOperators(query: string): boolean {
+  return searchTokens(query).some((token) =>
+    /^(?:from|to|cc|in|folder|has|is|filename|attachment|larger|bigger|smaller|after|since|before|until|subject):/i.test(token),
+  );
+}
+
+function lastOperatorValue(tokens: string[], operator: RegExp): string {
+  const token = [...tokens].reverse().find((value) => operator.test(value));
+  return token?.slice(token.indexOf(":") + 1).replaceAll('"', "") ?? "";
+}
+
+const afterOperator = /^(?:after|since):/i;
+const beforeOperator = /^(?:before|until):/i;
+const fromOperator = /^from:/i;
 
 export default function SearchBar() {
   const [query, setQuery] = useState("");
@@ -34,6 +53,8 @@ export default function SearchBar() {
   const specialView = useMailStore((s) => s.specialView);
   const selectedGroupId = useMailStore((s) => s.selectedGroupId);
   const selectedAccountId = useMailStore((s) => s.selectedAccountId);
+  const selectedFolder = useMailStore((s) => s.selectedFolder);
+  const committedScopeIds = useMailStore((s) => s.searchScopeIds);
   const accounts = useAccountStore((s) => s.accounts);
   const recentSearches = useUIStore((s) => s.recentSearches);
   const addRecentSearch = useUIStore((s) => s.addRecentSearch);
@@ -43,12 +64,17 @@ export default function SearchBar() {
   const [answerBusy, setAnswerBusy] = useState(false);
   const [answerError, setAnswerError] = useState("");
   const [semanticWarning, setSemanticWarning] = useState("");
+  const [searchError, setSearchError] = useState("");
+  const [scopeOverride, setScopeOverride] = useState<{ mailbox: string; scope: string }>();
+  const scopeReplay = useRef<string | null>(null);
+  const [filter, setFilter] = useState<"from" | "date" | null>(null);
+  const [from, setFrom] = useState("");
+  const [after, setAfter] = useState("");
+  const [before, setBefore] = useState("");
   const generation = useRef(0);
 
-  // Scope dropdown + committed searches: the selected account folder's
-  // visible members, the hidden account on screen, or undefined (= every
-  // visible account). See `searchScopeIds` for why `[]` stays `[]`.
-  const scopeIds = useMemo(
+  const mailboxKey = JSON.stringify([selectedAccountId, selectedFolder, selectedAccountGroup, selectedGroupId, isUnifiedInbox, specialView]);
+  const defaultIds = useMemo(
     () =>
       searchScopeIds(accounts, {
         isUnifiedInbox,
@@ -59,28 +85,37 @@ export default function SearchBar() {
       }),
     [accounts, isUnifiedInbox, specialView, selectedGroupId, selectedAccountId, selectedAccountGroup],
   );
+  const defaultScope = selectedAccountGroup ? "group" : defaultIds?.[0] ?? "all";
+  const override = scopeOverride?.mailbox === mailboxKey ? scopeOverride.scope : undefined;
+  const scope = override && (override === "all" || override === "group" || accounts.some((a) => a.id === override))
+    ? override
+    : defaultScope;
+  const scopeIds = useMemo(
+    () => scope === "group" ? defaultIds : scope === "all" ? undefined : [scope],
+    [scope, defaultIds],
+  );
   const scoped = scopeIds !== undefined;
-  const contextKey = JSON.stringify([scopeIds, selectedAccountId, selectedGroupId, specialView, isUnifiedInbox]);
+  const contextKey = JSON.stringify([mailboxKey, scope, scopeIds]);
   const latestContext = useRef(contextKey);
   latestContext.current = contextKey;
-  useEffect(() => {
-    generation.current++;
-    setAnswer(null); setAnswerBusy(false); setAnswerError(""); setSemanticWarning("");
-    setShowDropdown(false); setDropdownResults([]); setContactSuggestions([]); setIsSearching(false);
-    if (debounceRef.current) clearTimeout(debounceRef.current);
-  }, [contextKey]);
   useEffect(() => () => { generation.current++; if (debounceRef.current) clearTimeout(debounceRef.current); }, []);
 
-  // Clear local input when store search is cleared (e.g. by sidebar navigation)
+  // Keep command-palette searches and edited result chips in sync with the field.
   useEffect(() => {
-    if (!searchQuery && query) {
-      setQuery("");
+    setQuery(searchQuery ?? "");
+    if (searchQuery) {
+      if (JSON.stringify(committedScopeIds) !== JSON.stringify(scopeIds ?? null)) {
+        const committedScope = committedScopeIds === null ? "all"
+          : committedScopeIds.length === 1 ? committedScopeIds[0] : "group";
+        setScopeOverride({ mailbox: mailboxKey, scope: committedScope });
+      }
+    } else {
       setDropdownResults([]);
       setContactSuggestions([]);
       setShowDropdown(false);
       setActiveIndex(-1);
     }
-  }, [searchQuery]);
+  }, [searchQuery, committedScopeIds]);
 
   const items: DropdownItem[] = useMemo(() => {
     if (query.length < 2) {
@@ -97,9 +132,13 @@ export default function SearchBar() {
   const handleInputChange = (value: string) => {
     const request = ++generation.current;
     const context = contextKey;
-    setAnswer(null); setAnswerBusy(false); setAnswerError(""); setSemanticWarning("");
+    setAnswer(null); setAnswerBusy(false); setAnswerError(""); setSemanticWarning(""); setSearchError("");
     setQuery(value);
     setActiveIndex(-1);
+    setDropdownResults([]);
+    setContactSuggestions([]);
+    setShowDropdown(false);
+    setIsSearching(false);
     if (debounceRef.current) clearTimeout(debounceRef.current);
     if (value.length < 2) {
       setDropdownResults([]);
@@ -111,9 +150,11 @@ export default function SearchBar() {
       setIsSearching(true);
       const token = trailingContactToken(value);
       const [results, contacts] = await Promise.all([
-        api.messages
-          .search(value, { prefix: true, accountIds: scopeIds })
-          .catch(() => [] as SearchResult[]),
+        // The prefix endpoint treats operators as keywords. Only committed
+        // results can honor their constraints.
+        hasOperators(value)
+          ? Promise.resolve([] as SearchResult[])
+          : api.messages.search(value, { prefix: true, accountIds: scopeIds }).catch(() => [] as SearchResult[]),
         token && token.partial.length >= 1
           ? api.messages.searchContacts(token.partial).catch(() => [] as ContactResult[])
           : Promise.resolve([] as ContactResult[]),
@@ -138,6 +179,8 @@ export default function SearchBar() {
       setShowDropdown(false);
       setActiveIndex(-1);
       setIsSearching(true);
+      setSearchError("");
+      setAnswer(null); setAnswerBusy(false); setAnswerError(""); setSemanticWarning("");
       addRecentSearch(q);
       let committedFilters: AppliedFilter[] | null = null;
       try {
@@ -154,6 +197,13 @@ export default function SearchBar() {
           void runServerSearch(q, filtersFromChips(resp.applied_filters), scopeIds);
         }
       } catch {
+        if (hasOperators(q)) {
+          if (request === generation.current && context === latestContext.current) {
+            setSearchError("Couldn’t apply the search filters. Press Return to try again.");
+            setIsSearching(false);
+          }
+          return;
+        }
         try {
           const res = await api.messages.search(q, { accountIds: scopeIds });
           if (request !== generation.current || context !== latestContext.current) return;
@@ -167,13 +217,38 @@ export default function SearchBar() {
             void runServerSearch(q, filtersFromChips(committedFilters), scopeIds);
           }
         } catch {
-          if (request === generation.current && context === latestContext.current) setSearchResults(q, []);
+          if (request === generation.current && context === latestContext.current) {
+            setSearchError("Couldn’t search mail. Press Return to try again.");
+          }
         }
       }
       if (request === generation.current && context === latestContext.current) setIsSearching(false);
     },
     [addRecentSearch, scopeIds, scoped, setSearchResults, contextKey],
   );
+
+  useEffect(() => {
+    generation.current++;
+    setAnswer(null); setAnswerBusy(false); setAnswerError(""); setSemanticWarning(""); setSearchError("");
+    setShowDropdown(false); setDropdownResults([]); setContactSuggestions([]); setIsSearching(false);
+    setActiveIndex(-1);
+    setFilter(null);
+    if (debounceRef.current) clearTimeout(debounceRef.current);
+    const replay = scopeReplay.current;
+    scopeReplay.current = null;
+    if (replay) void commitSearch(replay);
+  }, [contextKey, commitSearch]);
+
+  const changeScope = (next: string) => {
+    if (next === scope) return;
+    generation.current++;
+    setScopeOverride({ mailbox: mailboxKey, scope: next });
+    if (searchQuery) {
+      scopeReplay.current = query.trim() || searchQuery;
+      const nextIds = next === "group" ? defaultIds : next === "all" ? undefined : [next];
+      setSearchResults(scopeReplay.current, [], null, { scopedToGroup: nextIds !== undefined, scopeIds: nextIds });
+    }
+  };
 
   const ask = async () => {
     if (!query.trim()) return;
@@ -234,8 +309,8 @@ export default function SearchBar() {
         activateItem(items[activeIndex]);
         return;
       }
-      if (query.length >= 2) {
-        await commitSearch(query);
+      if (query.trim()) {
+        await commitSearch(query.trim());
       }
       return;
     }
@@ -252,15 +327,34 @@ export default function SearchBar() {
 
   const handleClear = () => {
     generation.current++;
-    setAnswer(null); setAnswerBusy(false); setAnswerError(""); setSemanticWarning(""); setIsSearching(false);
+    setAnswer(null); setAnswerBusy(false); setAnswerError(""); setSemanticWarning(""); setSearchError(""); setIsSearching(false);
     if (debounceRef.current) clearTimeout(debounceRef.current);
     setQuery("");
     setDropdownResults([]);
     setContactSuggestions([]);
     setShowDropdown(false);
     setActiveIndex(-1);
+    setFilter(null);
     clearSearch();
   };
+
+  const tokens = searchTokens(query);
+  const senderToken = lastOperatorValue(tokens, fromOperator);
+  const hasDate = tokens.some((token) => afterOperator.test(token) || beforeOperator.test(token));
+  const hasAttachment = tokens.some(isAttachmentOperator);
+  const applyFilter = (keep: (token: string) => boolean, additions: string[]) => {
+    const next = [...tokens.filter(keep), ...additions].join(" ");
+    setFilter(null);
+    inputRef.current?.focus();
+    if (next) {
+      setQuery(next);
+      void commitSearch(next);
+    } else {
+      handleClear();
+    }
+  };
+  const filterClass = (active: boolean) =>
+    `flex shrink-0 items-center gap-1 rounded-md border border-border-subtle px-1.5 py-1 text-[11px] hover:bg-elevated ${active ? "text-accent" : "text-content-secondary"}`;
 
   const showRecent = query.length < 2 && recentSearches.length > 0;
 
@@ -270,7 +364,7 @@ export default function SearchBar() {
         {isSearching ? (
           <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-content-muted" />
         ) : (
-          <Sparkles className="h-3.5 w-3.5 shrink-0 text-accent" />
+          <Search className="h-3.5 w-3.5 shrink-0 text-content-muted" />
         )}
         <input
           ref={inputRef}
@@ -284,17 +378,104 @@ export default function SearchBar() {
             else if (showRecent && !searchQuery) setShowDropdown(true);
           }}
           onBlur={() => setTimeout(() => setShowDropdown(false), 200)}
-          placeholder="Search emails or ask a question…"
-          title="Press Enter to search, or click Ask mail for a source-linked answer"
+          placeholder="Search emails…"
+          aria-label="Search emails"
           className="min-w-0 flex-1 bg-transparent text-sm text-content placeholder-content-muted outline-none"
         />
-        <button onClick={() => void ask()} disabled={!query.trim() || answerBusy} title="Answer a question using messages in this search scope" className="shrink-0 rounded px-1.5 py-1 text-[11px] font-medium text-accent hover:bg-elevated disabled:opacity-50">{answerBusy ? "Thinking…" : "Ask mail"}</button>
+        <button onClick={() => void ask()} disabled={!query.trim() || answerBusy} title="Answer a question using messages in this search scope" className="flex shrink-0 items-center gap-1 rounded border-l border-border-subtle px-1.5 py-1 text-[11px] font-medium text-accent hover:bg-elevated disabled:opacity-50">
+          <Sparkles className="h-3 w-3" aria-hidden="true" />
+          {answerBusy ? "Thinking…" : "Ask Mail"}
+        </button>
         {query && (
           <button aria-label="Clear search" onClick={handleClear} className="text-content-muted hover:text-content">
             <X className="h-3.5 w-3.5" />
           </button>
         )}
       </div>
+      <div className="mt-1.5 flex flex-wrap items-center gap-1">
+        <label className="relative flex max-w-full min-w-0 items-center text-xs text-content">
+          <select
+            aria-label="Search scope"
+            value={scope}
+            onChange={(event) => changeScope(event.target.value)}
+            className="max-w-full min-w-0 appearance-none truncate rounded-md bg-surface py-1 pr-5 pl-1.5"
+          >
+            <option value="all">All visible accounts</option>
+            {selectedAccountGroup && <option value="group">{selectedAccountGroup}</option>}
+            {accounts.map((account) => (
+              <option key={account.id} value={account.id}>
+                {account.email}{account.hidden_from_aggregates ? " (hidden)" : ""}
+              </option>
+            ))}
+          </select>
+          <ChevronDown className="pointer-events-none absolute right-1 h-3 w-3" aria-hidden="true" />
+        </label>
+        <button type="button" aria-expanded={filter === "from"} className={filterClass(!!senderToken)}
+          onClick={() => { setFrom(senderToken); setFilter(filter === "from" ? null : "from"); }}>
+          {senderToken && <Check className="h-3 w-3" aria-hidden="true" />}From
+        </button>
+        <button type="button" aria-expanded={filter === "date"} className={filterClass(hasDate)}
+          onClick={() => {
+            setAfter(lastOperatorValue(tokens, afterOperator).replaceAll("/", "-"));
+            setBefore(lastOperatorValue(tokens, beforeOperator).replaceAll("/", "-"));
+            setFilter(filter === "date" ? null : "date");
+          }}>
+          {hasDate && <Check className="h-3 w-3" aria-hidden="true" />}Date
+        </button>
+        <button type="button" aria-pressed={hasAttachment} className={filterClass(hasAttachment)}
+          onClick={() => applyFilter((token) => !isAttachmentOperator(token), hasAttachment ? [] : ["has:attachment"])}>
+          {hasAttachment && <Check className="h-3 w-3" aria-hidden="true" />}Has attachment
+        </button>
+      </div>
+      {filter && (
+        <form
+          className="mt-1.5 flex flex-wrap items-end gap-1.5 rounded-md bg-surface p-1.5 text-xs text-content"
+          onKeyDown={(event) => {
+            if (event.key === "Escape") {
+              event.stopPropagation();
+              setFilter(null);
+              inputRef.current?.focus();
+            }
+          }}
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (filter === "from") {
+              const sender = from.trim().replaceAll('"', "");
+              applyFilter((token) => !fromOperator.test(token), sender ? [searchOperator("from", sender)] : []);
+            } else {
+              applyFilter((token) => !afterOperator.test(token) && !beforeOperator.test(token),
+                [after && `after:${after}`, before && `before:${before}`].filter(Boolean));
+            }
+          }}
+        >
+          {filter === "from" ? (
+            <label className="flex min-w-24 flex-1 flex-col gap-1">
+              Sender
+              <input autoFocus value={from} onChange={(event) => setFrom(event.target.value)}
+                placeholder="Name or email" className="rounded bg-base px-1.5 py-1" />
+            </label>
+          ) : (
+            <>
+              <label className="flex flex-col gap-1">
+                From date
+                <input autoFocus type="date" value={after} max={before || undefined}
+                  onChange={(event) => setAfter(event.target.value)} className="rounded bg-base px-1.5 py-1" />
+              </label>
+              <label className="flex flex-col gap-1">
+                To date
+                <input type="date" value={before} min={after || undefined}
+                  onChange={(event) => setBefore(event.target.value)} className="rounded bg-base px-1.5 py-1" />
+              </label>
+            </>
+          )}
+          <button className="rounded bg-elevated px-2 py-1 text-accent" type="submit">Apply</button>
+          <button type="button" className="rounded p-1 text-content-muted hover:text-content" aria-label="Close filters"
+            onClick={() => setFilter(null)}>
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </form>
+      )}
+      {searchError && <p role="alert" className="mt-2 text-xs text-red-400">{searchError}</p>}
       {semanticWarning && <p role="status" className="mt-2 text-[11px] text-content-muted" title="Check Mail intelligence in Settings">{semanticWarning}</p>}
       {answerError && <p role="alert" className="mt-2 text-xs text-red-400">{answerError}</p>}
       {answer && (

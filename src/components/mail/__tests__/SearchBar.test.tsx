@@ -228,6 +228,48 @@ describe('SearchBar', () => {
       expect(api.messages.aiSearch).toHaveBeenCalledWith('quarterly numbers', undefined);
     });
   });
+
+  it('re-runs mail search in the selected account and reuses that scope for Ask Mail', async () => {
+    vi.mocked(api.intelligence.answer).mockResolvedValue({ text: "A dated note [1]", sources: [] });
+    const user = userEvent.setup();
+    render(<SearchBar />);
+    const scope = screen.getByRole('combobox', { name: 'Search scope' });
+    expect(scope).toHaveDisplayValue('All visible accounts');
+    await user.type(screen.getByRole('textbox', { name: 'Search emails' }), 'the renewal');
+    await user.keyboard('{Enter}');
+    await waitFor(() => expect(api.messages.aiSearch).toHaveBeenCalledWith('the renewal', undefined));
+
+    await user.selectOptions(scope, 'acc-visible');
+    await waitFor(() => expect(api.messages.aiSearch).toHaveBeenLastCalledWith('the renewal', ['acc-visible']));
+    expect(useMailStore.getState().searchScopeIds).toEqual(['acc-visible']);
+    await user.click(screen.getByRole('button', { name: 'Ask Mail' }));
+    expect(api.intelligence.answer).toHaveBeenCalledWith('the renewal', ['acc-visible']);
+  });
+
+  it('combines sender, date and attachment filters without dropping the search terms', async () => {
+    const user = userEvent.setup();
+    render(<SearchBar />);
+    await user.type(screen.getByRole('textbox', { name: 'Search emails' }), '"budget review"');
+    await user.click(screen.getByRole('button', { name: 'From' }));
+    await user.type(screen.getByRole('textbox', { name: 'Sender' }), 'Sam Smith');
+    await user.click(screen.getByRole('button', { name: 'Apply' }));
+    expect(api.messages.aiSearch).toHaveBeenLastCalledWith('"budget review" from:"Sam Smith"', undefined);
+
+    await user.click(screen.getByRole('button', { name: 'Date' }));
+    await user.type(screen.getByLabelText('From date'), '2026-11-01');
+    await user.type(screen.getByLabelText('To date'), '2026-11-30');
+    await user.click(screen.getByRole('button', { name: 'Apply' }));
+    const datedQuery = '"budget review" from:"Sam Smith" after:2026-11-01 before:2026-11-30';
+    expect(api.messages.aiSearch).toHaveBeenLastCalledWith(datedQuery, undefined);
+
+    const attachments = screen.getByRole('button', { name: 'Has attachment' });
+    await user.click(attachments);
+    expect(attachments).toHaveAttribute('aria-pressed', 'true');
+    expect(api.messages.aiSearch).toHaveBeenLastCalledWith(`${datedQuery} has:attachment`, undefined);
+    await user.click(attachments);
+    expect(attachments).toHaveAttribute('aria-pressed', 'false');
+    expect(api.messages.aiSearch).toHaveBeenLastCalledWith(datedQuery, undefined);
+  });
 });
 
 describe('SearchBar — accounts hidden from aggregates', () => {
@@ -323,7 +365,7 @@ describe('SearchBar — accounts hidden from aggregates', () => {
     vi.mocked(api.intelligence.answer).mockResolvedValue({ text: 'Give fourteen days notice [1].', sources: [{ result: { ...sampleResult, account_id: 'acc-hidden', folder_name: 'Archive' }, source: 'Attachment 1: policy.pdf', text: 'Fourteen days', semantic: true }] });
     render(<SearchBar />);
     await userEvent.type(screen.getByPlaceholderText(/search emails/i), 'How much notice?');
-    await userEvent.click(screen.getByRole('button', { name: 'Ask mail' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Ask Mail' }));
     expect(api.intelligence.answer).toHaveBeenCalledWith('How much notice?', ['acc-hidden']);
     await userEvent.click(await screen.findByRole('button', { name: /\[1\].*policy.pdf/ }));
     expect(useMailStore.getState().selectedMessageAccountId).toBe('acc-hidden');
@@ -335,7 +377,7 @@ describe('SearchBar — accounts hidden from aggregates', () => {
     vi.mocked(api.intelligence.answer).mockResolvedValue({ text: 'None of these messages give a date.', sources: [{ result: sampleResult, source: 'Email', text: 'Kickoff soon', semantic: false }], uncited: true });
     render(<SearchBar />);
     await userEvent.type(screen.getByPlaceholderText(/search emails/i), 'When is kickoff?');
-    await userEvent.click(screen.getByRole('button', { name: 'Ask mail' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Ask Mail' }));
     expect(await screen.findByText('None of these messages give a date.')).toBeInTheDocument();
     expect(screen.getByText(/doesn't cite any of the messages/)).toBeInTheDocument();
   });
@@ -344,7 +386,7 @@ describe('SearchBar — accounts hidden from aggregates', () => {
     vi.mocked(api.intelligence.answer).mockResolvedValue({ text: 'Kickoff is Monday [1].', sources: [{ result: sampleResult, source: 'Email', text: 'Kickoff Monday', semantic: false }], uncited: false });
     render(<SearchBar />);
     await userEvent.type(screen.getByPlaceholderText(/search emails/i), 'When is kickoff?');
-    await userEvent.click(screen.getByRole('button', { name: 'Ask mail' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Ask Mail' }));
     expect(await screen.findByText('Kickoff is Monday [1].')).toBeInTheDocument();
     expect(screen.queryByText(/doesn't cite any of the messages/)).not.toBeInTheDocument();
   });
@@ -354,7 +396,7 @@ describe('SearchBar — accounts hidden from aggregates', () => {
     vi.mocked(api.intelligence.answer).mockReturnValue(new Promise((r) => { resolve = r; }));
     render(<SearchBar />);
     await userEvent.type(screen.getByPlaceholderText(/search emails/i), 'What is the policy?');
-    await userEvent.click(screen.getByRole('button', { name: 'Ask mail' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Ask Mail' }));
     act(() => useMailStore.setState({ isUnifiedInbox: false, selectedAccountId: 'acc-hidden' }));
     await act(async () => resolve({ text: 'Stale answer from another account', sources: [] }));
     expect(screen.queryByText('Stale answer from another account')).not.toBeInTheDocument();
