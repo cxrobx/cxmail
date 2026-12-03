@@ -879,6 +879,9 @@ export const api = {
       invoke<CampaignSummary>("delete_campaign", { campaignId }),
     setAccountCampaignSender: (accountId: string, enabled: boolean) =>
       invoke<number>("set_account_campaign_sender", { accountId, enabled }),
+    getProtectedSenderDomains: () => invoke<string>("get_campaign_protected_sender_domains"),
+    setProtectedSenderDomains: (domains: string) =>
+      invoke<string>("set_campaign_protected_sender_domains", { domains }),
     getPostalAddress: () => invoke<string | null>("get_campaign_postal_address"),
     setPostalAddress: (address: string) =>
       invoke<void>("set_campaign_postal_address", { address }),

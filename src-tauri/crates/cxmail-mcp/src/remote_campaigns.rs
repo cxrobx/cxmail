@@ -174,15 +174,6 @@ pub struct CampaignSettings {
     pub accounts: Vec<CampaignSenderAccount>,
 }
 
-#[derive(Debug, serde::Serialize)]
-pub struct CampaignSenderChange {
-    pub account_id: String,
-    pub email: String,
-    pub campaign_sender: bool,
-    /// Active campaigns paused because their sender was switched off.
-    pub paused_campaigns: usize,
-}
-
 pub fn settings(db_path: &str) -> Result<CampaignSettings, AppError> {
     let conn = open_db(db_path)?;
     let accounts = db::accounts::list(&conn)?
@@ -204,28 +195,21 @@ pub fn set_sender(
     db_path: &str,
     account_id: &str,
     enabled: bool,
-) -> Result<CampaignSenderChange, AppError> {
+) -> Result<db::accounts::CampaignSenderChange, AppError> {
     let conn = open_db(db_path)?;
-    let account = db::accounts::get_by_id(&conn, account_id)?
-        .ok_or_else(|| AppError::General(format!("account '{account_id}' not found")))?;
-    db::accounts::set_campaign_sender(&conn, account_id, enabled)?;
-    let paused = if enabled {
-        0
-    } else {
-        db::campaigns::pause_campaigns_for_disabled_sender(&conn, account_id, "remote")?
-    };
+    let change = db::accounts::set_campaign_sender(
+        &conn,
+        db::accounts::CampaignSenderAccount::Id(account_id),
+        enabled,
+        db::accounts::CampaignSenderActor::Remote,
+    )?;
     if enabled {
         post_macos_notification(
             "CXMail Campaign Sender Enabled (Remote)",
-            &format!("{} can now send approved campaigns", account.email),
+            &format!("{} can now send approved campaigns", change.email),
         );
     }
-    Ok(CampaignSenderChange {
-        account_id: account.id,
-        email: account.email,
-        campaign_sender: enabled,
-        paused_campaigns: paused,
-    })
+    Ok(change)
 }
 
 pub fn set_postal_address(db_path: &str, address: &str) -> Result<Option<String>, AppError> {

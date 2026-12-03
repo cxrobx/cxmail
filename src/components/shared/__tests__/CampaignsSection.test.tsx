@@ -39,6 +39,22 @@ beforeEach(() => {
 });
 
 describe("CampaignsSection", () => {
+  it("loads and saves protected sender domains", async () => {
+    vi.spyOn(api.campaigns, "getPostalAddress").mockResolvedValue(null);
+    vi.spyOn(api.campaigns, "listSuppressions").mockResolvedValue([]);
+    vi.spyOn(api.campaigns, "getProtectedSenderDomains").mockResolvedValue("cxventures.io");
+    const save = vi.spyOn(api.campaigns, "setProtectedSenderDomains").mockResolvedValue("example.com");
+
+    render(<CampaignsSection />);
+
+    const domains = screen.getByLabelText("Protected sender domains");
+    await waitFor(() => expect(domains).toHaveValue("cxventures.io"));
+    fireEvent.change(domains, { target: { value: "Example.COM" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save protected domains" }));
+    expect(save).toHaveBeenCalledWith("Example.COM");
+    await waitFor(() => expect(domains).toHaveValue("example.com"));
+  });
+
   it("toggles campaign_sender, saves postal address on blur, and manages suppressions", async () => {
     vi.spyOn(api.campaigns, "getPostalAddress").mockResolvedValue("123 Main St");
     vi.spyOn(api.campaigns, "listSuppressions").mockResolvedValue([

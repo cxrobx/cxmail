@@ -268,13 +268,19 @@ delete_email(uid: number, permanent?: boolean) → void
   - UI shows modal with message preview and permanent/trash option
 ```
 
-### Campaign Tools (Preparation & Safe Controls Only)
+### Campaign Tools
 
 All campaign tools are classified in `UNTRUSTED_OUTPUT` (fenced). **No MCP tool may approve,
 resume, launch, raise limits above ceilings, or remove suppressions** — verified by
 `mcp_tool_list_never_offers_campaign_approval_resume_launch_or_unsuppress`.
 
 ```
+account_set_campaign_sender(account_id? | email?, enabled: boolean) → sender state and paused count
+  - Provide exactly one selector. Enables configured mailboxes outside consumer and desktop-protected
+    primary domains. For blocked domains, a person can enable the sender in Desktop Settings.
+  - Disabling any configured account pauses its approved and sending campaigns.
+  - Flag changes are audited with the account, actor surface, old and new values, and timestamp.
+
 campaign_create(name, account_id, slots, steps, ...) → summary
   - Creates a draft campaign on an opted-in campaign_sender account
 
@@ -299,6 +305,10 @@ campaign_delete(campaign_id) → { deleted: summary }
     campaign_approvals rows, and status draft or stopped (stop anything else instead)
 suppress_address(pattern, kind?, reason?) → global suppression entry (add-only)
 ```
+
+Protected domains match exactly. Unlisted consumer domains, custom domains, and
+subdomains remain eligible. Agents can flag those mailboxes or pause outreach by disabling
+a sender. People edit the protected list in Desktop Settings → Campaigns.
 
 Human-only approval and resume run exclusively through Desktop Tauri IPC or CXMail Remote's
 signed-helper subcommands (`cxmail-mcp remote campaign-list|campaign-detail|campaign-preview|

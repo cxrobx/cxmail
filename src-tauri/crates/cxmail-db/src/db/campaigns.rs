@@ -28,7 +28,7 @@ use cxmail_core::campaigns::{
 };
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 pub const SETTING_POSTAL_ADDRESS: &str = "postal_address";
 pub const SETTING_DAILY_DIGEST_LAST_DATE: &str = "daily_digest_last_date";
@@ -542,6 +542,76 @@ pub fn set_setting(conn: &Connection, key: &str, value: &str) -> Result<(), AppE
         params![key, value],
     )?;
     Ok(())
+}
+
+const SETTING_PROTECTED_SENDER_DOMAINS: &str = "protected_sender_domains";
+
+pub(super) fn migrate_sender_policy(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS campaign_sender_audit (
+            id INTEGER PRIMARY KEY,
+            account_id TEXT NOT NULL,
+            email TEXT NOT NULL,
+            actor TEXT NOT NULL CHECK (actor IN ('mcp', 'desktop', 'remote')),
+            old_enabled INTEGER NOT NULL,
+            new_enabled INTEGER NOT NULL,
+            changed_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+        );",
+    )?;
+    conn.execute(
+        "INSERT OR IGNORE INTO campaign_settings (key, value, updated_at)
+         VALUES (?1, ?2, datetime('now'))",
+        params![
+            SETTING_PROTECTED_SENDER_DOMAINS,
+            "cxventures.io\nartistadvisory.io\npocketbuddy.org\nchrisx.art\nteacherhero.org"
+        ],
+    )?;
+    Ok(())
+}
+
+pub fn protected_sender_domains(conn: &Connection) -> Result<String, AppError> {
+    get_setting(conn, SETTING_PROTECTED_SENDER_DOMAINS)?.ok_or_else(|| {
+        AppError::General("Protected campaign sender domains setting is missing".into())
+    })
+}
+
+pub(super) fn normalize_sender_domain(domain: &str) -> Option<String> {
+    let domain = domain.trim().trim_end_matches('.').to_ascii_lowercase();
+    (domain.len() <= 253
+        && domain.contains('.')
+        && domain.split('.').all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        }))
+    .then_some(domain)
+}
+
+pub fn set_protected_sender_domains(conn: &Connection, domains: &str) -> Result<String, AppError> {
+    if domains.len() > 16_384 {
+        return Err(AppError::General(
+            "Protected domain list exceeds 16 KiB".into(),
+        ));
+    }
+    let mut normalized = BTreeSet::new();
+    for domain in domains
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+    {
+        normalized.insert(normalize_sender_domain(domain).ok_or_else(|| {
+            AppError::General(format!(
+                "Invalid domain '{domain}'. Enter one DNS domain per line."
+            ))
+        })?);
+    }
+    let value = normalized.into_iter().collect::<Vec<_>>().join("\n");
+    set_setting(conn, SETTING_PROTECTED_SENDER_DOMAINS, &value)?;
+    Ok(value)
 }
 
 pub fn get_postal_address(conn: &Connection) -> Result<Option<String>, AppError> {
@@ -2002,19 +2072,18 @@ pub fn delete_campaign(
 }
 
 /// Pause any active campaign owned by an account whose `campaign_sender` flag was turned off.
-pub fn pause_campaigns_for_disabled_sender(
-    conn: &Connection,
+pub(super) fn pause_campaigns_for_disabled_sender(
+    tx: &rusqlite::Transaction<'_>,
     account_id: &str,
     actor: &str,
 ) -> Result<usize, AppError> {
-    let mut stmt = conn.prepare(
+    let mut stmt = tx.prepare(
         "SELECT id FROM campaigns
          WHERE account_id = ?1 AND status IN ('approved', 'sending')",
     )?;
     let ids: Vec<String> = stmt
         .query_map(params![account_id], |r| r.get(0))?
         .collect::<Result<_, _>>()?;
-    let tx = conn.unchecked_transaction()?;
     for id in &ids {
         tx.execute(
             "UPDATE campaigns
@@ -2023,14 +2092,13 @@ pub fn pause_campaigns_for_disabled_sender(
             params![id],
         )?;
         log_event(
-            &tx,
+            tx,
             id,
             "campaign_paused",
             actor,
             &serde_json::json!({ "reason": "sender_disabled" }),
         )?;
     }
-    tx.commit()?;
     Ok(ids.len())
 }
 
@@ -3706,6 +3774,108 @@ mod tests {
             email: email.into(),
             slots,
         }
+    }
+
+    #[test]
+    fn campaign_sender_changes_enforce_policy_pause_and_audit() {
+        use accounts::{CampaignSenderAccount::Id, CampaignSenderActor::*};
+
+        let conn = setup_db();
+        for (id, email) in [
+            ("gmail", "test@GMAIL.COM"),
+            ("primary", "test@cxventures.io"),
+        ] {
+            conn.execute(
+                "INSERT INTO accounts (id, email, provider, imap_host, smtp_host)
+                 VALUES (?1, ?2, 'gmail', 'imap.example', 'smtp.example')",
+                params![id, email],
+            )
+            .unwrap();
+        }
+
+        for (id, reason) in [
+            ("gmail", "consumer email domain"),
+            ("primary", "protected primary domain"),
+        ] {
+            let error = accounts::set_campaign_sender(&conn, Id(id), true, Mcp)
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains(reason), "{error}");
+            assert!(error.contains("desktop app"), "{error}");
+            assert!(
+                !accounts::get_by_id(&conn, id)
+                    .unwrap()
+                    .unwrap()
+                    .campaign_sender
+            );
+        }
+
+        accounts::set_campaign_sender(&conn, Id("gmail"), true, Desktop).unwrap();
+        accounts::set_campaign_sender(&conn, Id("primary"), true, Remote).unwrap();
+        accounts::set_campaign_sender(&conn, Id("primary"), false, Mcp).unwrap();
+        let sending = create_campaign(&conn, sample_create("gmail"), "desktop")
+            .unwrap()
+            .summary;
+        let approved = create_campaign(&conn, sample_create("gmail"), "desktop")
+            .unwrap()
+            .summary;
+        for (id, status) in [(&sending.id, "sending"), (&approved.id, "approved")] {
+            conn.execute(
+                "UPDATE campaigns SET status = ?1 WHERE id = ?2",
+                params![status, id],
+            )
+            .unwrap();
+        }
+
+        let change = accounts::set_campaign_sender(&conn, Id("gmail"), false, Mcp).unwrap();
+        assert_eq!(change.paused_campaigns, 2);
+        assert!(!change.campaign_sender);
+        assert_eq!(
+            accounts::set_campaign_sender(&conn, Id("gmail"), false, Mcp)
+                .unwrap()
+                .paused_campaigns,
+            0
+        );
+
+        for campaign in [sending, approved] {
+            let detail = get_campaign_detail(&conn, &campaign.id).unwrap().unwrap();
+            assert_eq!(detail.summary.status, "paused");
+            assert_eq!(
+                detail.summary.pause_reason.as_deref(),
+                Some("sender_disabled")
+            );
+        }
+
+        let audit = conn
+            .prepare(
+                "SELECT account_id, actor, old_enabled, new_enabled FROM campaign_sender_audit
+             WHERE changed_at IS NOT NULL ORDER BY id",
+            )
+            .unwrap()
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, bool>(2)?,
+                    row.get::<_, bool>(3)?,
+                ))
+            })
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap();
+        let audit: Vec<_> = audit
+            .iter()
+            .map(|(id, actor, old, new)| (id.as_str(), actor.as_str(), *old, *new))
+            .collect();
+        assert_eq!(
+            audit,
+            [
+                ("gmail", "desktop", false, true),
+                ("primary", "remote", false, true),
+                ("primary", "mcp", true, false),
+                ("gmail", "mcp", true, false),
+            ]
+        );
     }
 
     #[test]

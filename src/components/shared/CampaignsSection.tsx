@@ -17,6 +17,10 @@ export default function CampaignsSection() {
   const [postalAddress, setPostalAddress] = useState("");
   const [savedPostalAddress, setSavedPostalAddress] = useState("");
   const [postalStatus, setPostalStatus] = useState<"idle" | "saving" | "saved" | "error">("idle");
+  const [protectedDomains, setProtectedDomains] = useState<string | null>(null);
+  const [savedProtectedDomains, setSavedProtectedDomains] = useState<string | null>(null);
+  const [savingDomains, setSavingDomains] = useState(false);
+  const [domainNotice, setDomainNotice] = useState<string | null>(null);
   const [senderNotice, setSenderNotice] = useState<string | null>(null);
   const [togglingId, setTogglingId] = useState<string | null>(null);
 
@@ -45,6 +49,17 @@ export default function CampaignsSection() {
 
   useEffect(() => {
     void loadSettings();
+    void (async () => {
+      try {
+        const domains = await api.campaigns.getProtectedSenderDomains();
+        if (typeof domains === "string") {
+          setProtectedDomains(domains);
+          setSavedProtectedDomains(domains);
+        }
+      } catch {
+        setDomainNotice("Could not load protected domains.");
+      }
+    })();
   }, [loadSettings]);
 
   const sortedAccounts = useMemo(
@@ -102,6 +117,23 @@ export default function CampaignsSection() {
       setSenderNotice(err instanceof Error ? err.message : String(err));
     } finally {
       setTogglingId(null);
+    }
+  };
+
+  const handleSaveDomains = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (protectedDomains === null) return;
+    setSavingDomains(true);
+    setDomainNotice(null);
+    try {
+      const domains = await api.campaigns.setProtectedSenderDomains(protectedDomains);
+      setProtectedDomains(domains);
+      setSavedProtectedDomains(domains);
+      setDomainNotice("Protected domains saved.");
+    } catch (err) {
+      setDomainNotice(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSavingDomains(false);
     }
   };
 
@@ -211,6 +243,36 @@ export default function CampaignsSection() {
           <p className="text-[11px] leading-snug text-warning">{senderNotice}</p>
         )}
       </div>
+
+      <form className="space-y-1.5" onSubmit={handleSaveDomains}>
+        <label htmlFor="campaign-protected-domains" className="text-[11px] font-medium text-content">
+          Protected sender domains
+        </label>
+        <p id="campaign-protected-domains-help" className="text-[11px] text-content-muted">
+          Enter one domain per line. MCP agents can only enable senders outside these domains
+          and the built-in consumer domain list. Each entry matches the exact domain.
+        </p>
+        <textarea
+          id="campaign-protected-domains"
+          aria-describedby="campaign-protected-domains-help"
+          rows={5}
+          value={protectedDomains ?? ""}
+          onChange={(event) => {
+            setProtectedDomains(event.target.value);
+            setDomainNotice(null);
+          }}
+          disabled={protectedDomains === null || savingDomains}
+          className="w-full rounded-md border border-border bg-input px-2.5 py-1.5 text-xs text-content outline-none focus:border-accent"
+        />
+        <button
+          type="submit"
+          disabled={protectedDomains === null || protectedDomains === savedProtectedDomains || savingDomains}
+          className="rounded-md border border-border px-2.5 py-1 text-xs text-content disabled:opacity-50"
+        >
+          {savingDomains ? "Saving…" : "Save protected domains"}
+        </button>
+        {domainNotice && <p role="status" className="text-[11px] text-content-muted">{domainNotice}</p>}
+      </form>
 
       {/* CAN-SPAM postal address */}
       <div className="space-y-1.5">

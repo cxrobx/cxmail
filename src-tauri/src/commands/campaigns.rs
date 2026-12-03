@@ -272,18 +272,31 @@ pub async fn set_account_campaign_sender(
     let id = validate_non_empty_id("account_id", &account_id)?;
     let paused = {
         let conn = state.db.safe_lock();
-        if db::accounts::get_by_id(&conn, &id)?.is_none() {
-            return Err(AppError::General(format!("account '{id}' not found")));
-        }
-        db::accounts::set_campaign_sender(&conn, &id, enabled)?;
-        if !enabled {
-            db::campaigns::pause_campaigns_for_disabled_sender(&conn, &id, "desktop")?
-        } else {
-            0
-        }
+        db::accounts::set_campaign_sender(
+            &conn,
+            db::accounts::CampaignSenderAccount::Id(&id),
+            enabled,
+            db::accounts::CampaignSenderActor::Desktop,
+        )?
+        .paused_campaigns
     };
     let _ = app.emit("campaigns-changed", ());
     Ok(paused)
+}
+
+#[tauri::command]
+pub async fn get_campaign_protected_sender_domains(
+    state: State<'_, AppState>,
+) -> Result<String, AppError> {
+    db::campaigns::protected_sender_domains(&state.open_read_conn()?)
+}
+
+#[tauri::command]
+pub async fn set_campaign_protected_sender_domains(
+    state: State<'_, AppState>,
+    domains: String,
+) -> Result<String, AppError> {
+    db::campaigns::set_protected_sender_domains(&state.db.safe_lock(), &domains)
 }
 
 #[tauri::command]

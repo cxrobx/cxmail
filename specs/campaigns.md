@@ -27,7 +27,7 @@ direction only: pause, stop, remove a recipient, or add to suppression.
 | **Step** | A subject template, a body template and a delay (days after the previous step, step 1 = 0). Step N goes to a recipient only if they haven't replied, bounced or unsubscribed. |
 | **Template** | Plain text or simple HTML with `{{slot}}` placeholders. The campaign declares its slots (`first_name`, `company`, `link`, …). Any undeclared `{{…}}` is a validation error. |
 | **Recipient** | An email address plus a value for every declared slot. A recipient missing a slot value is **excluded**, never sent with a blank. |
-| **Campaign account** | An account with `campaign_sender = 1`, set only by a human, in the desktop app (Settings → Campaigns) or in Remote's Campaign settings, never over MCP. Campaigns can only send from these accounts. The intent is a dedicated outreach mailbox, such as one on a `try.` subdomain, so cold mail never affects the primary domains' reputation. |
+| **Campaign account** | An account with `campaign_sender = 1`. People can toggle it in Desktop Settings → Campaigns or Remote Campaign settings. MCP can enable eligible domains and disable any sender. Use a dedicated outreach mailbox to reduce reputation risk to primary domains. |
 | **Suppression list** | Global across all campaigns: addresses and whole domains that are never sent to. Unsubscribes and hard bounces are added automatically. People and agents can add to it; only a person can remove from it. |
 | **Approval** | A human decision bound to fingerprints of exactly what will go out (below). |
 
@@ -152,6 +152,7 @@ All tools return fenced output as other tools do. None of them sends.
 
 | Tool | Does |
 |---|---|
+| `account_set_campaign_sender` | enable an eligible configured account by ID or email, or disable any account and pause its approved and sending campaigns |
 | `campaign_create` | name, sender account (must be a campaign account), slots, steps → `draft` |
 | `campaign_update` | edit steps, slots, limits (limits only within ceilings; editing a non-draft campaign triggers `needs_reapproval`) |
 | `campaign_add_recipients` | rows of email + slot values; dedupe, validate, report exclusions |
@@ -161,6 +162,20 @@ All tools return fenced output as other tools do. None of them sends.
 | `campaign_pause` / `campaign_stop` | always allowed |
 | `campaign_delete` | only a never-sent, never-approved campaign in `draft` or `stopped` (see Deleting) |
 | `suppress_address` | add an address or domain to suppression |
+
+MCP checks the configured mailbox's email domain against a built-in consumer-domain
+list and the exact primary domains in **Desktop Settings → Campaigns → Protected sender
+domains**. The migration seeds `cxventures.io`, `artistadvisory.io`, `pocketbuddy.org`,
+`chrisx.art`, and `teacherhero.org`. People can still enable blocked accounts in
+Desktop or Remote. Each flag change records the account, email, actor surface, previous
+and new values, and UTC timestamp in `campaign_sender_audit`. Disabling pauses approved
+and sending campaigns in the same transaction. Enabling does not resume them.
+
+**Residual risk.** Exact domain matching leaves unlisted consumer and custom domains,
+including unlisted subdomains, eligible. An agent can enable a mailbox that shares a
+brand or sending infrastructure with a primary domain, or disrupt outreach by turning
+a sender off. Campaigns still require human approval and resume. The domain policy
+applies to MCP enables and does not change existing sender flags.
 
 No `campaign_approve`, `campaign_resume`, `campaign_launch` or suppression removal over
 MCP, ever. A test asserts the MCP tool list contains no tool whose name or description
@@ -172,7 +187,7 @@ offers any of them.
   sends; filters All / Needs approval / Sending / Paused / Stopped / Completed). Detail:
   steps, recipients with per-row status, the approval screen above, Pause/Resume/Stop,
   Delete for a never-sent campaign, the reapproval banner, and the event log. Settings: campaign-account
-  toggle per account, postal address, suppression list.
+  toggle per account, protected sender domain list, postal address, suppression list.
 - **Remote (web):** campaign list (chips All / Needs review / Active / Paused / Stopped /
   Completed) and detail, approval screen, pause/resume/stop, two-tap Delete, and
   Campaign settings (campaign-account toggle per account, postal address), so a headless
@@ -222,7 +237,7 @@ rendered subject and the Message-ID; re-render from approved templates).
    `campaign_recipients`, `campaign_sends`, `campaign_approvals`, and `campaign_events` in
    `crates/cxmail-db/src/db/campaigns.rs`. `campaign_steps.delay_seconds_override` is an
    internal/test-only override and is never exposed over MCP.
-3. **MCP fencing & tool guard:** all 11 campaign MCP tools (`campaign_create`,
+3. **MCP fencing & tool guard:** all campaign MCP tools (`account_set_campaign_sender`, `campaign_create`,
    `campaign_update`, `campaign_add_recipients`, `campaign_remove_recipients`,
    `campaign_preview`, `campaign_status`, `list_campaigns`, `campaign_pause`,
    `campaign_stop`, `campaign_delete` (added 2026-12-01), `suppress_address`) are

@@ -538,10 +538,23 @@ pub struct CampaignStepParam {
 }
 
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+pub struct CampaignSenderParams {
+    #[schemars(description = "Configured account ID. Provide exactly one of account_id or email.")]
+    pub account_id: Option<String>,
+    #[schemars(
+        description = "Configured account email address. Provide exactly one of account_id or email."
+    )]
+    pub email: Option<String>,
+    pub enabled: bool,
+}
+
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
 pub struct CampaignCreateParams {
     #[schemars(description = "Campaign name.")]
     pub name: String,
-    #[schemars(description = "Sender account ID or email address. Must be marked as a campaign sender in Desktop Settings.")]
+    #[schemars(
+        description = "Sender account ID or email address. Must be enabled as a campaign sender."
+    )]
     pub account_id: String,
     #[schemars(description = "Declared template slot names (e.g. [\"first_name\", \"company\"]). Any undeclared {{...}} placeholder in a step is a validation error.")]
     pub slots: Vec<String>,
@@ -7753,14 +7766,49 @@ impl CxMailMcp {
         Ok(CallToolResult::success(vec![Content::text(json)]))
     }
 
-    // ── Campaigns (prepare, inspect, and safe-direction stop controls only) ──
+    // ── Campaigns ──
     //
     // Human-only boundary: NO MCP tool approves, resumes, launches, raises
-    // limits past ceilings, toggles campaign_sender, or removes suppressions.
+    // limits past ceilings, edits protected sender domains, or removes suppressions.
+
+    #[tool(
+        name = "account_set_campaign_sender",
+        description = "Enable an existing account as a campaign sender if its email domain is eligible, or disable it and pause its active campaigns. Consumer and protected primary domains require a person to enable the sender in desktop Settings."
+    )]
+    async fn account_set_campaign_sender(
+        &self,
+        Parameters(params): Parameters<CampaignSenderParams>,
+    ) -> Result<CallToolResult, McpError> {
+        use db::accounts::{CampaignSenderAccount, CampaignSenderActor};
+
+        let selector = match (params.account_id.as_deref(), params.email.as_deref()) {
+            (Some(id), None) if !id.trim().is_empty() => CampaignSenderAccount::Id(id.trim()),
+            (None, Some(email)) if !email.trim().is_empty() => {
+                CampaignSenderAccount::Email(email.trim())
+            }
+            _ => {
+                return Err(McpError::invalid_params(
+                    "Provide exactly one non-empty account_id or email",
+                    None,
+                ))
+            }
+        };
+        let change = db::accounts::set_campaign_sender(
+            &self.open_db()?,
+            selector,
+            params.enabled,
+            CampaignSenderActor::Mcp,
+        )
+        .map_err(|e| McpError::invalid_params(e.to_string(), None))?;
+
+        let json = serde_json::to_string_pretty(&change)
+            .map_err(|e| McpError::internal_error(format!("Serialize failed: {e}"), None))?;
+        Ok(CallToolResult::success(vec![Content::text(json)]))
+    }
 
     #[tool(
         name = "campaign_create",
-        description = "Create a new campaign in draft state. Requires a sender account previously enabled as a campaign sender in CXMail Desktop Settings. Validates declared template slots and step templates (1-3 steps). Does not send mail — the user reviews and starts campaigns in CXMail Desktop or CXMail Remote."
+        description = "Create a new campaign in draft state. Requires an enabled campaign sender account. Validates declared template slots and step templates (1-3 steps). Does not send mail — the user reviews and starts campaigns in CXMail Desktop or CXMail Remote."
     )]
     async fn campaign_create(
         &self,
@@ -8925,11 +8973,71 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn mcp_campaign_sender_uses_account_email_and_current_domain_setting() {
+        let path = std::env::temp_dir().join(format!(
+            "cxmail-mcp-sender-{}-{}.db",
+            std::process::id(),
+            line!()
+        ));
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        db::schema::initialize(&conn).unwrap();
+        conn.execute(
+            "INSERT INTO accounts (id, email, provider, imap_host, smtp_host)
+             VALUES ('outreach', 'mail@tryexample.com', 'gmail', 'imap.example', 'smtp.example')",
+            [],
+        )
+        .unwrap();
+        let mcp = CxMailMcp::new(path.to_string_lossy().into_owned());
+
+        mcp.account_set_campaign_sender(Parameters(CampaignSenderParams {
+            account_id: None,
+            email: Some("Mail@TRYEXAMPLE.COM".into()),
+            enabled: true,
+        }))
+        .await
+        .unwrap();
+        assert!(
+            db::accounts::get_by_id(&conn, "outreach")
+                .unwrap()
+                .unwrap()
+                .campaign_sender
+        );
+
+        db::campaigns::set_protected_sender_domains(&conn, " TRYEXAMPLE.COM. ").unwrap();
+        for enabled in [false, true] {
+            let result = mcp
+                .account_set_campaign_sender(Parameters(CampaignSenderParams {
+                    account_id: Some("outreach".into()),
+                    email: None,
+                    enabled,
+                }))
+                .await;
+            if enabled {
+                assert!(result
+                    .unwrap_err()
+                    .message
+                    .contains("protected primary domain"));
+            } else {
+                result.unwrap();
+            }
+        }
+        assert!(
+            !db::accounts::get_by_id(&conn, "outreach")
+                .unwrap()
+                .unwrap()
+                .campaign_sender
+        );
+        drop(conn);
+        std::fs::remove_file(path).unwrap();
+    }
+
     #[test]
     fn mcp_tool_list_never_offers_campaign_approval_resume_launch_or_unsuppress() {
         use super::super::untrusted::UNTRUSTED_OUTPUT;
         let tools = CxMailMcp::tool_router().list_all();
         let expected_campaign_tools = [
+            "account_set_campaign_sender",
             "campaign_create",
             "campaign_update",
             "campaign_add_recipients",
@@ -8965,6 +9073,7 @@ mod tests {
             "campaign_sender",
             "raise_limit",
             "override_limit",
+            "protected_sender_domains",
         ];
         let forbidden_desc_phrases = [
             "approve a campaign",
@@ -8987,7 +9096,8 @@ mod tests {
                 .to_ascii_lowercase();
             for bad in forbidden_name_parts {
                 assert!(
-                    !name.contains(bad),
+                    !name.contains(bad)
+                        || (bad == "campaign_sender" && name == "account_set_campaign_sender"),
                     "MCP tool {:?} must not expose forbidden capability {bad:?}",
                     tool.name
                 );

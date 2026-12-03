@@ -1,7 +1,7 @@
 use chrono::{DateTime, FixedOffset, Utc};
 use rusqlite::{Connection, Result};
 
-const CURRENT_VERSION: i32 = 70;
+const CURRENT_VERSION: i32 = 71;
 
 /// Initialize the database, creating tables if needed and running migrations.
 pub fn initialize(conn: &Connection) -> Result<()> {
@@ -243,6 +243,10 @@ pub fn initialize(conn: &Connection) -> Result<()> {
     }
     if version < 70 {
         super::knowledge::create_vector_cache(conn)?;
+    }
+
+    if version < 71 {
+        super::campaigns::migrate_sender_policy(conn)?;
     }
 
     set_schema_version(conn, CURRENT_VERSION)?;

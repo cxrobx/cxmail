@@ -214,16 +214,125 @@ pub fn set_triage_enabled(conn: &Connection, account_id: &str, enabled: bool) ->
     Ok(())
 }
 
+#[derive(Clone, Copy)]
+pub enum CampaignSenderActor {
+    Mcp,
+    Desktop,
+    Remote,
+}
+
+pub enum CampaignSenderAccount<'a> {
+    Id(&'a str),
+    Email(&'a str),
+}
+
+#[derive(Debug, Serialize)]
+pub struct CampaignSenderChange {
+    pub account_id: String,
+    pub email: String,
+    pub campaign_sender: bool,
+    pub paused_campaigns: usize,
+}
+
 pub fn set_campaign_sender(
     conn: &Connection,
-    account_id: &str,
+    selector: CampaignSenderAccount<'_>,
     enabled: bool,
-) -> Result<(), AppError> {
-    conn.execute(
-        "UPDATE accounts SET campaign_sender = ?1 WHERE id = ?2",
-        rusqlite::params![enabled as i32, account_id],
-    )?;
-    Ok(())
+    actor: CampaignSenderActor,
+) -> Result<CampaignSenderChange, AppError> {
+    use super::campaigns;
+
+    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
+    let (predicate, value) = match selector {
+        CampaignSenderAccount::Id(id) => ("id = ?1", id),
+        CampaignSenderAccount::Email(email) => ("email = ?1 COLLATE NOCASE", email),
+    };
+    let mut stmt = tx.prepare(&format!(
+        "SELECT id, email, campaign_sender FROM accounts WHERE {predicate} LIMIT 2"
+    ))?;
+    let mut matches = stmt.query([value])?;
+    let row = matches
+        .next()?
+        .ok_or_else(|| AppError::General("Campaign sender account not found".into()))?;
+    let (account_id, email, old_enabled): (String, String, bool) =
+        (row.get(0)?, row.get(1)?, row.get(2)?);
+    if matches.next()?.is_some() {
+        return Err(AppError::General(
+            "Multiple accounts match this email. Use account_id.".into(),
+        ));
+    }
+    drop(matches);
+    drop(stmt);
+
+    if enabled && matches!(actor, CampaignSenderActor::Mcp) {
+        let desktop = "A person can still enable it in the desktop app under Settings → Campaigns.";
+        let domain = email
+            .rsplit_once('@')
+            .and_then(|(local, domain)| (!local.is_empty()).then_some(domain))
+            .and_then(campaigns::normalize_sender_domain)
+            .ok_or_else(|| {
+                AppError::General(format!("The account has no valid email domain. {desktop}"))
+            })?;
+        const CONSUMER_DOMAINS: &[&str] = &[
+            "gmail.com",
+            "googlemail.com",
+            "outlook.com",
+            "hotmail.com",
+            "live.com",
+            "yahoo.com",
+            "icloud.com",
+            "me.com",
+            "aol.com",
+            "proton.me",
+            "protonmail.com",
+            "msn.com",
+            "ymail.com",
+            "mac.com",
+            "pm.me",
+        ];
+        if CONSUMER_DOMAINS.contains(&domain.as_str()) {
+            return Err(AppError::General(format!(
+                "{domain} is a consumer email domain. {desktop}"
+            )));
+        }
+        if campaigns::protected_sender_domains(&tx)?
+            .lines()
+            .any(|entry| entry == domain)
+        {
+            return Err(AppError::General(format!(
+                "{domain} is a protected primary domain. {desktop}"
+            )));
+        }
+    }
+
+    let actor = match actor {
+        CampaignSenderActor::Mcp => "mcp",
+        CampaignSenderActor::Desktop => "desktop",
+        CampaignSenderActor::Remote => "remote",
+    };
+    if old_enabled != enabled {
+        tx.execute(
+            "UPDATE accounts SET campaign_sender = ?1 WHERE id = ?2",
+            params![enabled, account_id],
+        )?;
+        tx.execute(
+            "INSERT INTO campaign_sender_audit (account_id, email, actor, old_enabled, new_enabled)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![account_id, email, actor, old_enabled, enabled],
+        )?;
+    }
+    let paused_campaigns = if enabled {
+        0
+    } else {
+        campaigns::pause_campaigns_for_disabled_sender(&tx, &account_id, actor)?
+    };
+    tx.commit()?;
+    Ok(CampaignSenderChange {
+        account_id,
+        email,
+        campaign_sender: enabled,
+        paused_campaigns,
+    })
 }
 
 pub fn set_hidden_from_aggregates(

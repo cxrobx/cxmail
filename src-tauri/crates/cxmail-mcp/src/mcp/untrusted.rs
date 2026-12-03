@@ -48,6 +48,7 @@ pub const UNTRUSTED_OUTPUT: &[&str] = &[
     "list_nudges",
     "preview_mail_rule",
     "apply_mail_rule",
+    "account_set_campaign_sender",
     "campaign_create",
     "campaign_update",
     "campaign_add_recipients",

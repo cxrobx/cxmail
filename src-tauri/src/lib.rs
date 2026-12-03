@@ -346,6 +346,8 @@ pub fn run() {
             commands::campaigns::stop_campaign,
             commands::campaigns::delete_campaign,
             commands::campaigns::set_account_campaign_sender,
+            commands::campaigns::get_campaign_protected_sender_domains,
+            commands::campaigns::set_campaign_protected_sender_domains,
             commands::campaigns::get_campaign_postal_address,
             commands::campaigns::set_campaign_postal_address,
             commands::campaigns::list_suppressions,
