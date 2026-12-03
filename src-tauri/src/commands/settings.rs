@@ -126,6 +126,29 @@ pub async fn set_herdr_host(app: tauri::AppHandle, host: String) -> Result<Strin
     Ok(host)
 }
 
+// ─── Notification categories ─────────────────────────────────────────
+
+/// Which categories pop a banner (default: Primary only). See `crate::notify`.
+#[tauri::command]
+pub async fn get_notify_categories(app: tauri::AppHandle) -> Result<Vec<String>, AppError> {
+    Ok(crate::notify::notify_categories(&app))
+}
+
+/// Returns the list as saved (validated, deduped, in display order).
+#[tauri::command]
+pub async fn set_notify_categories(
+    app: tauri::AppHandle,
+    categories: Vec<String>,
+) -> Result<Vec<String>, AppError> {
+    let list = crate::notify::normalize_notify_categories(&categories)?;
+    let app_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| AppError::General(e.to_string()))?;
+    crate::notify::write_notify_categories(&app_dir, &list)?;
+    Ok(list)
+}
+
 // ─── Mail Rules ───────────────────────────────────────────────────────
 //
 // REMOVED 2026-08-03. An older, narrower rule command set lived here

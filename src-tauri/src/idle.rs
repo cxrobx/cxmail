@@ -367,16 +367,18 @@ pub(crate) async fn mini_sync(
         if !new_mail.is_empty() {
             total_new += new_mail.len();
             if notify_per_batch {
-                // Social/updates/promotions arrive silently (badge only).
+                // Only the categories chosen in Settings → Notifications pop
+                // a banner; the rest arrive silently (badge only).
                 // Lock released before on_new_mail: it re-reads the DB.
+                let allowed = crate::notify::notify_categories(app);
                 let new_mail = {
                     let conn = state.db.safe_lock();
-                    crate::notify::primary_only(&conn, account_id, folder, new_mail)
+                    crate::notify::notifiable(&conn, account_id, folder, &allowed, new_mail)
                 };
                 if !new_mail.is_empty() && crate::notify::account_notify_enabled(app, account_id) {
                     crate::notify::on_new_mail(app, &new_mail);
                 } else {
-                    // Nothing primary, or the account is muted: badge only.
+                    // Nothing in a notifying category, or the account is muted: badge only.
                     crate::notify::update_badge(app);
                 }
             }

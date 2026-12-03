@@ -9,6 +9,7 @@ import SendAsSection from "./SendAsSection";
 import SignaturesSection from "./SignaturesSection";
 import CampaignsSection from "./CampaignsSection";
 import MenuBarSection from "./MenuBarSection";
+import NotificationsSection from "./NotificationsSection";
 import HerdrHostSection from "./HerdrHostSection";
 import IntelligenceSection from "./IntelligenceSection";
 
@@ -169,6 +170,7 @@ export default function SettingsDialog() {
 
         <div className="flex-1 space-y-5 overflow-y-auto p-4">
           <MenuBarSection />
+          <NotificationsSection />
           <section>
             <h3 className="mb-2 text-xs font-medium uppercase tracking-wider text-content-muted">
               Theme

@@ -68,6 +68,7 @@ import type {
   IntelligencePassStats,
   ReplySuggestion,
   MailAnswer,
+  EmailCategory,
 } from "@/types/email";
 
 /**
@@ -774,6 +775,11 @@ export const api = {
   system: {
     getShowInMenuBar: () => invoke<boolean>("get_show_in_menu_bar"),
     setShowInMenuBar: (visible: boolean) => invoke<void>("set_show_in_menu_bar", { visible }),
+    /** Categories that pop a macOS notification. Default: ["primary"]. */
+    getNotifyCategories: () => invoke<EmailCategory[]>("get_notify_categories"),
+    /** Resolves to the list as saved (validated, in display order). */
+    setNotifyCategories: (categories: EmailCategory[]) =>
+      invoke<EmailCategory[]>("set_notify_categories", { categories }),
     /** The SSH target whose Herdr takes Claude handoffs; empty is this Mac. */
     getHerdrHost: () => invoke<string>("get_herdr_host"),
     /** Resolves to the value as saved, trimmed. */

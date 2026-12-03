@@ -5,6 +5,9 @@ import TriageSection from "@/components/shared/TriageSection";
 import { api } from "@/lib/tauri";
 import { useUIStore, TRANSPARENCY_DEFAULT } from "@/stores/uiStore";
 
+// Has its own test (NotificationsSection.test.tsx).
+vi.mock("@/components/shared/NotificationsSection", () => ({ default: () => null }));
+
 /**
  * Triage is the first section in this dialog that talks to the backend, which
  * makes it the first that can take the dialog down with it.

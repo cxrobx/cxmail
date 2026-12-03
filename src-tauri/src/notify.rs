@@ -1,4 +1,5 @@
 use crate::db;
+use crate::error::AppError;
 use crate::AppState;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -23,9 +24,61 @@ pub struct NewMailInfo {
     pub subject: Option<String>,
 }
 
-/// Keep only the new mail that deserves a popup: messages categorized
-/// `primary` (or not yet categorized, which reads as primary). Social, updates,
-/// promotions and junk still count toward the badge but never notify.
+// ─── Which categories notify ───────────────────────────────────────────
+//
+// A file in app data, like the menu bar preference: the backend reads it at
+// arrival time with no window open. Missing or unreadable → Primary only.
+
+const NOTIFY_CATEGORIES_FILE: &str = "notify-categories.json";
+
+/// Every category a message can carry, in display order.
+pub const ALL_CATEGORIES: [&str; 5] = ["primary", "updates", "social", "promotions", "junk"];
+
+fn default_notify_categories() -> Vec<String> {
+    vec!["primary".to_string()]
+}
+
+/// Validate, dedupe and order a category list. Unknown names are refused so
+/// a typo can't silently mute everything.
+pub fn normalize_notify_categories(input: &[String]) -> Result<Vec<String>, AppError> {
+    if let Some(bad) = input.iter().find(|c| !ALL_CATEGORIES.contains(&c.as_str())) {
+        return Err(AppError::General(format!("Unknown category: {bad}")));
+    }
+    Ok(ALL_CATEGORIES
+        .iter()
+        .filter(|c| input.iter().any(|i| i == *c))
+        .map(|c| c.to_string())
+        .collect())
+}
+
+pub fn read_notify_categories(app_dir: &std::path::Path) -> Vec<String> {
+    let parsed = std::fs::read(app_dir.join(NOTIFY_CATEGORIES_FILE))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Vec<String>>(&bytes).ok())
+        .and_then(|list| normalize_notify_categories(&list).ok());
+    parsed.unwrap_or_else(default_notify_categories)
+}
+
+pub fn write_notify_categories(app_dir: &std::path::Path, list: &[String]) -> Result<(), AppError> {
+    let pending = app_dir.join("notify-categories.json.tmp");
+    let bytes = serde_json::to_vec(list).map_err(|e| AppError::Parse(e.to_string()))?;
+    std::fs::write(&pending, bytes)?;
+    std::fs::rename(pending, app_dir.join(NOTIFY_CATEGORIES_FILE))?;
+    Ok(())
+}
+
+/// The categories the user wants banners for (Settings → Notifications).
+pub fn notify_categories(app: &AppHandle) -> Vec<String> {
+    match app.path().app_data_dir() {
+        Ok(dir) => read_notify_categories(&dir),
+        Err(_) => default_notify_categories(),
+    }
+}
+
+/// Keep only the new mail that deserves a popup: messages whose category is
+/// in `allowed` (Settings → Notifications; Primary only by default). Mail not
+/// yet categorized reads as primary. Everything else still counts toward the
+/// badge but never notifies.
 ///
 /// The ONE place this decision is made — both the periodic sync
 /// (`commands::messages::notify_new_mail`) and the real-time IDLE path
@@ -33,20 +86,24 @@ pub struct NewMailInfo {
 /// LinkedIn/newsletter arrival popped a banner.
 ///
 /// Must run after `apply_header_batch`, which is what writes the category.
-pub fn primary_only(
+pub fn notifiable(
     conn: &rusqlite::Connection,
     account_id: &str,
     folder: &str,
+    allowed: &[String],
     mail: Vec<NewMailInfo>,
 ) -> Vec<NewMailInfo> {
-    if mail.is_empty() {
-        return mail;
+    if mail.is_empty() || allowed.is_empty() {
+        return Vec::new();
     }
     let uids: Vec<u32> = mail.iter().map(|m| m.uid).collect();
     let categories = db::categories::get_message_categories(conn, account_id, folder, &uids)
         .unwrap_or_default();
     mail.into_iter()
-        .filter(|m| categories.get(&m.uid).map_or(true, |c| c == "primary"))
+        .filter(|m| {
+            let cat = categories.get(&m.uid).map_or("primary", String::as_str);
+            allowed.iter().any(|a| a == cat)
+        })
         .collect()
 }
 
@@ -181,10 +238,10 @@ mod tests {
         }
     }
 
-    /// Social/updates/promotions/junk never pop a banner; primary and
-    /// not-yet-categorized mail does. Pins the IDLE-path LinkedIn leak.
+    /// Only the chosen categories pop a banner; uncategorized mail reads as
+    /// primary. Pins the IDLE-path LinkedIn leak.
     #[test]
-    fn only_primary_or_uncategorized_mail_notifies() {
+    fn only_chosen_categories_notify() {
         let conn = Connection::open_in_memory().unwrap();
         db::schema::initialize(&conn).unwrap();
         conn.execute(
@@ -214,10 +271,52 @@ mod tests {
             .unwrap();
         }
         // uid 7 has no row at all (not yet stored): fails open.
-        let kept: Vec<u32> = primary_only(&conn, "a", "INBOX", (1..=7).map(mail).collect())
-            .into_iter()
-            .map(|m| m.uid)
-            .collect();
-        assert_eq!(kept, vec![1, 6, 7]);
+        let kept = |allowed: &[&str]| -> Vec<u32> {
+            let allowed: Vec<String> = allowed.iter().map(|s| s.to_string()).collect();
+            notifiable(&conn, "a", "INBOX", &allowed, (1..=7).map(mail).collect())
+                .into_iter()
+                .map(|m| m.uid)
+                .collect()
+        };
+        assert_eq!(kept(&["primary"]), vec![1, 6, 7]);
+        assert_eq!(kept(&["primary", "social"]), vec![1, 2, 6, 7]);
+        assert_eq!(kept(&["updates"]), vec![3]);
+        assert_eq!(kept(&[]), Vec::<u32>::new());
+    }
+}
+
+#[cfg(test)]
+mod settings_tests {
+    use super::*;
+
+    fn dir() -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("cxmail-notify-{}-{:?}", std::process::id(), std::thread::current().id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let _ = std::fs::remove_file(d.join(NOTIFY_CATEGORIES_FILE));
+        d
+    }
+
+    #[test]
+    fn missing_or_corrupt_file_means_primary_only() {
+        let d = dir();
+        assert_eq!(read_notify_categories(&d), vec!["primary"]);
+        std::fs::write(d.join(NOTIFY_CATEGORIES_FILE), b"not json").unwrap();
+        assert_eq!(read_notify_categories(&d), vec!["primary"]);
+    }
+
+    #[test]
+    fn round_trips_in_display_order_and_allows_none() {
+        let d = dir();
+        let list = normalize_notify_categories(&["social".into(), "primary".into(), "social".into()]).unwrap();
+        assert_eq!(list, vec!["primary", "social"]);
+        write_notify_categories(&d, &list).unwrap();
+        assert_eq!(read_notify_categories(&d), list);
+        write_notify_categories(&d, &[]).unwrap();
+        assert!(read_notify_categories(&d).is_empty());
+    }
+
+    #[test]
+    fn unknown_category_is_refused() {
+        assert!(normalize_notify_categories(&["primry".into()]).is_err());
     }
 }

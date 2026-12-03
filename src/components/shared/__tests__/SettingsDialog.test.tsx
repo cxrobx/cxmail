@@ -1,7 +1,10 @@
-import { describe, it, expect, beforeEach } from "vitest";
+import { describe, it, expect, beforeEach, vi } from "vitest";
 import { render, screen, fireEvent } from "@testing-library/react";
 import SettingsDialog from "@/components/shared/SettingsDialog";
 import { useUIStore, TRANSPARENCY_DEFAULT } from "@/stores/uiStore";
+
+// Has its own test (NotificationsSection.test.tsx); here IPC is unmocked.
+vi.mock("@/components/shared/NotificationsSection", () => ({ default: () => null }));
 
 /**
  * The Settings dialog is the only surface where the transparency dial exists,

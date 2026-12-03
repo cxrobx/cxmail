@@ -473,7 +473,8 @@ fn notify_new_mail(
     // and std::sync::Mutex is not re-entrant — previously self-deadlocked.
     let new_mail = {
         let conn = state.db.safe_lock();
-        crate::notify::primary_only(&conn, account_id, folder, candidates)
+        let allowed = crate::notify::notify_categories(app);
+        crate::notify::notifiable(&conn, account_id, folder, &allowed, candidates)
     };
 
     if !new_mail.is_empty() {

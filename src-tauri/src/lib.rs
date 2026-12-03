@@ -363,6 +363,8 @@ pub fn run() {
             commands::settings::set_show_in_menu_bar,
             commands::settings::get_herdr_host,
             commands::settings::set_herdr_host,
+            commands::settings::get_notify_categories,
+            commands::settings::set_notify_categories,
             commands::claude_handoff::open_email_in_claude,
             commands::t3_handoff::open_email_in_t3,
             commands::claude_handoff::get_claude_prompt,
