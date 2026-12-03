@@ -1164,6 +1164,22 @@ class Api(unittest.TestCase):
         self.assertIn("no repo mapped", prompt)
         self.assertNotIn("My request for this session:", prompt)
 
+    def test_open_in_claude_returns_a_link_to_the_t3_thread(self):
+        with tempfile.TemporaryDirectory(dir=TMP) as home:
+            os.makedirs(os.path.join(home, "userdata"))
+            with open(os.path.join(home, "userdata", "environment-id"), "w") as f:
+                f.write("118c3bea-db79\n")
+            with patch.dict(os.environ, T3CODE_HOME=home):
+                self.assertEqual(server.t3_thread_url({"threadId": "mcp:1a92"}),
+                                 "https://app.t3.codes/threads/118c3bea-db79/mcp:1a92")
+                # A thread id that would escape the path is never linked.
+                self.assertIsNone(server.t3_thread_url({"threadId": "../x"}))
+                self.assertIsNone(server.t3_thread_url({}))
+            with patch.dict(os.environ, T3CODE_HOME=os.path.join(home, "missing")):
+                self.assertIsNone(server.t3_thread_url({"threadId": "t-1"}))
+                self.assertEqual(server.t3_thread_url({"threadId": "t-1", "environmentId": "e-1"}),
+                                 "https://app.t3.codes/threads/e-1/t-1")
+
     def test_open_in_claude_uses_the_running_t3_version(self):
         with tempfile.TemporaryDirectory(dir=TMP) as home:
             runtime = os.path.join(home, "runtime")

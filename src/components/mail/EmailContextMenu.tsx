@@ -1,6 +1,6 @@
 import * as ContextMenu from "@radix-ui/react-context-menu";
 import { useEffect, useRef, useState } from "react";
-import { User, Bell, Users, Tag, Check, MailMinus, UserMinus, Sparkles, Clipboard, Trash2, Inbox, Archive, MessageSquare } from "lucide-react";
+import { User, Bell, Users, Tag, Check, MailMinus, UserMinus, Sparkles, Clipboard, Trash2, Inbox, Archive, MessageSquare, SquareArrowOutUpRight } from "lucide-react";
 import { writeText as clipboardWriteText } from "@tauri-apps/plugin-clipboard-manager";
 import { cn } from "@/lib/utils";
 import { api } from "@/lib/tauri";
@@ -181,6 +181,23 @@ export default function EmailContextMenu({ message, children, triggerClassName =
     }
   };
 
+  const handleOpenInSession = async () => {
+    if (!accountId) return;
+    addToast({ message: "Starting a session in T3…", type: "info" });
+    try {
+      const handoff = await api.claude.openSession(accountId, folder, message.uid);
+      const where = handoff.mapped ? basename(handoff.project) : "home folder";
+      addToast({
+        message: `Opened in T3${handoff.host ? ` on ${handoff.host}` : ""} (${where})`,
+        type: "success",
+      });
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      console.error("Open in Session failed:", msg);
+      addToast({ message: msg || "Failed to open a T3 session", type: "error" });
+    }
+  };
+
   const handleCopyClaudePrompt = async () => {
     if (!accountId) return;
     try {
@@ -287,6 +304,19 @@ export default function EmailContextMenu({ message, children, triggerClassName =
           >
             <MessageSquare className="h-4 w-4 shrink-0" />
             <span className="flex-1">Ask Claude in Chat</span>
+          </ContextMenu.Item>
+          <ContextMenu.Item
+            onSelect={() => void handleOpenInSession()}
+            disabled={!accountId}
+            className={cn(
+              "flex w-full cursor-pointer items-center gap-2.5 rounded-md px-2 py-2 text-left text-sm outline-none",
+              accountId
+                ? "text-content-secondary hover:bg-surface hover:text-content"
+                : "cursor-not-allowed text-content-muted opacity-50"
+            )}
+          >
+            <SquareArrowOutUpRight className="h-4 w-4 shrink-0" />
+            <span className="flex-1">Open in Session</span>
           </ContextMenu.Item>
           <ContextMenu.Separator className="my-1 h-px bg-border" />
           <ContextMenu.Label className="px-2 py-1.5 text-xs font-medium text-content-muted">

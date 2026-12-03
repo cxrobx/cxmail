@@ -1081,10 +1081,36 @@ def resolve_repo(account, folder, uid):
     return {}
 
 
+def t3_home():
+    return os.path.abspath(os.path.expanduser(os.environ.get("T3CODE_HOME", "").strip() or "~/.t3"))
+
+
+# T3's universal link: the iPhone app claims /threads/* on this host (its
+# apple-app-site-association), and the desktop app maps the same path from
+# t3code://threads/<environment>/<thread>. Without the app it opens T3's web app.
+T3_THREAD_LINK = "https://app.t3.codes/threads/{}/{}"
+
+
+def t3_thread_url(thread):
+    """The link that opens this thread in T3, or None when it can't be built."""
+    env = thread.get("environmentId")
+    if not isinstance(env, str) or not env:
+        try:
+            with open(os.path.join(t3_home(), "userdata", "environment-id"), encoding="utf-8") as f:
+                env = f.read().strip()
+        except OSError:
+            return None
+    tid = thread.get("threadId")
+    safe = re.compile(r"[A-Za-z0-9][A-Za-z0-9:._-]{0,199}")
+    if not (isinstance(tid, str) and safe.fullmatch(env) and safe.fullmatch(tid)):
+        return None
+    return T3_THREAD_LINK.format(env, tid)
+
+
 def t3_cli():
     if T3_BIN:
         return T3_BIN
-    home = os.path.abspath(os.path.expanduser(os.environ.get("T3CODE_HOME", "").strip() or "~/.t3"))
+    home = t3_home()
     runtime = os.path.join(home, "runtime")
     # The boot service can be on a different version from the desktop launcher.
     # Resolve its active runtime on each handoff so an update needs no CXMail restart.
@@ -1127,7 +1153,8 @@ def start_t3_thread(msg, prompt=""):
             except (ValueError, IndexError):
                 data = None
             if isinstance(data, dict) and isinstance(data.get("threadId"), str) and data["threadId"]:
-                return {"project": project, "title": title, "thread": data, "mapped": project == mapped}
+                return {"project": project, "title": title, "thread": data, "mapped": project == mapped,
+                        "url": t3_thread_url(data)}
             sys.stderr.write("T3 handoff did not return a thread ID\n")
             raise SendError("T3 Code didn’t return a session confirmation. Check T3 before trying again.")
         diagnostic = p.stderr + p.stdout

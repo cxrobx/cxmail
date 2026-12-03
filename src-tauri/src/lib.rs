@@ -364,6 +364,7 @@ pub fn run() {
             commands::settings::get_herdr_host,
             commands::settings::set_herdr_host,
             commands::claude_handoff::open_email_in_claude,
+            commands::t3_handoff::open_email_in_t3,
             commands::claude_handoff::get_claude_prompt,
             commands::claude_repos::list_claude_repos,
             commands::claude_repos::set_claude_repo,

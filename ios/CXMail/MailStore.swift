@@ -132,11 +132,23 @@ final class MailStore {
             var body = ref.payload
             let message = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
             if !message.isEmpty { body["prompt"] = message }
-            _ = try await api.data("/api/claude-thread", body: body)
+            let data = try await api.data("/api/claude-thread", body: body)
+            // The server returns T3's universal link for the new thread. The T3
+            // app claims that path, so this lands on the thread itself.
+            if let link = Self.t3ThreadURL(from: data), await UIApplication.shared.open(link) { return }
             notice = "Opened a Claude thread in T3 on the mini."
         } catch {
             notice = "Couldn’t confirm that the session opened. \(friendly(error))"
         }
+    }
+
+    /// Only T3's own thread links are opened, never an arbitrary server-supplied URL.
+    nonisolated static func t3ThreadURL(from data: Data) -> URL? {
+        guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let text = object["url"] as? String, let url = URL(string: text),
+              url.scheme == "https", url.host == "app.t3.codes", url.path.hasPrefix("/threads/")
+        else { return nil }
+        return url
     }
 
     func receiveDraftLink(_ url: URL) {

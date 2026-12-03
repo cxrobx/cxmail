@@ -28,6 +28,7 @@ pub mod settings;
 pub mod snooze;
 pub mod summarize;
 pub mod system;
+pub mod t3_handoff;
 pub mod templates;
 pub mod tracking;
 pub mod triage;

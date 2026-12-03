@@ -348,6 +348,7 @@ async function openInClaude(m) {
   toast("Starting a Claude thread in T3…", 20000);
   try {
     const r = await api("/api/claude-thread", { account: m.account, folder: m.folder, uid: m.uid });
+    if (r.url && r.url.startsWith("https://app.t3.codes/threads/")) { location.href = r.url; return; }
     const where = r.mapped ? r.project.split("/").pop() : "home";
     toast("Started in T3 (" + where + "): " + r.title + ". Open the T3 app.", 5000);
   } catch (e) { toast("Couldn't start it: " + e.message, 5000); }

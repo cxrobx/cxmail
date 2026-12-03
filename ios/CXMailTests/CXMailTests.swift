@@ -67,6 +67,16 @@ final class CXMailTests: XCTestCase {
     func api() -> APIClient { APIClient(baseURL: URL(string: "https://mini.example.ts.net:18706"), fixture: true) }
     func cache() -> MailCache { MailCache(directory: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)) }
     let linkID = "0278e6ec-4dd4-4661-bd7e-b1cf34edb637"
+    func testOpenInSessionOnlyFollowsT3ThreadLinks() {
+        func url(_ json: String) -> URL? { MailStore.t3ThreadURL(from: Data(json.utf8)) }
+        XCTAssertEqual(url(#"{"url":"https://app.t3.codes/threads/env-1/mcp:t-1"}"#)?.absoluteString,
+                       "https://app.t3.codes/threads/env-1/mcp:t-1")
+        XCTAssertNil(url(#"{"url":"https://evil.example/threads/env-1/t-1"}"#))
+        XCTAssertNil(url(#"{"url":"http://app.t3.codes/threads/env-1/t-1"}"#))
+        XCTAssertNil(url(#"{"url":"https://app.t3.codes/settings"}"#))
+        XCTAssertNil(url(#"{"ok":true}"#))
+    }
+
     func testNotificationOptOutWinsOverLateRegistration() async throws {
         let name = "cxmail-push-test-" + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: name))

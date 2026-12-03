@@ -114,6 +114,18 @@ export interface ClaudeHandoff {
   missing_repo_path: string | null;
 }
 
+/** "Open in Session": a T3 Code thread about one email (`open_email_in_t3`). */
+export interface T3Handoff {
+  thread_id: string;
+  /** The `t3code://threads/…` link CXMail opened. */
+  url: string;
+  project: string;
+  /** Started in the repo mapped to this email, not the home folder. */
+  mapped: boolean;
+  /** The SSH target it ran on (the Herdr host), or null for this Mac. */
+  host: string | null;
+}
+
 export type AIProvider = "openai" | "anthropic" | "compatible";
 
 export interface AIProviderSettings {
@@ -707,6 +719,8 @@ export const api = {
   claude: {
     openEmail: (accountId: string, folderName: string, uid: number) =>
       invoke<ClaudeHandoff>("open_email_in_claude", { accountId, folderName, uid }),
+    openSession: (accountId: string, folderName: string, uid: number) =>
+      invoke<T3Handoff>("open_email_in_t3", { accountId, folderName, uid }),
     getPrompt: (accountId: string, folderName: string, uid: number) =>
       invoke<string>("get_claude_prompt", { accountId, folderName, uid }),
     listRepos: () => invoke<ClaudeRepo[]>("list_claude_repos"),
