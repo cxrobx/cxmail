@@ -451,42 +451,29 @@ fn notify_new_mail(
         return;
     }
 
-    let new_uids: Vec<u32> = headers
+    let candidates: Vec<crate::notify::NewMailInfo> = headers
         .iter()
         .filter(|header| !existing_uids.contains(&header.uid) && !header.is_read)
-        .map(|header| header.uid)
+        .map(|header| crate::notify::NewMailInfo {
+            account_id: account_id.to_string(),
+            folder: folder.to_string(),
+            uid: header.uid,
+            from_name: header.from_name.clone(),
+            from_email: header.from_email.clone(),
+            subject: header.subject.clone(),
+        })
         .collect();
 
-    if new_uids.is_empty() {
+    if candidates.is_empty() {
         return;
     }
 
     // Scope the mutex lock so it's released before calling on_new_mail.
     // on_new_mail → update_badge → get_total_unread also acquires state.db,
     // and std::sync::Mutex is not re-entrant — previously self-deadlocked.
-    let new_mail: Vec<crate::notify::NewMailInfo> = {
+    let new_mail = {
         let conn = state.db.safe_lock();
-        let categories =
-            db::categories::get_message_categories(&conn, account_id, folder, &new_uids)
-                .unwrap_or_default();
-        headers
-            .iter()
-            .filter(|header| {
-                !existing_uids.contains(&header.uid)
-                    && !header.is_read
-                    && categories
-                        .get(&header.uid)
-                        .map_or(true, |category| category == "primary")
-            })
-            .map(|header| crate::notify::NewMailInfo {
-                account_id: account_id.to_string(),
-                folder: folder.to_string(),
-                uid: header.uid,
-                from_name: header.from_name.clone(),
-                from_email: header.from_email.clone(),
-                subject: header.subject.clone(),
-            })
-            .collect()
+        crate::notify::primary_only(&conn, account_id, folder, candidates)
     };
 
     if !new_mail.is_empty() {

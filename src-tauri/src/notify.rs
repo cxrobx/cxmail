@@ -23,6 +23,33 @@ pub struct NewMailInfo {
     pub subject: Option<String>,
 }
 
+/// Keep only the new mail that deserves a popup: messages categorized
+/// `primary` (or not yet categorized, which reads as primary). Social, updates,
+/// promotions and junk still count toward the badge but never notify.
+///
+/// The ONE place this decision is made — both the periodic sync
+/// (`commands::messages::notify_new_mail`) and the real-time IDLE path
+/// (`idle::mini_sync`) call it. The IDLE path used to skip it, so every
+/// LinkedIn/newsletter arrival popped a banner.
+///
+/// Must run after `apply_header_batch`, which is what writes the category.
+pub fn primary_only(
+    conn: &rusqlite::Connection,
+    account_id: &str,
+    folder: &str,
+    mail: Vec<NewMailInfo>,
+) -> Vec<NewMailInfo> {
+    if mail.is_empty() {
+        return mail;
+    }
+    let uids: Vec<u32> = mail.iter().map(|m| m.uid).collect();
+    let categories = db::categories::get_message_categories(conn, account_id, folder, &uids)
+        .unwrap_or_default();
+    mail.into_iter()
+        .filter(|m| categories.get(&m.uid).map_or(true, |c| c == "primary"))
+        .collect()
+}
+
 /// Called after sync detects new unread mail. Handles notifications + badge.
 pub fn on_new_mail(app: &AppHandle, messages: &[NewMailInfo]) {
     if messages.is_empty() {
@@ -135,5 +162,62 @@ fn get_total_unread(app: &AppHandle) -> u32 {
             log::warn!("get_total_unread: failed to open read conn: {e}");
             0
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rusqlite::{params, Connection};
+
+    fn mail(uid: u32) -> NewMailInfo {
+        NewMailInfo {
+            account_id: "a".into(),
+            folder: "INBOX".into(),
+            uid,
+            from_name: None,
+            from_email: None,
+            subject: None,
+        }
+    }
+
+    /// Social/updates/promotions/junk never pop a banner; primary and
+    /// not-yet-categorized mail does. Pins the IDLE-path LinkedIn leak.
+    #[test]
+    fn only_primary_or_uncategorized_mail_notifies() {
+        let conn = Connection::open_in_memory().unwrap();
+        db::schema::initialize(&conn).unwrap();
+        conn.execute(
+            "INSERT INTO accounts (id,email,provider,imap_host,smtp_host)
+             VALUES ('a','a@example.com','imap','imap.example.com','smtp.example.com')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO folders (account_id,name,folder_type) VALUES ('a','INBOX','inbox')",
+            [],
+        )
+        .unwrap();
+        for (uid, cat) in [
+            (1, Some("primary")),
+            (2, Some("social")),
+            (3, Some("updates")),
+            (4, Some("promotions")),
+            (5, Some("junk")),
+            (6, None),
+        ] {
+            conn.execute(
+                "INSERT INTO messages (account_id,folder_name,uid,subject,date,is_read,category)
+                 VALUES ('a','INBOX',?1,'s','2026-12-01T00:00:00+00:00',0,?2)",
+                params![uid, cat],
+            )
+            .unwrap();
+        }
+        // uid 7 has no row at all (not yet stored): fails open.
+        let kept: Vec<u32> = primary_only(&conn, "a", "INBOX", (1..=7).map(mail).collect())
+            .into_iter()
+            .map(|m| m.uid)
+            .collect();
+        assert_eq!(kept, vec![1, 6, 7]);
     }
 }

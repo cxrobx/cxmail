@@ -367,10 +367,16 @@ pub(crate) async fn mini_sync(
         if !new_mail.is_empty() {
             total_new += new_mail.len();
             if notify_per_batch {
-                if crate::notify::account_notify_enabled(app, account_id) {
+                // Social/updates/promotions arrive silently (badge only).
+                // Lock released before on_new_mail: it re-reads the DB.
+                let new_mail = {
+                    let conn = state.db.safe_lock();
+                    crate::notify::primary_only(&conn, account_id, folder, new_mail)
+                };
+                if !new_mail.is_empty() && crate::notify::account_notify_enabled(app, account_id) {
                     crate::notify::on_new_mail(app, &new_mail);
                 } else {
-                    // Account is muted: skip popups but keep tray badge accurate.
+                    // Nothing primary, or the account is muted: badge only.
                     crate::notify::update_badge(app);
                 }
             }
