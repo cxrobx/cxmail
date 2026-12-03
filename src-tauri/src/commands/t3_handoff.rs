@@ -57,8 +57,8 @@ printf 'CXMAIL_T3_ENV=%s\nCXMAIL_T3_PROJECT=%s\n' "$(cat "$home/userdata/environ
 
 const NO_PROJECT: &str = "No T3 Code project matches '";
 
-#[tauri::command]
-pub async fn open_email_in_t3(
+/// Reached through `claude_handoff::open_email_in_session` when the harness is T3.
+pub(crate) async fn open_email_in_t3(
     app: AppHandle,
     state: State<'_, AppState>,
     account_id: String,

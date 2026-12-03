@@ -67,8 +67,13 @@ final class CXMailTests: XCTestCase {
     func api() -> APIClient { APIClient(baseURL: URL(string: "https://mini.example.ts.net:18706"), fixture: true) }
     func cache() -> MailCache { MailCache(directory: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)) }
     let linkID = "0278e6ec-4dd4-4661-bd7e-b1cf34edb637"
-    func testOpenInSessionOnlyFollowsT3ThreadLinks() {
-        func url(_ json: String) -> URL? { MailStore.t3ThreadURL(from: Data(json.utf8)) }
+    func testOpenInSessionOnlyFollowsT3ThreadAndRexLinks() {
+        func url(_ json: String) -> URL? { MailStore.sessionURL(from: Data(json.utf8)) }
+        XCTAssertEqual(url(#"{"url":"rex://","harness":"herdr"}"#)?.absoluteString, "rex://")
+        XCTAssertNil(url(#"{"url":"rex://settings/server"}"#))
+        XCTAssertNil(url(#"{"url":"moshi://anything"}"#))
+        XCTAssertTrue(MailStore.isHerdrSession(Data(#"{"harness":"herdr"}"#.utf8)))
+        XCTAssertFalse(MailStore.isHerdrSession(Data(#"{"harness":"t3"}"#.utf8)))
         XCTAssertEqual(url(#"{"url":"https://app.t3.codes/threads/env-1/mcp:t-1"}"#)?.absoluteString,
                        "https://app.t3.codes/threads/env-1/mcp:t-1")
         XCTAssertNil(url(#"{"url":"https://evil.example/threads/env-1/t-1"}"#))

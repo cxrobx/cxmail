@@ -5,7 +5,8 @@ use std::process::{Command, Stdio};
 
 use tauri::{AppHandle, Manager, State};
 
-use super::settings::read_herdr_host;
+use super::settings::{read_herdr_host, read_session_harness, SessionHarness};
+use super::t3_handoff::{open_email_in_t3, T3Handoff};
 use crate::db;
 use crate::db::claude_repos::ResolvedRepo;
 use crate::email::{imap, parser};
@@ -32,21 +33,94 @@ pub struct ClaudeHandoff {
     pub missing_repo_path: Option<String>,
 }
 
+/// How a terminal handoff opens. `Auto` is the historical rule (Herdr when
+/// `cx-open-in-herdr` is installed, else Ghostty); the other two are what the
+/// "Open sessions in" setting forces.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TerminalRoute {
+    Auto,
+    Herdr,
+    Ghostty,
+}
+
+impl TerminalRoute {
+    /// The terminal a harness setting implies. T3 has no terminal of its own,
+    /// so anything that must open one (Continue in terminal) keeps the old rule.
+    pub(crate) fn for_harness(harness: SessionHarness) -> Self {
+        match harness {
+            SessionHarness::T3 => TerminalRoute::Auto,
+            SessionHarness::Herdr => TerminalRoute::Herdr,
+            SessionHarness::Ghostty => TerminalRoute::Ghostty,
+        }
+    }
+
+    /// Ghostty is always this Mac: a Herdr host would send the script to a
+    /// Mac whose window nobody here can see.
+    pub(crate) fn host(self, configured: Option<String>) -> Option<String> {
+        match self {
+            TerminalRoute::Ghostty => None,
+            _ => configured,
+        }
+    }
+}
+
+/// What "Open in Session" did. Tagged so the UI can say where it landed.
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum SessionHandoff {
+    T3(T3Handoff),
+    Terminal {
+        harness: SessionHarness,
+        #[serde(flatten)]
+        handoff: ClaudeHandoff,
+    },
+}
+
+/// "Open in Session": the one handoff, routed by Settings → Open sessions in.
 #[tauri::command]
-pub async fn open_email_in_claude(
+pub async fn open_email_in_session(
     app: AppHandle,
     state: State<'_, AppState>,
     account_id: String,
     folder_name: String,
     uid: u32,
+) -> Result<SessionHandoff, AppError> {
+    let harness = session_harness(&app);
+    match harness {
+        SessionHarness::T3 => Ok(SessionHandoff::T3(
+            open_email_in_t3(app, state, account_id, folder_name, uid).await?,
+        )),
+        SessionHarness::Herdr | SessionHarness::Ghostty => {
+            let route = TerminalRoute::for_harness(harness);
+            let handoff =
+                open_email_in_terminal(app, state, account_id, folder_name, uid, route).await?;
+            Ok(SessionHandoff::Terminal { harness, handoff })
+        }
+    }
+}
+
+/// The saved harness, or T3 when the setting can't be read.
+pub(crate) fn session_harness(app: &AppHandle) -> SessionHarness {
+    app.path()
+        .app_data_dir()
+        .map(|dir| read_session_harness(&dir))
+        .unwrap_or_default()
+}
+
+/// Claude Code in a terminal, about one email: Herdr or Ghostty per `route`.
+pub(crate) async fn open_email_in_terminal(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    account_id: String,
+    folder_name: String,
+    uid: u32,
+    route: TerminalRoute,
 ) -> Result<ClaudeHandoff, AppError> {
-    let ghostty_app = find_ghostty_app().ok_or_else(|| {
-        AppError::General(
-            "Ghostty is not installed. Install it from https://ghostty.org/download and try again."
-                .into(),
-        )
-    })?;
-    let herdr_host = herdr_host(&app)?;
+    // Fail before fetching attachments when the forced terminal isn't there.
+    if route == TerminalRoute::Ghostty {
+        ghostty_app_or_err()?;
+    }
+    let herdr_host = route.host(herdr_host(&app)?);
     let claude_cli = handoff_claude_cli(herdr_host.as_deref()).ok_or_else(|| {
         AppError::General(
             "Claude Code CLI (`claude`) was not found on PATH. Install it (e.g. \
@@ -171,7 +245,7 @@ pub async fn open_email_in_claude(
     fs::set_permissions(&launch_path, perms)?;
 
     let herdr_scope = repo.is_none().then(|| format!("cxmail:account:{account_id}"));
-    launch_in_ghostty(ghostty_app, landing_dir.clone(), launch_path, herdr_scope, herdr_host).await?;
+    launch_in_ghostty(route, landing_dir.clone(), launch_path, herdr_scope, herdr_host).await?;
 
     log::info!(
         "claude_handoff: opened Claude session in {:?} ({})",
@@ -197,23 +271,31 @@ pub async fn open_email_in_claude(
 /// `herdr_host` comes from `herdr_host()`, and the script must already have been
 /// written for it (gotcha #66). `working_dir` may exist only on that host.
 pub(crate) async fn launch_in_ghostty(
-    ghostty_app: PathBuf,
+    route: TerminalRoute,
     working_dir: PathBuf,
     launch_path: PathBuf,
     herdr_scope: Option<String>,
     herdr_host: Option<String>,
 ) -> Result<(), AppError> {
     let working_dir_arg = format!("--working-directory={}", working_dir.display());
-    let ghostty_app_clone = ghostty_app;
     let launch_path_for_err = launch_path;
     let scratch_for_spawn = working_dir;
     tokio::task::spawn_blocking(move || -> Result<(), AppError> {
         // Shared with CXTasks and Onyx: exact checkout identity, fresh tab.
         // Fall back only when the router is absent, never after a failed or
         // uncertain Herdr launch (which could otherwise start Claude twice).
+        // Ghostty chosen in Settings skips Herdr even when it's installed.
         let router = dirs::home_dir()
             .map(|home| home.join(".local/bin/cx-open-in-herdr"))
-            .filter(|router| router.is_file());
+            .filter(|router| router.is_file())
+            .filter(|_| route != TerminalRoute::Ghostty);
+        if router.is_none() && route == TerminalRoute::Herdr {
+            return Err(AppError::General(
+                "Sessions are set to open in Herdr, but cx-open-in-herdr isn't installed on \
+                 this Mac. Nothing was opened. Pick another app in Settings → Open sessions in."
+                    .into(),
+            ));
+        }
         // The script was written for the host, and a window on this Mac is the
         // split the setting exists to prevent, so there is no fallback to take.
         if router.is_none() && herdr_host.is_some() {
@@ -265,9 +347,10 @@ pub(crate) async fn launch_in_ghostty(
         // instance not to restore (and not to save) state, so exactly one
         // window opens. This does not touch the user's config or their primary
         // Ghostty instance. See gotchas #24 / ghostty-org/ghostty#9612.
+        let ghostty_app = ghostty_app_or_err()?;
         Command::new("/usr/bin/open")
             .arg("-na")
-            .arg(&ghostty_app_clone)
+            .arg(&ghostty_app)
             .arg("--args")
             .arg("--window-save-state=never")
             .arg(&working_dir_arg)
@@ -538,6 +621,16 @@ fn open_in_running_ghostty(
         format!("osascript exited {}", output.status)
     } else {
         stderr
+    })
+}
+
+pub(crate) fn ghostty_app_or_err() -> Result<PathBuf, AppError> {
+    find_ghostty_app().ok_or_else(|| {
+        AppError::General(
+            "Ghostty is not installed. Install it from https://ghostty.org/download, or pick \
+             another app in Settings → Open sessions in."
+                .into(),
+        )
     })
 }
 
@@ -1252,5 +1345,37 @@ mod tests {
                 "osascript altered {evil:?} — it is not being passed as an argument"
             );
         }
+    }
+
+    #[test]
+    fn the_harness_setting_picks_the_terminal_and_ghostty_stays_on_this_mac() {
+        use super::super::settings::SessionHarness;
+        assert_eq!(TerminalRoute::for_harness(SessionHarness::T3), TerminalRoute::Auto);
+        assert_eq!(TerminalRoute::for_harness(SessionHarness::Herdr), TerminalRoute::Herdr);
+        assert_eq!(TerminalRoute::for_harness(SessionHarness::Ghostty), TerminalRoute::Ghostty);
+        let host = || Some("cx@mini".to_string());
+        assert_eq!(TerminalRoute::Ghostty.host(host()), None);
+        assert_eq!(TerminalRoute::Herdr.host(host()).as_deref(), Some("cx@mini"));
+        assert_eq!(TerminalRoute::Auto.host(host()).as_deref(), Some("cx@mini"));
+    }
+
+    /// The frontend switches on `kind` and reads the handoff's fields flat.
+    #[test]
+    fn a_session_handoff_serializes_tagged_and_flat() {
+        use super::super::settings::SessionHarness;
+        let terminal = SessionHandoff::Terminal {
+            harness: SessionHarness::Herdr,
+            handoff: ClaudeHandoff { working_dir: "/w".into(), repo: None, missing_repo_path: None },
+        };
+        let v = serde_json::to_value(&terminal).unwrap();
+        assert_eq!(v["kind"], "terminal");
+        assert_eq!(v["harness"], "herdr");
+        assert_eq!(v["working_dir"], "/w");
+        let t3 = SessionHandoff::T3(T3Handoff {
+            thread_id: "t".into(), url: "u".into(), project: "p".into(), mapped: true, host: None,
+        });
+        let v = serde_json::to_value(&t3).unwrap();
+        assert_eq!(v["kind"], "t3");
+        assert_eq!(v["thread_id"], "t");
     }
 }

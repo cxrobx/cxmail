@@ -144,7 +144,9 @@ unsafe fn register_notification_categories(center: &AnyObject) {
     // New mail: a single "Open in Claude" action. No `.foreground` option —
     // the point of the handoff is landing in Ghostty, not raising CXMail.
     let claude_id = NSString::from_str(ACTION_OPEN_IN_CLAUDE);
-    let claude_title = NSString::from_str("Open in Claude");
+    // The id keeps its old name (macOS caches registered categories); the
+    // action follows Settings → Open sessions in, like the menu item.
+    let claude_title = NSString::from_str("Open in Session");
     let claude: Retained<AnyObject> = msg_send![
         class!(UNNotificationAction),
         actionWithIdentifier: &*claude_id,
@@ -516,7 +518,7 @@ extern "C" fn did_receive_response(
 
             if action == ACTION_OPEN_IN_CLAUDE {
                 log::info!(
-                    "Open in Claude from notification: account_id={}, folder={}, uid={}",
+                    "Open in Session from notification: account_id={}, folder={}, uid={}",
                     account_id,
                     folder,
                     uid
@@ -528,7 +530,7 @@ extern "C" fn did_receive_response(
                     // Ghostty. Doing that inline stalls the UI (gotchas #11, #20).
                     tauri::async_runtime::spawn(async move {
                         let state = app.state::<crate::AppState>();
-                        match crate::commands::claude_handoff::open_email_in_claude(
+                        match crate::commands::claude_handoff::open_email_in_session(
                             app.clone(),
                             state,
                             account_id,
@@ -538,16 +540,15 @@ extern "C" fn did_receive_response(
                         .await
                         {
                             Ok(handoff) => log::info!(
-                                "Open in Claude from notification landed in {}",
-                                handoff.working_dir
+                                "Open in Session from notification: {handoff:?}"
                             ),
                             Err(e) => {
                                 // A background action leaves no window to paint an
                                 // error into, so this would otherwise fail in total
                                 // silence: the banner is gone and nothing happened.
-                                log::warn!("Open in Claude from notification failed: {e}");
+                                log::warn!("Open in Session from notification failed: {e}");
                                 show_plain_notification(
-                                    "Open in Claude failed",
+                                    "Open in Session failed",
                                     &e.to_string(),
                                 );
                             }

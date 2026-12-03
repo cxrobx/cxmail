@@ -703,10 +703,14 @@ async fn stop_current() -> Option<ChatSession> {
 /// With a Herdr host the transcript has to travel too: see `prepare_host_resume`.
 #[tauri::command]
 pub async fn chat_continue_in_terminal(app: AppHandle) -> Result<(), AppError> {
-    let ghostty = claude_handoff::find_ghostty_app()
-        .ok_or_else(|| AppError::General("Ghostty is not installed.".into()))?;
+    // Settings → Open sessions in: Herdr or Ghostty forces that terminal; T3
+    // has none of its own, so it keeps the old Herdr-else-Ghostty rule.
+    let route = claude_handoff::TerminalRoute::for_harness(claude_handoff::session_harness(&app));
+    if route == claude_handoff::TerminalRoute::Ghostty {
+        claude_handoff::ghostty_app_or_err()?;
+    }
     // Before the stop, so an unreadable setting costs nothing.
-    let herdr_host = claude_handoff::herdr_host(&app)?;
+    let herdr_host = route.host(claude_handoff::herdr_host(&app)?);
     let session_id = {
         let guard = CHAT.lock().await;
         let session = guard
@@ -754,7 +758,7 @@ pub async fn chat_continue_in_terminal(app: AppHandle) -> Result<(), AppError> {
         script_path
     };
 
-    claude_handoff::launch_in_ghostty(ghostty, session.cwd.clone(), script_path, None, herdr_host)
+    claude_handoff::launch_in_ghostty(route, session.cwd.clone(), script_path, None, herdr_host)
         .await
 }
 

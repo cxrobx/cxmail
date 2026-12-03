@@ -7,6 +7,7 @@ import { useUIStore, TRANSPARENCY_DEFAULT } from "@/stores/uiStore";
 
 // Has its own test (NotificationsSection.test.tsx).
 vi.mock("@/components/shared/NotificationsSection", () => ({ default: () => null }));
+vi.mock("@/components/shared/SessionHarnessSection", () => ({ default: () => null }));
 
 /**
  * Triage is the first section in this dialog that talks to the backend, which

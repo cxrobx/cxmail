@@ -133,22 +133,31 @@ final class MailStore {
             let message = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
             if !message.isEmpty { body["prompt"] = message }
             let data = try await api.data("/api/claude-thread", body: body)
-            // The server returns T3's universal link for the new thread. The T3
-            // app claims that path, so this lands on the thread itself.
-            if let link = Self.t3ThreadURL(from: data), await UIApplication.shared.open(link) { return }
-            notice = "Opened a Claude thread in T3 on the mini."
+            // The mini follows CXMail Settings → Open sessions in. T3 returns its
+            // universal link for the new thread (the T3 app claims that path);
+            // Herdr returns `rex://`, which opens Rex, where the new tab waits.
+            if let link = Self.sessionURL(from: data), await UIApplication.shared.open(link) { return }
+            notice = Self.isHerdrSession(data)
+                ? "Opened a Claude session in Herdr on the mini."
+                : "Opened a Claude thread in T3 on the mini."
         } catch {
             notice = "Couldn’t confirm that the session opened. \(friendly(error))"
         }
     }
 
-    /// Only T3's own thread links are opened, never an arbitrary server-supplied URL.
-    nonisolated static func t3ThreadURL(from data: Data) -> URL? {
+    /// Only T3's own thread links and the bare Rex link are opened, never an
+    /// arbitrary server-supplied URL.
+    nonisolated static func sessionURL(from data: Data) -> URL? {
         guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let text = object["url"] as? String, let url = URL(string: text),
-              url.scheme == "https", url.host == "app.t3.codes", url.path.hasPrefix("/threads/")
+              let text = object["url"] as? String, let url = URL(string: text)
         else { return nil }
+        if text == "rex://" { return url }
+        guard url.scheme == "https", url.host == "app.t3.codes", url.path.hasPrefix("/threads/") else { return nil }
         return url
+    }
+
+    nonisolated static func isHerdrSession(_ data: Data) -> Bool {
+        (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["harness"] as? String == "herdr"
     }
 
     func receiveDraftLink(_ url: URL) {

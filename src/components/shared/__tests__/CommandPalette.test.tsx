@@ -32,7 +32,7 @@ vi.mock("@/lib/tauri", () => ({
       threadUidsInFolder: vi.fn(() => Promise.resolve([])),
     },
     snooze: { snooze: vi.fn(() => Promise.resolve()) },
-    claude: { openEmail: vi.fn(() => Promise.resolve()) },
+    claude: { openSession: vi.fn(() => Promise.resolve()) },
   },
 }));
 
@@ -157,7 +157,8 @@ describe("Message group", () => {
     expect(screen.getByText("Star")).toBeInTheDocument();
     expect(screen.getByText("Mark as Read")).toBeInTheDocument();
     expect(screen.getByText("Snooze: Later Today")).toBeInTheDocument();
-    expect(screen.getByText("Open in Claude")).toBeInTheDocument();
+    expect(screen.getByText("Open in Session")).toBeInTheDocument();
+    expect(screen.queryByText("Open in Claude")).not.toBeInTheDocument();
   });
 
   it("flips label-dependent commands for a read/pinned/starred message", async () => {

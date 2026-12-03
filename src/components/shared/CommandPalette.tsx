@@ -37,6 +37,7 @@ import {
   Settings,
   SquareArrowOutUpRight,
 } from "lucide-react";
+import { openInSession } from "@/lib/openInSession";
 import { api } from "@/lib/tauri";
 import { cn } from "@/lib/utils";
 import { rankCommands } from "@/lib/commandScore";
@@ -264,26 +265,12 @@ export default function CommandPalette({ open, onClose }: CommandPaletteProps) {
       }
 
       cmds.push({
-        id: "msg-open-claude",
-        label: "Open in Claude",
-        category: "Message",
-        icon: Sparkles,
-        action: () => { onClose(); api.claude.openEmail(acct, folder, uid).catch(console.error); },
-        keywords: "claude ai assistant handoff",
-      });
-      cmds.push({
         id: "msg-open-session",
         label: "Open in Session",
         category: "Message",
         icon: SquareArrowOutUpRight,
-        action: () => {
-          onClose();
-          api.claude.openSession(acct, folder, uid).catch((e) => {
-            const message = e instanceof Error ? e.message : String(e);
-            useUIStore.getState().addToast({ message: message || "Failed to open a T3 session", type: "error" });
-          });
-        },
-        keywords: "t3 session thread claude handoff",
+        action: () => { onClose(); void openInSession(acct, folder, uid); },
+        keywords: "session claude t3 herdr ghostty terminal handoff",
       });
       cmds.push({
         id: "msg-ask-claude-chat",

@@ -126,6 +126,66 @@ pub async fn set_herdr_host(app: tauri::AppHandle, host: String) -> Result<Strin
     Ok(host)
 }
 
+// ─── Session harness ─────────────────────────────────────────────────
+//
+// Where "Open in Session" (desktop menu, notification action, the phone)
+// starts Claude: a T3 Code thread, a Herdr tab, or a Ghostty window. A file,
+// like the others here, because `remote/server.py` reads it too
+// (`session_harness()`), so the phone follows the mini's choice.
+
+const SESSION_HARNESS_FILE: &str = "session-harness.json";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SessionHarness {
+    #[default]
+    T3,
+    Herdr,
+    Ghostty,
+}
+
+/// Missing → T3 (what "Open in Session" always did). Unreadable → T3 too,
+/// logged: a damaged file should not stop the handoff.
+pub(crate) fn read_session_harness(app_dir: &std::path::Path) -> SessionHarness {
+    match std::fs::read(app_dir.join(SESSION_HARNESS_FILE)) {
+        Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|e| {
+            log::warn!("Invalid session harness setting, using T3: {e}");
+            SessionHarness::default()
+        }),
+        Err(_) => SessionHarness::default(),
+    }
+}
+
+fn write_session_harness(app_dir: &std::path::Path, harness: SessionHarness) -> Result<(), AppError> {
+    let pending = app_dir.join("session-harness.json.tmp");
+    std::fs::write(&pending, serde_json::to_vec(&harness).map_err(|e| AppError::Parse(e.to_string()))?)?;
+    std::fs::rename(pending, app_dir.join(SESSION_HARNESS_FILE))?;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn get_session_harness(app: tauri::AppHandle) -> Result<SessionHarness, AppError> {
+    let app_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| AppError::General(e.to_string()))?;
+    Ok(read_session_harness(&app_dir))
+}
+
+/// Serde refuses anything but the three names, so IPC input is validated by type.
+#[tauri::command]
+pub async fn set_session_harness(
+    app: tauri::AppHandle,
+    harness: SessionHarness,
+) -> Result<SessionHarness, AppError> {
+    let app_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| AppError::General(e.to_string()))?;
+    write_session_harness(&app_dir, harness)?;
+    Ok(harness)
+}
+
 // ─── Notification categories ─────────────────────────────────────────
 
 /// Which categories pop a banner (default: Primary only). See `crate::notify`.
@@ -413,6 +473,25 @@ pub async fn is_background_sync_installed() -> Result<bool, AppError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn session_harness_defaults_to_t3_and_persists_each_choice() {
+        let dir = std::env::temp_dir().join(format!("cxmail-harness-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(read_session_harness(&dir), SessionHarness::T3);
+        for h in [SessionHarness::Herdr, SessionHarness::Ghostty, SessionHarness::T3] {
+            write_session_harness(&dir, h).unwrap();
+            assert_eq!(read_session_harness(&dir), h);
+        }
+        // The file is what remote/server.py reads: keep these exact spellings.
+        write_session_harness(&dir, SessionHarness::Herdr).unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join(SESSION_HARNESS_FILE)).unwrap(), "\"herdr\"");
+        assert_eq!(serde_json::to_string(&SessionHarness::T3).unwrap(), "\"t3\"");
+        std::fs::write(dir.join(SESSION_HARNESS_FILE), "\"vim\"").unwrap();
+        assert_eq!(read_session_harness(&dir), SessionHarness::T3);
+        assert!(serde_json::from_str::<SessionHarness>("\"vim\"").is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn menu_bar_preference_defaults_on_and_persists_both_values() {

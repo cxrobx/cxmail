@@ -11,6 +11,7 @@ import CampaignsSection from "./CampaignsSection";
 import MenuBarSection from "./MenuBarSection";
 import NotificationsSection from "./NotificationsSection";
 import HerdrHostSection from "./HerdrHostSection";
+import SessionHarnessSection from "./SessionHarnessSection";
 import IntelligenceSection from "./IntelligenceSection";
 
 // "System" sits last rather than first: the two explicit choices are the ones
@@ -310,6 +311,8 @@ export default function SettingsDialog() {
               </span>
             </p>
           </section>
+
+          <SessionHarnessSection />
 
           <HerdrHostSection />
 

@@ -79,6 +79,9 @@ os.environ.update(
         "CXMAIL_SEND_BIN": FAKE_BIN,
         "CXMAIL_T3_BIN": FAKE_T3,
         "CXMAIL_T3_HOME_PROJECT": TMP,
+        "CXMAIL_SESSION_HARNESS": os.path.join(TMP, "session-harness.json"),
+        "CXMAIL_HERDR_ROUTER": os.path.join(TMP, "fake-herdr"),
+        "CXMAIL_PHONE_SESSIONS": os.path.join(TMP, "phone-sessions"),
         "CXMAIL_SCHEDULE_DB": os.path.join(TMP, 'scheduled.sqlite'),
         "CXMAIL_DRAFT_STATE": os.path.join(TMP, 'missing-drafts.json'),
         "CXMAIL_NOTIFICATIONS_DB": os.path.join(TMP, 'notifications.sqlite'),
@@ -1213,6 +1216,52 @@ class Api(unittest.TestCase):
             result = self.j("/api/claude-thread", body={"account": "a1", "folder": "INBOX", "uid": 10})
         self.assertEqual([call.args[0][-2] for call in cli.call_args_list], ["/mapped", TMP])
         self.assertEqual((result["project"], result["mapped"]), (TMP, False))
+
+    def set_harness(self, value):
+        path = os.path.join(TMP, "session-harness.json")
+        if value is None:
+            if os.path.exists(path):
+                os.remove(path)
+        else:
+            with open(path, "w") as f:
+                json.dump(value, f)
+        self.addCleanup(lambda: os.path.exists(path) and os.remove(path))
+
+    def test_the_harness_setting_defaults_to_t3_and_ignores_junk(self):
+        self.set_harness(None)
+        self.assertEqual(server.session_harness(), "t3")
+        self.set_harness("vim")
+        self.assertEqual(server.session_harness(), "t3")
+        self.set_harness("herdr")
+        self.assertEqual(server.session_harness(), "herdr")
+
+    def test_herdr_harness_opens_a_herdr_tab_and_links_to_rex(self):
+        router = os.path.join(TMP, "fake-herdr")
+        argv_log = os.path.join(TMP, "herdr-argv.txt")
+        with open(router, "w") as f:
+            f.write("#!/bin/sh\nprintf '%%s\\n' \"$@\" > %s\nprintf '%%s' \"${CX_HERDR_HOST-unset}\" >> %s\n" % (argv_log, argv_log))
+        os.chmod(router, 0o755)
+        self.addCleanup(os.remove, router)
+        for harness in ("herdr", "ghostty"):  # the phone can't see Ghostty: Herdr for both
+            self.set_harness(harness)
+            with patch.dict(os.environ, CX_HERDR_HOST="laptop"):
+                r = self.j("/api/claude-thread", body={"account": "a1", "folder": "INBOX", "uid": 10, "prompt": "Draft a reply."})
+            self.assertEqual((r["harness"], r["url"], r["mapped"]), ("herdr", "rex://", False))
+            argv = open(argv_log).read().split("\n")
+            self.assertEqual(argv[argv.index("--scope") + 1], "cxmail:account:a1")
+            self.assertEqual(argv[-1], "unset", "a host setting must never reach the phone's Herdr")
+            launch = argv[argv.index("--launch") + 1]
+            script = open(launch).read()
+            self.assertIn('exec claude "$(cat ', script)
+            prompt = open(os.path.join(os.path.dirname(launch), "prompt.txt")).read()
+            self.assertIn("uid:        10", prompt)
+            self.assertTrue(prompt.endswith("Draft a reply."))
+
+    def test_herdr_harness_without_herdr_says_so(self):
+        self.set_harness("herdr")
+        status, _, body = self.req("/api/claude-thread", {"account": "a1", "folder": "INBOX", "uid": 10})
+        self.assertEqual(status, 502)
+        self.assertIn("Open sessions in", json.loads(body)["error"])
 
     def test_session_message_is_passed_with_exact_email_reference(self):
         ref = {"account": "a1", "folder": "INBOX", "uid": 10}

@@ -24,6 +24,7 @@ import sys
 import threading
 import time
 import secrets
+import shlex
 import shutil
 import tempfile
 import urllib.error
@@ -60,6 +61,15 @@ T3_BIN = os.environ.get("CXMAIL_T3_BIN")
 # Where a T3 thread starts when the correspondent isn't mapped to a repo in
 # CXMail Settings -> Claude repos. Must be a T3 project.
 T3_HOME_PROJECT = os.environ.get("CXMAIL_T3_HOME_PROJECT", os.path.expanduser("~"))
+# Settings -> Open sessions in, written by the desktop app beside its database
+# (settings.rs::SESSION_HARNESS_FILE). The phone follows the mini's choice.
+HARNESS_PATH = os.environ.get("CXMAIL_SESSION_HARNESS", os.path.join(os.path.dirname(DB_PATH), "session-harness.json"))
+HERDR_ROUTER = os.environ.get("CXMAIL_HERDR_ROUTER", os.path.expanduser("~/.local/bin/cx-open-in-herdr"))
+PHONE_SESSIONS = os.environ.get("CXMAIL_PHONE_SESSIONS", os.path.expanduser(
+    "~/Library/Application Support/com.cxmail.remote/claude-sessions"))
+# Rex is the phone's Herdr client. It has no per-tab link, so this opens the app
+# and the new tab is waiting in the CXMail Herdr space.
+HERDR_PHONE_LINK = "rex://"
 SEND_BIN = os.environ.get("CXMAIL_SEND_BIN", "/Applications/CXMail.app/Contents/MacOS/cxmail-mcp")
 SEARCH_BIN = os.environ.get("CXMAIL_SEARCH_BIN", SEND_BIN)
 SCHEDULE_PATH = os.environ.get('CXMAIL_SCHEDULE_DB', os.path.expanduser(
@@ -1169,6 +1179,64 @@ def start_t3_thread(msg, prompt=""):
     raise SendError("T3 Code couldn’t find the mail project. Add it in T3 Code on the Mac and try again.")
 
 
+def session_harness():
+    """"t3", "herdr" or "ghostty"; T3 when unset or unreadable, as on the desktop."""
+    try:
+        with open(HARNESS_PATH, encoding="utf-8") as f:
+            value = json.load(f)
+    except (OSError, ValueError):
+        return "t3"
+    return value if value in ("t3", "herdr", "ghostty") else "t3"
+
+
+def start_session(msg, prompt=""):
+    """Open in Session from the phone. Ghostty is a window on the Mac, which the
+    phone can't see, so it goes to Herdr: the same Claude Code, reachable in Rex."""
+    harness = session_harness()
+    if harness == "t3":
+        return dict(start_t3_thread(msg, prompt), harness="t3")
+    return start_herdr_session(msg, prompt)
+
+
+def start_herdr_session(msg, prompt=""):
+    if not (os.path.isfile(HERDR_ROUTER) and os.access(HERDR_ROUTER, os.X_OK)):
+        raise SendError("Sessions are set to open in Herdr, but Herdr isn’t set up on the Mac. "
+                        "Pick another app in CXMail Settings → Open sessions in.")
+    repo = resolve_repo(msg["account"], msg["folder"], msg["uid"])
+    mapped = repo.get("path") if repo.get("path") and os.path.isdir(repo["path"]) else None
+    safe = re.sub(r"[^A-Za-z0-9._-]", "_", "{}-{}-{}".format(msg["account"], msg["folder"], msg["uid"]))[:150]
+    scratch = os.path.join(PHONE_SESSIONS, safe)
+    os.makedirs(scratch, exist_ok=True)
+    landing = mapped or scratch
+    prompt_path = os.path.join(scratch, "prompt.txt")
+    with open(prompt_path, "w", encoding="utf-8") as f:
+        f.write(claude_prompt(msg, repo if mapped else {}, prompt))
+    launch = os.path.join(scratch, "launch.sh")
+    # Same shape as claude_handoff.rs::build_launch_script: a login shell finds
+    # `claude`, and the prompt is read by absolute path.
+    with open(launch, "w", encoding="utf-8") as f:
+        f.write("#!/bin/zsh -l\nset -e\ncd {}\nexec claude \"$(cat {})\"\n".format(
+            shlex.quote(landing), shlex.quote(prompt_path)))
+    os.chmod(launch, 0o755)
+    argv = [HERDR_ROUTER, "--cwd", landing, "--launch", launch]
+    if not mapped:
+        argv += ["--scope", "cxmail:account:{}".format(msg["account"]), "--space", "CXMail"]
+    # The server runs on the Mac with Herdr: never forward a host setting.
+    env = {k: v for k, v in os.environ.items() if k != "CX_HERDR_HOST"}
+    try:
+        p = subprocess.run(argv, capture_output=True, text=True, timeout=30, env=env, stdin=subprocess.DEVNULL)
+    except OSError as e:
+        sys.stderr.write("Herdr handoff failed to run (errno {})\n".format(e.errno))
+        raise SendError("Couldn’t reach Herdr on the Mac.") from None
+    except subprocess.TimeoutExpired:
+        sys.stderr.write("Herdr handoff timed out\n")
+        raise SendError("Herdr took too long to respond. Check Herdr before trying again.") from None
+    if p.returncode != 0:
+        sys.stderr.write("Herdr handoff failed (exit {})\n".format(p.returncode))
+        raise SendError("Herdr reported an error opening the session. Check Herdr before trying again.")
+    return {"harness": "herdr", "project": landing, "mapped": bool(mapped), "url": HERDR_PHONE_LINK}
+
+
 class Chat:
     """One Claude chat at a time, like the desktop panel. The process is
     CXMail's own `cxmail-mcp remote chat` bridge: the desktop chat's launch,
@@ -1942,7 +2010,7 @@ class Handler(BaseHTTPRequestHandler):
                 if not msg:
                     return self._err(404, "message not found")
                 try:
-                    return self._send(200, dict(start_t3_thread(msg, prompt.strip()), ok=True))
+                    return self._send(200, dict(start_session(msg, prompt.strip()), ok=True))
                 except SendError as e:
                     return self._err(502, str(e))
             if url.path == "/api/chat/start":

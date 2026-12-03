@@ -115,7 +115,15 @@ export interface ClaudeHandoff {
   missing_repo_path: string | null;
 }
 
-/** "Open in Session": a T3 Code thread about one email (`open_email_in_t3`). */
+/** Where "Open in Session" starts Claude (Settings → Open sessions in). */
+export type SessionHarness = "t3" | "herdr" | "ghostty";
+
+/** What `open_email_in_session` did: a T3 thread, or a terminal session. */
+export type SessionHandoff =
+  | ({ kind: "t3" } & T3Handoff)
+  | ({ kind: "terminal"; harness: Exclude<SessionHarness, "t3"> } & ClaudeHandoff);
+
+/** A T3 Code thread about one email (`t3_handoff::open_email_in_t3`). */
 export interface T3Handoff {
   thread_id: string;
   /** The `t3code://threads/…` link CXMail opened. */
@@ -718,10 +726,9 @@ export const api = {
       invoke<ReclassifyResult>("reclassify_inbox_messages"),
   },
   claude: {
-    openEmail: (accountId: string, folderName: string, uid: number) =>
-      invoke<ClaudeHandoff>("open_email_in_claude", { accountId, folderName, uid }),
+    /** Routed by Settings → Open sessions in (T3, Herdr or Ghostty). */
     openSession: (accountId: string, folderName: string, uid: number) =>
-      invoke<T3Handoff>("open_email_in_t3", { accountId, folderName, uid }),
+      invoke<SessionHandoff>("open_email_in_session", { accountId, folderName, uid }),
     getPrompt: (accountId: string, folderName: string, uid: number) =>
       invoke<string>("get_claude_prompt", { accountId, folderName, uid }),
     listRepos: () => invoke<ClaudeRepo[]>("list_claude_repos"),
@@ -776,6 +783,9 @@ export const api = {
     getShowInMenuBar: () => invoke<boolean>("get_show_in_menu_bar"),
     setShowInMenuBar: (visible: boolean) => invoke<void>("set_show_in_menu_bar", { visible }),
     /** Categories that pop a macOS notification. Default: ["primary"]. */
+    getSessionHarness: () => invoke<SessionHarness>("get_session_harness"),
+    setSessionHarness: (harness: SessionHarness) =>
+      invoke<SessionHarness>("set_session_harness", { harness }),
     getNotifyCategories: () => invoke<EmailCategory[]>("get_notify_categories"),
     /** Resolves to the list as saved (validated, in display order). */
     setNotifyCategories: (categories: EmailCategory[]) =>
