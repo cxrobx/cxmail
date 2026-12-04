@@ -151,6 +151,19 @@ pub fn delete(db_path: &str, campaign_id: &str) -> Result<CampaignSummary, AppEr
     db::campaigns::delete_campaign(&conn, campaign_id, "remote")
 }
 
+/// Set, move or clear a campaign's start date from Remote. Remote is a person,
+/// so it may bring the date earlier or clear it (agents may only push it
+/// later; see `db::campaigns::set_campaign_start_date`). The agent-shell hook
+/// denies this subcommand for that reason.
+pub fn set_start_date(
+    db_path: &str,
+    campaign_id: &str,
+    start_date: Option<&str>,
+) -> Result<CampaignDetail, AppError> {
+    let mut conn = open_db(db_path)?;
+    db::campaigns::set_campaign_start_date(&mut conn, campaign_id, start_date, "remote")
+}
+
 // ─── Campaign settings (human-only, like approve) ────────────────────────────
 //
 // Turning an account into a campaign sender and setting the CAN-SPAM postal
@@ -299,6 +312,7 @@ mod tests {
             window_start_hour: None,
             window_end_hour: None,
             approval_ttl_days: None,
+            start_date: None,
         };
         let draft = db::campaigns::create_campaign(&conn, input("Draft"), "mcp").unwrap();
         let sent = db::campaigns::create_campaign(&conn, input("Sent"), "mcp").unwrap();

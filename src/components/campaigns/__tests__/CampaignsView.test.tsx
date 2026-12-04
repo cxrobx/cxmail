@@ -302,4 +302,68 @@ describe("CampaignsView", () => {
     expect(screen.queryByRole("button", { name: /Spring run/ })).toBeNull();
     expect(screen.getByRole("button", { name: /Old draft.*Stopped · never sent/ })).toBeTruthy();
   });
+
+  it("labels an approved campaign waiting for its start date as Scheduled and lets a person move or clear it", async () => {
+    const scheduled: CampaignSummary = {
+      ...summaryFixture,
+      status: "approved",
+      start_date: "2030-01-14",
+      scheduled: true,
+    };
+    vi.spyOn(api.campaigns, "list").mockResolvedValue([scheduled]);
+    vi.spyOn(api.campaigns, "detail").mockResolvedValue({ ...detailFixture, summary: scheduled });
+    const setSpy = vi
+      .spyOn(api.campaigns, "setStartDate")
+      .mockResolvedValueOnce({ ...detailFixture, summary: { ...scheduled, start_date: "2030-02-03" } })
+      .mockResolvedValue({ ...detailFixture, summary: { ...scheduled, start_date: null, scheduled: false } });
+
+    render(<CampaignsView />);
+    const label = new Date(2030, 0, 14).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+    await waitFor(() => expect(screen.getAllByText(`Scheduled · ${label}`).length).toBeGreaterThan(0));
+    const row = await screen.findByTestId("campaign-start-date");
+    expect(row.textContent).toMatch(/Starts .*8:00 window opens/);
+
+    const input = screen.getByLabelText("Start date") as HTMLInputElement;
+    expect(input.value).toBe("2030-01-14");
+    const move = screen.getByRole("button", { name: "Move" }) as HTMLButtonElement;
+    expect(move.disabled).toBe(true);
+    fireEvent.change(input, { target: { value: "2030-02-03" } });
+    expect(move.disabled).toBe(false);
+    fireEvent.click(move);
+    await waitFor(() => expect(setSpy).toHaveBeenCalledWith("camp-1", "2030-02-03"));
+
+    fireEvent.click(await screen.findByRole("button", { name: "Clear" }));
+    await waitFor(() => expect(setSpy).toHaveBeenCalledWith("camp-1", null));
+    await waitFor(() =>
+      expect(screen.getByTestId("campaign-start-date").textContent).toMatch(/as soon as it's approved/),
+    );
+  });
+
+  it("shows the start date on the approval screen and offers no date field once sending began", async () => {
+    const planned: CampaignSummary = { ...summaryFixture, start_date: "2030-01-14" };
+    vi.spyOn(api.campaigns, "list").mockResolvedValue([planned]);
+    vi.spyOn(api.campaigns, "detail").mockResolvedValue({ ...detailFixture, summary: planned });
+    vi.spyOn(api.campaigns, "preview").mockResolvedValue({ ...previewFixture, start_date: "2030-01-14" });
+
+    render(<CampaignsView />);
+    fireEvent.click(await screen.findByRole("button", { name: /Review & approve/i }));
+    await waitFor(() => expect(screen.getByText(/from the start date/)).toBeTruthy());
+    const full = new Date(2030, 0, 14).toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" });
+    expect(screen.getByText(`${full}, 8:00`)).toBeTruthy();
+  });
+
+  it("hides the date field after the first send", async () => {
+    const started: CampaignSummary = {
+      ...summaryFixture,
+      status: "sending",
+      start_date: "2026-11-30",
+      counts: { ...summaryFixture.counts, sends_sent: 2, sends_total: 2 },
+    };
+    vi.spyOn(api.campaigns, "list").mockResolvedValue([started]);
+    vi.spyOn(api.campaigns, "detail").mockResolvedValue({ ...detailFixture, summary: started });
+    render(<CampaignsView />);
+    const row = await screen.findByTestId("campaign-start-date");
+    expect(row.textContent).toMatch(/^Started /);
+    expect(screen.queryByLabelText("Start date")).toBeNull();
+  });
 });

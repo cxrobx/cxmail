@@ -574,6 +574,8 @@ pub struct CampaignCreateParams {
     pub window_end_hour: Option<i32>,
     #[schemars(description = "Optional approval expiry TTL in days (default 14, max 90).")]
     pub approval_ttl_days: Option<i32>,
+    #[schemars(description = "Optional planned start date, YYYY-MM-DD in the owner's local time (today or later, up to 365 days out). Nothing sends before that day's sending window opens, even once approved. Use it when the sender inbox is still warming up or another campaign should finish first. Omit to send as soon as Chris approves.")]
+    pub start_date: Option<String>,
 }
 
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
@@ -600,6 +602,8 @@ pub struct CampaignUpdateParams {
     pub window_end_hour: Option<i32>,
     #[schemars(description = "Updated approval expiry TTL in days (1..90).")]
     pub approval_ttl_days: Option<i32>,
+    #[schemars(description = "Set or move the planned start date (YYYY-MM-DD, owner's local time); an empty string clears it. On a draft any change is allowed. Once approved, agents may only move it LATER, and only within the current approval's expiry; bringing it earlier or clearing it is refused (Chris does that in CXMail Desktop or Remote). Changing only the start date never pauses the campaign or asks for re-approval. Refused once the campaign has sent.")]
+    pub start_date: Option<String>,
 }
 
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
@@ -7840,6 +7844,7 @@ impl CxMailMcp {
                 window_start_hour: params.window_start_hour,
                 window_end_hour: params.window_end_hour,
                 approval_ttl_days: params.approval_ttl_days,
+                start_date: params.start_date,
             },
             "mcp",
         )
@@ -7854,13 +7859,24 @@ impl CxMailMcp {
 
     #[tool(
         name = "campaign_update",
-        description = "Edit a campaign's name, declared slots, steps, or sending limits within hard ceilings (daily_cap <= 200, min_gap_seconds >= 10). Editing a non-draft campaign automatically pauses it and marks it for human re-review before any further sends."
+        description = "Edit a campaign's name, declared slots, steps, sending limits within hard ceilings (daily_cap <= 200, min_gap_seconds >= 10), or planned start_date. Editing content or limits on a non-draft campaign automatically pauses it and marks it for human re-review before any further sends. Moving only the start date later does not."
     )]
     async fn campaign_update(
         &self,
         Parameters(params): Parameters<CampaignUpdateParams>,
     ) -> Result<CallToolResult, McpError> {
-        let conn = self.open_db()?;
+        let mut conn = self.open_db()?;
+        let start_date = params.start_date.clone();
+        let edits_more_than_start_date = params.name.is_some()
+            || params.slots.is_some()
+            || params.steps.is_some()
+            || params.daily_cap.is_some()
+            || params.min_gap_seconds.is_some()
+            || params.max_gap_seconds.is_some()
+            || params.window_days.is_some()
+            || params.window_start_hour.is_some()
+            || params.window_end_hour.is_some()
+            || params.approval_ttl_days.is_some();
         let steps = params.steps.map(|list| {
             list.into_iter()
                 .map(|s| db::campaigns::StepInput {
@@ -7872,24 +7888,41 @@ impl CxMailMcp {
                 })
                 .collect()
         });
-        let detail = db::campaigns::update_campaign(
-            &conn,
-            &params.campaign_id,
-            db::campaigns::UpdateCampaignInput {
-                name: params.name,
-                slots: params.slots,
-                steps,
-                daily_cap: params.daily_cap,
-                min_gap_seconds: params.min_gap_seconds,
-                max_gap_seconds: params.max_gap_seconds,
-                window_days: params.window_days,
-                window_start_hour: params.window_start_hour,
-                window_end_hour: params.window_end_hour,
-                approval_ttl_days: params.approval_ttl_days,
-            },
-            "mcp",
-        )
-        .map_err(|e| McpError::invalid_params(e.to_string(), None))?;
+        // The start date has its own rule (agents may only push an approved
+        // one later), so it goes through its own setter, and a call that only
+        // moves the date doesn't touch content or trigger re-approval.
+        let mut detail = if edits_more_than_start_date || start_date.is_none() {
+            Some(
+                db::campaigns::update_campaign(
+                    &conn,
+                    &params.campaign_id,
+                    db::campaigns::UpdateCampaignInput {
+                        name: params.name,
+                        slots: params.slots,
+                        steps,
+                        daily_cap: params.daily_cap,
+                        min_gap_seconds: params.min_gap_seconds,
+                        max_gap_seconds: params.max_gap_seconds,
+                        window_days: params.window_days,
+                        window_start_hour: params.window_start_hour,
+                        window_end_hour: params.window_end_hour,
+                        approval_ttl_days: params.approval_ttl_days,
+                    },
+                    "mcp",
+                )
+                .map_err(|e| McpError::invalid_params(e.to_string(), None))?,
+            )
+        } else {
+            None
+        };
+        if let Some(raw) = start_date.as_deref() {
+            let date = Some(raw.trim()).filter(|d| !d.is_empty());
+            detail = Some(
+                db::campaigns::set_campaign_start_date(&mut conn, &params.campaign_id, date, "mcp")
+                    .map_err(|e| McpError::invalid_params(e.to_string(), None))?,
+            );
+        }
+        let detail = detail.expect("update or start-date path ran");
 
         notify(&Envelope::new("email-mutated", &detail.summary.account_id, "", 0).with_tool("campaign_update")).await;
 
@@ -11679,6 +11712,7 @@ mod tests {
             window_start_hour: None,
             window_end_hour: None,
             approval_ttl_days: None,
+            start_date: None,
         };
         let rows = || {
             let mut slots = std::collections::BTreeMap::new();

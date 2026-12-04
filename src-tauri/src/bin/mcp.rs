@@ -701,6 +701,14 @@ async fn run_remote(db_path: &str, args: &[String]) -> (i32, String) {
                 Err(e) => err(e.to_string()),
             }
         }
+        Some("campaign-start-date") if args.len() == 2 || args.len() == 3 => {
+            // No date (or an empty one) clears it: send as soon as approved.
+            let date = args.get(2).map(String::as_str).filter(|s| !s.is_empty());
+            match cxmail_lib::mcp_remote_campaigns::set_start_date(db_path, &args[1], date) {
+                Ok(d) => (0, serde_json::to_string(&d).unwrap_or_default()),
+                Err(e) => err(e.to_string()),
+            }
+        }
         Some("campaign-settings") if args.len() == 1 => {
             match cxmail_lib::mcp_remote_campaigns::settings(db_path) {
                 Ok(s) => (0, serde_json::to_string(&s).unwrap_or_default()),
@@ -734,7 +742,7 @@ async fn run_remote(db_path: &str, args: &[String]) -> (i32, String) {
                 Err(_) => err("Invalid postal address body".into()),
             }
         }
-        _ => err("usage: cxmail-mcp remote preview-draft <account> <folder> <uid> | send-draft <account> <folder> <uid> <digest> | campaign-list [status] | campaign-detail <id> | campaign-preview <id> [n] | campaign-approve <id> <steps_sha256> <list_sha256> | campaign-resume <id> <steps_sha256> <list_sha256> | campaign-pause <id> [reason] | campaign-stop <id> [reason] | campaign-delete <id> | campaign-settings | campaign-sender <account> on|off | campaign-postal-address (JSON on stdin)".into()),
+        _ => err("usage: cxmail-mcp remote preview-draft <account> <folder> <uid> | send-draft <account> <folder> <uid> <digest> | campaign-list [status] | campaign-detail <id> | campaign-preview <id> [n] | campaign-approve <id> <steps_sha256> <list_sha256> | campaign-resume <id> <steps_sha256> <list_sha256> | campaign-pause <id> [reason] | campaign-stop <id> [reason] | campaign-delete <id> | campaign-start-date <id> [YYYY-MM-DD] | campaign-settings | campaign-sender <account> on|off | campaign-postal-address (JSON on stdin)".into()),
     }
 }
 

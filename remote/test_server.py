@@ -47,6 +47,7 @@ case "$2" in
   campaign-pause) echo '{"summary":{"id":"'$3'","status":"paused","pause_reason":"'${4:-remote_pause}'"},"steps":[],"recipients":[],"events":[],"steps_sha256":"%s","list_sha256":"%s"}' ;;
   campaign-stop) echo '{"summary":{"id":"'$3'","status":"stopped"},"steps":[],"recipients":[],"events":[],"steps_sha256":"%s","list_sha256":"%s"}' ;;
   campaign-delete) case "$3" in camp-1) echo '{"deleted":{"id":"camp-1","name":"Q2 Pilot","status":"draft"}}' ;; camp-sent) echo '{"error":"This campaign has already sent 3 emails; stop it instead so its history is kept."}'; exit 1 ;; camp-live) echo '{"error":"This campaign is sending right now; pause or stop it before deleting it."}'; exit 1 ;; *) echo '{"error":"campaign not found"}'; exit 1 ;; esac ;;
+  campaign-start-date) case "$3" in camp-1) echo '{"summary":{"id":"camp-1","status":"approved","start_date":'$([ -n "$4" ] && echo '"'$4'"' || echo null)',"scheduled":'$([ -n "$4" ] && echo true || echo false)'},"steps":[],"recipients":[],"events":[],"steps_sha256":"x","list_sha256":"y"}' ;; camp-sent) echo '{"error":"this campaign has already started sending (3 sends); pause it instead of changing its start date"}'; exit 1 ;; *) echo '{"error":"campaign not found"}'; exit 1 ;; esac ;;
   campaign-settings) echo '{"postal_address":null,"accounts":[{"id":"a1","email":"me@example.com","display_name":"Me","campaign_sender":false}]}' ;;
   campaign-sender) if [ "$3" = "a1" ]; then echo '{"account_id":"a1","email":"me@example.com","campaign_sender":'$([ "$4" = on ] && echo true || echo false)',"paused_campaigns":0}'; else echo '{"error":"account not found"}'; exit 1; fi ;;
   campaign-postal-address) cat > "$(dirname "$0")/postal.json"; echo '{"postal_address":"1 Main St"}' ;;
@@ -1469,6 +1470,33 @@ class Api(unittest.TestCase):
             logged = f.read()
         self.assertIn("remote campaign-delete camp-1", logged)
         self.assertNotIn("campaign-delete bad/id", logged)
+
+    def test_campaign_start_date_sets_clears_and_maps_refusals(self):
+        body = {"campaign_id": "camp-1", "start_date": "2026-12-14"}
+        self.assertEqual(self.req("/api/campaigns/start-date", body, login=None)[0], 403)
+        self.assertEqual(self.req("/api/campaigns/start-date", body, headers={"X-CXMail-Remote": "0"})[0], 400)
+        for bad in ("12/14/2026", "2026-12-14; rm", 20261214, "tomorrow"):
+            self.assertEqual(self.req("/api/campaigns/start-date", {"campaign_id": "camp-1", "start_date": bad})[0], 400, bad)
+        self.assertEqual(self.req("/api/campaigns/start-date", {"campaign_id": "missing", "start_date": "2026-12-14"})[0], 404)
+        code, _, raw = self.req("/api/campaigns/start-date", {"campaign_id": "camp-sent", "start_date": "2026-12-14"})
+        self.assertEqual(code, 409)
+        self.assertEqual(json.loads(raw)["code"], "start_date_refused")
+
+        code, _, raw = self.req("/api/campaigns/start-date", body)
+        self.assertEqual(code, 200)
+        out = json.loads(raw)
+        self.assertTrue(out["ok"])
+        self.assertEqual(out["summary"]["start_date"], "2026-12-14")
+        self.assertTrue(out["summary"]["scheduled"])
+
+        code, _, raw = self.req("/api/campaigns/start-date", {"campaign_id": "camp-1", "start_date": None})
+        self.assertEqual(code, 200)
+        self.assertIsNone(json.loads(raw)["summary"]["start_date"])
+        with open(CALLS) as f:
+            logged = f.read().splitlines()
+        self.assertIn("remote campaign-start-date camp-1 2026-12-14", logged)
+        self.assertIn("remote campaign-start-date camp-1", logged, "null clears: no date argument")
+        self.assertFalse(any("12/14/2026" in line or "tomorrow" in line for line in logged))
 
     def test_campaign_settings_sender_and_postal_address(self):
         self.assertEqual(self.req("/api/campaign-settings", login=None)[0], 403)

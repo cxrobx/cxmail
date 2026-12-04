@@ -113,6 +113,15 @@ final class CampaignsStore {
         await afterMutation(id)
     }
 
+    /// Sets, moves or clears (nil) the planned start date. The phone is a
+    /// person, so it may bring the date earlier or clear it.
+    func setStartDate(_ id: String, _ day: Date?) async throws {
+        mutating = true; defer { mutating = false }
+        let value: Any = day.map(CampaignFormat.startDayString) ?? NSNull()
+        _ = try await api.data("/api/campaigns/start-date", body: ["campaign_id": id, "start_date": value])
+        await afterMutation(id)
+    }
+
     func stop(_ id: String) async throws {
         mutating = true; defer { mutating = false }
         _ = try await api.data("/api/campaigns/stop", body: ["campaign_id": id])

@@ -2116,6 +2116,26 @@ class Handler(BaseHTTPRequestHandler):
                 except SendError as e:
                     return self._campaign_error(e)
                 return self._send(200, dict(out, ok=True))
+            if url.path == "/api/campaigns/start-date":
+                # Set, move or clear a planned start date. Remote is a person,
+                # so the helper lets it bring the date earlier or clear it; the
+                # database refuses past dates and campaigns that already sent.
+                cid = self._campaign_id(data.get("campaign_id"))
+                start_date = data.get("start_date")
+                if start_date is not None and (
+                        not isinstance(start_date, str)
+                        or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", start_date)):
+                    raise ValueError("start_date must be YYYY-MM-DD or null")
+                try:
+                    out = (run_send_bin("campaign-start-date", cid, start_date) if start_date
+                           else run_send_bin("campaign-start-date", cid))
+                except SendError as e:
+                    low = str(e).lower()
+                    if "not found" not in low and any(k in low for k in (
+                            "start_date", "start date", "already started", "in the past")):
+                        return self._send(409, {"error": str(e), "code": "start_date_refused"})
+                    return self._campaign_error(e)
+                return self._send(200, dict(out, ok=True))
             if url.path == "/api/campaigns/delete":
                 # Only a campaign that never sent anything; the helper's
                 # database check is the authority, this just maps its refusal.

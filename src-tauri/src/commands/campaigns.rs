@@ -262,6 +262,33 @@ pub async fn delete_campaign(
     Ok(deleted)
 }
 
+/// Set, move or clear a campaign's planned start date (`YYYY-MM-DD`, local).
+/// Desktop is a person, so it may bring the date earlier or clear it; the
+/// database applies the rules (see `db::campaigns::set_campaign_start_date`).
+#[tauri::command]
+pub async fn set_campaign_start_date(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    campaign_id: String,
+    start_date: Option<String>,
+) -> Result<CampaignDetail, AppError> {
+    let id = validate_non_empty_id("campaign_id", &campaign_id)?;
+    let date = start_date
+        .as_deref()
+        .map(str::trim)
+        .filter(|d| !d.is_empty())
+        .map(str::to_string);
+    if date.as_ref().is_some_and(|d| d.len() != 10) {
+        return Err(AppError::General("start_date must look like 2026-12-14".into()));
+    }
+    let detail = {
+        let mut conn = state.db.safe_lock();
+        db::campaigns::set_campaign_start_date(&mut conn, &id, date.as_deref(), "desktop")?
+    };
+    let _ = app.emit("campaigns-changed", ());
+    Ok(detail)
+}
+
 #[tauri::command]
 pub async fn set_account_campaign_sender(
     app: AppHandle,

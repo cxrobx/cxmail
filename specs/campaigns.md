@@ -49,6 +49,36 @@ direction only: pause, stop, remove a recipient, or add to suppression.
   and Completed separately, never together as "Finished" or "Done".
 - `completed`: every recipient has finished every step or was excluded.
 
+### Start date
+
+A campaign may carry a planned **start date** (`campaigns.start_date`, v72): a calendar
+day in the account owner's local time, `YYYY-MM-DD`, or NULL for "as soon as approved".
+It is for holding an approved campaign while its inbox warms up or another plan runs
+first. It is not a status: an approved campaign waiting for its date reads as
+**"Scheduled · Dec 14"** (`CampaignSummary.scheduled`) on every surface, and pause, stop,
+resume and the state machine above are unchanged.
+
+- **Runner:** `claim_next_send` skips a campaign whose start date is after today's local
+  day; an unparseable stored date skips too (fails closed). On the day, sending begins
+  when the window opens. Waiting is not a pause and posts no notice.
+- **Approval:** the approval row records the date shown (`campaign_approvals.start_date`)
+  and the approval screen shows it. Expiry is `ttl` days after the later of the approval
+  time and the start day's window opening, so a campaign planned weeks out keeps its full
+  approval window from the day it starts. `next_send_at` never precedes the start.
+- **Who may change it** (`db::campaigns::set_campaign_start_date`), only while nothing
+  has been sent or claimed (`sends_total = 0`) and never on stopped/completed; a new date
+  must be today or later and at most 365 days out:
+
+| Who | Draft | Approved |
+|---|---|---|
+| A person (Desktop `set_campaign_start_date`, Remote `POST /api/campaigns/start-date` → `cxmail-mcp remote campaign-start-date`) | set, move, clear | set, move earlier or later, clear. The latest approval's expiry is re-anchored to the new date, but its base stays the approval time, so clearing never renews an old approval. |
+| An agent (MCP `campaign_create`/`campaign_update` `start_date`) | set, move, clear | move **later** only, and only to a day the current approval still covers. It can delay mail, never speed it up or stretch an approval. |
+
+  Changing only the date never pauses the campaign or asks for re-approval: the content
+  and list fingerprints are untouched, and an earlier date is a person's call. The
+  agent-shell hook denies `cxmail-mcp remote campaign-start-date` like `campaign-approve`,
+  since Remote's person rule would let a shell bring a date earlier.
+
 ### Deleting
 
 A campaign with **zero rows in `campaign_sends`** (no send was ever claimed, in any
@@ -153,12 +183,12 @@ All tools return fenced output as other tools do. None of them sends.
 | Tool | Does |
 |---|---|
 | `account_set_campaign_sender` | enable an eligible configured account by ID or email, or disable any account and pause its approved and sending campaigns |
-| `campaign_create` | name, sender account (must be a campaign account), slots, steps → `draft` |
-| `campaign_update` | edit steps, slots, limits (limits only within ceilings; editing a non-draft campaign triggers `needs_reapproval`) |
+| `campaign_create` | name, sender account (must be a campaign account), slots, steps, optional `start_date` → `draft` |
+| `campaign_update` | edit steps, slots, limits (limits only within ceilings; editing a non-draft campaign triggers `needs_reapproval`), or `start_date` (see Start date: later only once approved, no re-approval) |
 | `campaign_add_recipients` | rows of email + slot values; dedupe, validate, report exclusions |
 | `campaign_remove_recipients` | always allowed (safe direction) |
 | `campaign_preview` | renders N recipients exactly as they'd be sent, with exclusions |
-| `campaign_status` / `list_campaigns` | counts per status, sends today, next send time, stop-rule events, replies with thread refs |
+| `campaign_status` / `list_campaigns` | counts per status, sends today, next send time, start date and `scheduled`, stop-rule events, replies with thread refs |
 | `campaign_pause` / `campaign_stop` | always allowed |
 | `campaign_delete` | only a never-sent, never-approved campaign in `draft` or `stopped` (see Deleting) |
 | `suppress_address` | add an address or domain to suppression |

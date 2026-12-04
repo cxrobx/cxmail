@@ -740,6 +740,8 @@ function campaignPill(c) {
   if (c.needs_reapproval || (c.status === "draft" && c.step_count > 0 && c.counts && c.counts.eligible > 0)) {
     return ["Needs approval", "warn"];
   }
+  // Approved but waiting for its start date: a label on the status, not a status.
+  if (c.scheduled && c.start_date) return ["Scheduled · " + fmtStartDate(c.start_date, true), "ok"];
   const map = {
     draft: ["Draft", ""],
     approved: ["Approved", "ok"],
@@ -760,6 +762,58 @@ function campaignNeedsAttention(c) {
 }
 function updateCampaignBadge(list) {
   state.campaignBadge = list.filter(campaignNeedsAttention).length;
+}
+// A start date is a local calendar day (YYYY-MM-DD); build it as local time so
+// it never shifts a day the way new Date("2026-12-14") (UTC midnight) can.
+function parseStartDate(ymd) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(ymd || "");
+  return m ? new Date(+m[1], +m[2] - 1, +m[3]) : null;
+}
+function fmtStartDate(ymd, short) {
+  const d = parseStartDate(ymd);
+  if (!d) return ymd || "";
+  return d.toLocaleDateString(undefined, short ? { month: "short", day: "numeric" } : { weekday: "short", month: "short", day: "numeric" });
+}
+function todayYmd() {
+  const d = new Date();
+  return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
+}
+// The date can change until anything is sent; the server enforces the same rule.
+function startDateEditable(c) {
+  return c.status !== "completed" && c.status !== "stopped" && campaignNeverSent(c);
+}
+function startDateSection(s) {
+  const has = !!s.start_date;
+  const pending = !has || !s.counts || s.counts.sends_total === 0;
+  const lead = has
+    ? (s.scheduled ? "Starts " : (s.status === "draft" || s.needs_reapproval ? "Planned start " : "Start date ")) + fmtStartDate(s.start_date) + ", when the " + s.window_start_hour + ":00 window opens."
+    : "Sends as soon as it's approved.";
+  const kids = [h("h2", {}, "Start date"), h("div", { class: "meta" }, pending ? lead : "Started " + fmtStartDate(s.start_date) + ".")];
+  if (startDateEditable(s)) {
+    const input = h("input", { type: "date", min: todayYmd(), value: s.start_date || "", "aria-label": "Start date",
+      style: "font:inherit;padding:8px 10px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:inherit;min-height:44px" });
+    const save = h("button", { class: "cpill ok", style: "min-height:44px;padding:0 14px", disabled: true }, "Save");
+    const clear = has ? h("button", { class: "cpill", style: "min-height:44px;padding:0 14px" }, "Clear") : null;
+    const send = async (value) => {
+      save.disabled = true; if (clear) clear.disabled = true;
+      try {
+        await api("/api/campaigns/start-date", { campaign_id: s.id, start_date: value });
+        haptic(); toast(value ? "Starts " + fmtStartDate(value) : "Start date cleared");
+        refreshCampaignBadge(); openCampaign(s.id);
+      } catch (e) { toast(e.message, 5000); save.disabled = false; if (clear) clear.disabled = false; }
+    };
+    input.addEventListener("input", () => { save.disabled = !input.value || input.value === (s.start_date || ""); });
+    save.addEventListener("click", () => send(input.value));
+    if (clear) clear.addEventListener("click", () => send(null));
+    kids.push(h("div", { class: "row", style: "gap:8px;margin-top:10px;flex-wrap:wrap;align-items:center" }, input, save, clear));
+    kids.push(h("div", { class: "meta", style: "margin-top:8px;font-size:12px" },
+      "Nothing sends before this day, even once approved. Changing it never needs re-approval."));
+  }
+  return h("div", { class: "csec" }, ...kids);
+}
+function fmtExpiry(iso) {
+  const d = new Date(iso);
+  return isNaN(d) ? iso : d.toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
 }
 function fmtWindow(c) {
   const names = { "1": "Mon", "2": "Tue", "3": "Wed", "4": "Thu", "5": "Fri", "6": "Sat", "7": "Sun" };
@@ -795,7 +849,8 @@ function renderCampaignList(err) {
   for (const c of shown) {
     const [label, tone] = campaignPill(c);
     const cnt = c.counts || {};
-    const stats = (cnt.sends_sent || 0) + " sent · " + (cnt.eligible || 0) + " eligible"
+    const stats = (c.start_date && !cnt.sends_sent ? "Starts " + fmtStartDate(c.start_date, true) + " · " : "")
+      + (cnt.sends_sent || 0) + " sent · " + (cnt.eligible || 0) + " eligible"
       + (cnt.replied ? " · " + cnt.replied + " replied" : "")
       + (cnt.bounced ? " · " + cnt.bounced + " bounced" : "");
     box.append(h("a", { class: "msg", href: "#/campaign/" + encodeURIComponent(c.id) },
@@ -933,6 +988,8 @@ function renderCampaignDetail(d) {
     h("div", { class: "cstat" }, h("b", {}, String(cnt.bounced || 0)), h("span", {}, "Bounced")),
     h("div", { class: "cstat" }, h("b", {}, String(cnt.excluded || 0)), h("span", {}, "Excluded"))));
 
+  if (s.start_date || startDateEditable(s)) parts.push(startDateSection(s));
+
   // Steps
   parts.push(h("div", { class: "csec" },
     h("h2", {}, "Steps (" + d.steps.length + ")"),
@@ -1041,7 +1098,8 @@ function renderCampaignApproval(p, mode) {
       h("h1", {}, p.campaign_name),
       h("div", { class: "meta" }, "From ", h("b", {}, p.sender_email), " · ", p.eligible_count, " eligible", p.delta_new_count ? " (" + p.delta_new_count + " new)" : ""),
       h("div", { class: "meta" }, "Cap ", p.daily_cap, "/day (today ", p.sends_today_account, ") · gap ", p.min_gap_seconds, "–", p.max_gap_seconds, "s · ", fmtWindow(p)),
-      h("div", { class: "meta" }, "Approval valid ", p.approval_ttl_days, " days (expires ", p.estimated_expiry, ")"),
+      h("div", { class: "meta" }, "Starts: ", h("b", {}, p.start_date ? fmtStartDate(p.start_date) + ", " + p.window_start_hour + ":00" : "as soon as you approve")),
+      h("div", { class: "meta" }, "Approval valid ", p.approval_ttl_days, " days", p.start_date ? " from the start date" : "", " (expires ", fmtExpiry(p.estimated_expiry), ")"),
       p.postal_address ? h("div", { class: "meta" }, "Postal footer: ", p.postal_address) : null)];
 
   if (blocked) {

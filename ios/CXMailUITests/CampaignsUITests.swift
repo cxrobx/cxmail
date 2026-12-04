@@ -79,6 +79,47 @@ final class CampaignsUITests: XCTestCase {
         capture("Approved campaign detail")
     }
 
+    func testStartDateHoldsAnApprovedCampaignUntilCleared() {
+        launch()
+        openCampaigns()
+        app.buttons["campaign-cmp_open_house"].tap()
+        let row = app.buttons["campaignStartDate"]
+        reveal(row)
+        XCTAssertTrue(row.label.contains("As soon as approved"), row.label)
+        row.tap()
+        XCTAssertTrue(app.datePickers["campaignStartDatePicker"].waitForExistence(timeout: 5))
+        capture("Start date picker")
+        let save = app.buttons["saveCampaignStartDate"]
+        XCTAssertTrue(save.isEnabled, "Tomorrow is preselected for a campaign without a date")
+        save.tap()
+
+        let tomorrow = Calendar.current.date(byAdding: .day, value: 1, to: Calendar.current.startOfDay(for: .now))!
+        let dayText = tomorrow.formatted(.dateTime.weekday(.abbreviated).month(.abbreviated).day())
+        let planned = NSPredicate(format: "label CONTAINS %@", dayText)
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: planned, object: row)], timeout: 10), .completed,
+                       "The row shows the saved day")
+        capture("Draft with a start date")
+
+        let review = app.buttons["reviewCampaign"]
+        reveal(review); review.tap()
+        let starts = app.descendants(matching: .any)["reviewStartDate"]
+        XCTAssertTrue(starts.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts.containing(planned).firstMatch.exists, "The approval screen names the start date")
+        let approve = app.buttons["approveCampaign"]
+        let enabled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true"), object: approve)
+        XCTAssertEqual(XCTWaiter.wait(for: [enabled], timeout: 10), .completed)
+        approve.tap(); confirm("confirmApproveCampaign")
+
+        let shortDay = tomorrow.formatted(.dateTime.month(.abbreviated).day())
+        let status = app.staticTexts["Scheduled · \(shortDay)"]
+        XCTAssertTrue(status.waitForExistence(timeout: 10), "Approved with a future start reads as Scheduled")
+        capture("Scheduled campaign")
+
+        reveal(row); row.tap()
+        confirm("clearCampaignStartDate")
+        XCTAssertTrue(app.staticTexts["Approved"].waitForExistence(timeout: 10), "Clearing lets it send as soon as approved")
+    }
+
     func testCampaignStepOpensItsFullMessage() {
         launch()
         openCampaigns()

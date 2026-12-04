@@ -353,14 +353,21 @@ extension Fixtures {
         let status = c["status"] as? String ?? "draft"
         let active = status == "approved" || status == "sending"
         let approved = status != "draft"
-        return ["id": id, "name": c["name"] as? String ?? id, "account_id": "outreach", "sender_email": "outreach@try.example.com",
+        let startDate = c["start_date"] as? String
+        let today = CampaignFormat.startDayString(.now)
+        let scheduled = active && (startDate.map { $0 > today } ?? false)
+        return ["id": id, "start_date": startDate as Any? ?? NSNull(), "scheduled": scheduled, "name": c["name"] as? String ?? id, "account_id": "outreach", "sender_email": "outreach@try.example.com",
                 "sender_is_campaign_account": campaignSenders["outreach"] ?? false, "status": status,
                 "slots": ["first_name", "company"], "daily_cap": 30, "min_gap_seconds": 90, "max_gap_seconds": 180,
                 "window_days": "1,2,3,4,5", "window_start_hour": 8, "window_end_hour": 18, "approval_ttl_days": 14,
                 "needs_reapproval": c["needs_reapproval"] as? Bool ?? false, "reapproval_kind": NSNull(),
                 "pause_reason": c["pause_reason"] ?? NSNull(), "created_by": "agent",
                 "created_at": "2026-11-24 15:02:11", "updated_at": "2026-11-29 09:14:40", "step_count": 2, "counts": counts,
-                "next_send_at": active ? ISO8601DateFormatter().string(from: Date().addingTimeInterval(240)) as Any : NSNull() as Any,
+                // As the mini estimates it: never before the start day's window opens.
+                "next_send_at": !active ? NSNull() as Any
+                    : ISO8601DateFormatter().string(from: scheduled
+                        ? Calendar.current.date(bySettingHour: 8, minute: 0, second: 0, of: CampaignFormat.startDay(startDate) ?? .now) ?? .now
+                        : Date().addingTimeInterval(240)) as Any,
                 "latest_approval": approved ? ["id": 1, "campaign_id": id, "steps_sha256": stepsDigest, "list_sha256": listDigest,
                     "account_id": "outreach", "daily_cap": 30, "min_gap_seconds": 90, "max_gap_seconds": 180, "window_days": "1,2,3,4,5",
                     "window_start_hour": 8, "window_end_hour": 18, "expires_at": "2026-12-08 09:00:00", "approver_surface": "remote",
@@ -434,6 +441,7 @@ extension Fixtures {
                 "daily_cap": 30, "sends_today_account": 18, "min_gap_seconds": 90, "max_gap_seconds": 180,
                 "window_days": "1,2,3,4,5", "window_start_hour": 8, "window_end_hour": 18, "approval_ttl_days": 14,
                 "estimated_expiry": ISO8601DateFormatter().string(from: Date().addingTimeInterval(14 * 86_400)),
+                "start_date": summary["start_date"] ?? NSNull(),
                 "steps_sha256": stepsDigest, "list_sha256": listDigest, "needs_reapproval": summary["needs_reapproval"] ?? false,
                 "reapproval_kind": NSNull(), "blockers": blockers]
     }
@@ -465,6 +473,20 @@ extension Fixtures {
             try require()
             campaigns[id]?["status"] = "paused"
             campaigns[id]?["pause_reason"] = body?["reason"] as? String ?? "remote_pause"
+            return campaignDetail(id)
+        case "/api/campaigns/start-date":
+            // The mini's rules: not once anything was sent, never a past day.
+            try require()
+            let sent = (campaignSummary(id)["counts"] as? [String: Any])?["sends_total"] as? Int ?? 0
+            if sent > 0 {
+                throw MailError.server("this campaign has already started sending (\(sent) sends); pause it instead of changing its start date")
+            }
+            if let day = body?["start_date"] as? String {
+                guard day >= CampaignFormat.startDayString(.now) else { throw MailError.server("start_date \(day) is in the past") }
+                campaigns[id]?["start_date"] = day
+            } else {
+                campaigns[id]?["start_date"] = nil
+            }
             return campaignDetail(id)
         case "/api/campaigns/stop":
             try require()

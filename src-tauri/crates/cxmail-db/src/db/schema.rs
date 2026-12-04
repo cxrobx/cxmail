@@ -1,7 +1,7 @@
 use chrono::{DateTime, FixedOffset, Utc};
 use rusqlite::{Connection, Result};
 
-const CURRENT_VERSION: i32 = 71;
+const CURRENT_VERSION: i32 = 72;
 
 /// Initialize the database, creating tables if needed and running migrations.
 pub fn initialize(conn: &Connection) -> Result<()> {
@@ -248,6 +248,9 @@ pub fn initialize(conn: &Connection) -> Result<()> {
     if version < 71 {
         super::campaigns::migrate_sender_policy(conn)?;
     }
+    if version < 72 {
+        migrate_v72_campaign_start_date(conn)?;
+    }
 
     set_schema_version(conn, CURRENT_VERSION)?;
     Ok(())
@@ -386,6 +389,21 @@ pub(crate) fn migrate_v61_triage(conn: &Connection) -> Result<()> {
         )?;
     }
     super::triage::create_table(conn)
+}
+
+/// v72: a campaign's planned start date (`specs/campaigns.md` § Start date).
+/// `campaigns.start_date` is a local calendar day (`YYYY-MM-DD`) or NULL for
+/// "as soon as approved"; `campaign_approvals.start_date` records the date the
+/// person saw when approving. Both nullable, so existing rows keep sending as
+/// before.
+pub(crate) fn migrate_v72_campaign_start_date(conn: &Connection) -> Result<()> {
+    if !table_has_column(conn, "campaigns", "start_date")? {
+        conn.execute_batch("ALTER TABLE campaigns ADD COLUMN start_date TEXT;")?;
+    }
+    if !table_has_column(conn, "campaign_approvals", "start_date")? {
+        conn.execute_batch("ALTER TABLE campaign_approvals ADD COLUMN start_date TEXT;")?;
+    }
+    Ok(())
 }
 
 /// v67: CXMail Campaigns (`specs/campaigns.md`). Adds `accounts.campaign_sender`

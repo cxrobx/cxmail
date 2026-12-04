@@ -891,6 +891,7 @@ mod tests {
                 window_start_hour: Some(8),
                 window_end_hour: Some(18),
                 approval_ttl_days: Some(14),
+                start_date: None,
             },
             "agent",
         )
@@ -1031,6 +1032,7 @@ mod tests {
                 window_start_hour: Some(8),
                 window_end_hour: Some(18),
                 approval_ttl_days: Some(14),
+                start_date: None,
             },
             "agent",
         )

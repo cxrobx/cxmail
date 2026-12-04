@@ -5,7 +5,7 @@
 //! (`cxmail-db`, `cxmail-email`, `cxmail-mcp`, desktop app) shares one exact
 //! definition of fingerprints, validation, and stop-rule matching.
 
-use chrono::{DateTime, Datelike, Duration, FixedOffset, Timelike};
+use chrono::{DateTime, Datelike, Duration, FixedOffset, NaiveDate, Timelike};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -620,6 +620,57 @@ pub fn validate_limits(
     Ok(())
 }
 
+/// How far ahead a campaign's start date may be planned.
+pub const MAX_START_DATE_DAYS_AHEAD: i64 = 365;
+
+/// Parse a campaign start date: a calendar day (`YYYY-MM-DD`) in the account
+/// owner's local time. Sending can begin when that day's window opens.
+pub fn parse_start_date(raw: &str) -> Result<NaiveDate, String> {
+    let trimmed = raw.trim();
+    NaiveDate::parse_from_str(trimmed, "%Y-%m-%d")
+        .map_err(|_| format!("start_date must be a calendar date like 2026-12-14, got '{trimmed}'"))
+}
+
+/// Validate a start date a person or agent is setting now: today or later, and
+/// no more than [`MAX_START_DATE_DAYS_AHEAD`] days out.
+pub fn validate_new_start_date(raw: &str, today_local: NaiveDate) -> Result<NaiveDate, String> {
+    let date = parse_start_date(raw)?;
+    if date < today_local {
+        return Err(format!(
+            "start_date {date} is in the past; pick today ({today_local}) or later"
+        ));
+    }
+    if date > today_local + Duration::days(MAX_START_DATE_DAYS_AHEAD) {
+        return Err(format!(
+            "start_date {date} is more than {MAX_START_DATE_DAYS_AHEAD} days away"
+        ));
+    }
+    Ok(date)
+}
+
+/// True once the local calendar day has reached the start date. A campaign
+/// with no start date has always started.
+pub fn start_date_reached(now_local: DateTime<FixedOffset>, start: Option<NaiveDate>) -> bool {
+    start.map_or(true, |date| now_local.date_naive() >= date)
+}
+
+/// The moment the start date's sending day begins: `window_start_hour` local
+/// on that date, in `offset`. Used to anchor approval expiry and the
+/// next-send estimate.
+pub fn start_date_opens_at(
+    start: NaiveDate,
+    offset: FixedOffset,
+    window_start_hour: i32,
+) -> DateTime<FixedOffset> {
+    let naive = start
+        .and_hms_opt(window_start_hour.clamp(0, 23) as u32, 0, 0)
+        .unwrap_or_else(|| start.and_hms_opt(0, 0, 0).expect("midnight is valid"));
+    DateTime::<FixedOffset>::from_naive_utc_and_offset(
+        naive - Duration::seconds(offset.local_minus_utc() as i64),
+        offset,
+    )
+}
+
 /// Parse comma-separated ISO weekday numbers (1 = Monday .. 7 = Sunday).
 pub fn parse_window_days(spec: &str) -> Result<Vec<u32>, String> {
     let mut days = BTreeSet::new();
@@ -1155,5 +1206,39 @@ mod tests {
         assert!(body.contains("Best,\nSam"));
         assert!(body.contains(UNSUBSCRIBE_LINE));
         assert!(body.contains("123 Main St, Austin, TX 78701"));
+    }
+
+    #[test]
+    fn start_date_validation_rejects_past_far_and_malformed_dates() {
+        let today = NaiveDate::from_ymd_opt(2026, 12, 4).unwrap();
+        assert_eq!(
+            validate_new_start_date("2026-12-14", today).unwrap(),
+            NaiveDate::from_ymd_opt(2026, 12, 14).unwrap()
+        );
+        assert!(validate_new_start_date("2026-12-04", today).is_ok(), "today is allowed");
+        assert!(validate_new_start_date("2026-12-03", today).is_err(), "past is refused");
+        assert!(validate_new_start_date("2028-01-01", today).is_err(), "too far out");
+        assert!(validate_new_start_date("12/14/2026", today).is_err());
+        assert!(validate_new_start_date("2026-12-14T08:00", today).is_err());
+    }
+
+    #[test]
+    fn start_date_reached_compares_local_calendar_days() {
+        let offset = FixedOffset::west_opt(5 * 3600).unwrap();
+        let start = NaiveDate::from_ymd_opt(2026, 12, 14).unwrap();
+        let late_eve = offset.with_ymd_and_hms(2026, 12, 13, 23, 59, 0).unwrap();
+        let morning = offset.with_ymd_and_hms(2026, 12, 14, 0, 1, 0).unwrap();
+        assert!(!start_date_reached(late_eve, Some(start)));
+        assert!(start_date_reached(morning, Some(start)));
+        assert!(start_date_reached(late_eve, None), "no start date = already started");
+    }
+
+    #[test]
+    fn start_date_opens_at_the_window_start_in_local_time() {
+        let offset = FixedOffset::west_opt(5 * 3600).unwrap();
+        let start = NaiveDate::from_ymd_opt(2026, 12, 14).unwrap();
+        let opens = start_date_opens_at(start, offset, 8);
+        assert_eq!(opens, offset.with_ymd_and_hms(2026, 12, 14, 8, 0, 0).unwrap());
+        assert_eq!(opens.to_utc().to_rfc3339(), "2026-12-14T13:00:00+00:00");
     }
 }

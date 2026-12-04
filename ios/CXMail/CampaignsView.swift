@@ -202,6 +202,7 @@ struct CampaignDetailView: View {
     let id: String
     @State private var confirmStop = false
     @State private var confirmDelete = false
+    @State private var editingStartDate = false
     @State private var busy = false
     @State private var actionError: String?
     @State private var changedTick = 0
@@ -235,6 +236,7 @@ struct CampaignDetailView: View {
                         Text("You’ll see rendered samples, every exclusion and the exact fingerprints before anything is sent.")
                     }
                 }
+                startDate(summary)
                 progress(summary)
                 limits(summary)
                 if let detail {
@@ -306,6 +308,46 @@ struct CampaignDetailView: View {
             Text("It never sent anything, so nothing is lost but the draft.")
         }
         .sensoryFeedback(.impact, trigger: changedTick)
+        .sheet(isPresented: $editingStartDate) {
+            if let summary {
+                CampaignStartDateSheet(summary: summary) { day in
+                    try await store.setStartDate(id, day)
+                    changedTick += 1
+                }
+            }
+        }
+    }
+
+    /// When sending may begin. Editable until the first send; the sheet is a
+    /// short, self-contained choice, so it presents over the detail.
+    @ViewBuilder private func startDate(_ summary: CampaignSummary) -> some View {
+        if summary.canChangeStartDate {
+            Section {
+                Button { editingStartDate = true } label: {
+                    LabeledContent {
+                        Text(summary.startDay.map(CampaignFormat.startDayText) ?? "As soon as approved")
+                            .foregroundStyle(summary.isScheduled ? Color.accentColor : .secondary)
+                    } label: {
+                        Label {
+                            Text("Start date").foregroundStyle(.primary)
+                        } icon: {
+                            Image(systemName: "calendar.badge.clock").foregroundStyle(Color.accentColor)
+                        }
+                    }
+                }
+                .tint(.primary)
+                .disabled(busy || store.mutating)
+                .accessibilityIdentifier("campaignStartDate")
+            } footer: {
+                Text(summary.startDay == nil
+                     ? "Pick a day to hold this campaign, for example while its inbox warms up."
+                     : "Nothing sends before this day, even once approved. Sending starts when the \(CampaignFormat.hour(summary.windowStartHour ?? 8)) window opens.")
+            }
+        } else if let day = summary.startDay {
+            Section {
+                LabeledContent("Started") { Text(CampaignFormat.startDayText(day)) }
+            }
+        }
     }
 
     private func reviewTitle(_ summary: CampaignSummary, _ mode: CampaignReviewMode) -> String {
@@ -622,13 +664,22 @@ struct CampaignReviewView: View {
             }
             LabeledContent("Gap between sends") { Text(p.gapText).monospacedDigit() }
             LabeledContent("Sending window", value: p.windowText)
+            LabeledContent("Starts") {
+                Text(CampaignFormat.startDay(p.startDate).map { "\(CampaignFormat.startDayText($0)), \(CampaignFormat.hour(p.windowStartHour ?? 8))" }
+                     ?? "As soon as you approve")
+            }
+            .accessibilityIdentifier("reviewStartDate")
             if let expiry = CampaignFormat.date(p.estimatedExpiry) {
                 LabeledContent("Approval expires") {
                     Text(expiry, format: .dateTime.month(.abbreviated).day().hour().minute()).monospacedDigit()
                 }
             }
         } footer: {
-            if let ttl = p.approvalTtlDays { Text("Sending pauses after \(ttl) days until you approve again.") }
+            if let ttl = p.approvalTtlDays {
+                Text(p.startDate == nil
+                     ? "Sending pauses after \(ttl) days until you approve again."
+                     : "Nothing sends before the start date. Sending pauses \(ttl) days after it until you approve again.")
+            }
         }
         if let address = p.postalAddress, !address.isEmpty {
             Section("Postal footer") { Text(address).font(.subheadline).textSelection(.enabled) }
@@ -906,5 +957,80 @@ struct CampaignStepView: View {
         }
         .navigationTitle("Step \(stepOrder)")
         .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+// MARK: - Start date
+
+/// Pick, move or clear the day a campaign may start sending. A person may
+/// bring it earlier or clear it; agents may only push it later (on the mini).
+struct CampaignStartDateSheet: View {
+    let summary: CampaignSummary
+    let save: (Date?) async throws -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var day: Date
+    @State private var saving = false
+    @State private var error: String?
+
+    init(summary: CampaignSummary, save: @escaping (Date?) async throws -> Void) {
+        self.summary = summary
+        self.save = save
+        let tomorrow = Calendar.current.date(byAdding: .day, value: 1, to: Calendar.current.startOfDay(for: .now)) ?? .now
+        _day = State(initialValue: summary.startDay ?? tomorrow)
+    }
+
+    private var range: ClosedRange<Date> {
+        let today = Calendar.current.startOfDay(for: .now)
+        return today...(Calendar.current.date(byAdding: .day, value: 365, to: today) ?? today)
+    }
+    private var unchanged: Bool {
+        summary.startDay.map { Calendar.current.isDate($0, inSameDayAs: day) } ?? false
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    DatePicker("Start date", selection: $day, in: range, displayedComponents: .date)
+                        .datePickerStyle(.graphical)
+                        .accessibilityIdentifier("campaignStartDatePicker")
+                } footer: {
+                    Text("Nothing sends before \(CampaignFormat.startDayText(day)), even once approved. Changing the date never needs re-approval.")
+                }
+                if summary.startDay != nil {
+                    Section {
+                        Button("Send as soon as approved", systemImage: "calendar.badge.minus", role: .destructive) {
+                            Task { await commit(nil) }
+                        }
+                        .disabled(saving)
+                        .accessibilityIdentifier("clearCampaignStartDate")
+                    }
+                }
+                if let error {
+                    Section { Label(error, systemImage: "exclamationmark.circle").foregroundStyle(.red) }
+                }
+            }
+            .navigationTitle("Start date")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.disabled(saving) }
+                ToolbarItem(placement: .confirmationAction) {
+                    if saving { ProgressView() } else {
+                        Button("Save") { Task { await commit(day) } }
+                            .disabled(unchanged)
+                            .accessibilityIdentifier("saveCampaignStartDate")
+                    }
+                }
+            }
+            .interactiveDismissDisabled(saving)
+        }
+        .presentationDetents([.large])
+    }
+
+    private func commit(_ value: Date?) async {
+        saving = true; error = nil
+        do { try await save(value); dismiss() }
+        catch { self.error = error.localizedDescription }
+        saving = false
     }
 }

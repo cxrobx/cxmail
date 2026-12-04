@@ -345,6 +345,7 @@ pub fn run() {
             commands::campaigns::pause_campaign,
             commands::campaigns::stop_campaign,
             commands::campaigns::delete_campaign,
+            commands::campaigns::set_campaign_start_date,
             commands::campaigns::set_account_campaign_sender,
             commands::campaigns::get_campaign_protected_sender_domains,
             commands::campaigns::set_campaign_protected_sender_domains,

@@ -877,6 +877,9 @@ export const api = {
     /** Deletes a campaign that never sent anything; returns its last summary. */
     delete: (campaignId: string) =>
       invoke<CampaignSummary>("delete_campaign", { campaignId }),
+    /** Sets, moves or clears (null) the planned start date, YYYY-MM-DD local. */
+    setStartDate: (campaignId: string, startDate: string | null) =>
+      invoke<CampaignDetail>("set_campaign_start_date", { campaignId, startDate }),
     setAccountCampaignSender: (accountId: string, enabled: boolean) =>
       invoke<number>("set_account_campaign_sender", { accountId, enabled }),
     getProtectedSenderDomains: () => invoke<string>("get_campaign_protected_sender_domains"),

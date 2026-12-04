@@ -59,6 +59,8 @@ export interface CampaignApproval {
   approval_kind: "initial" | "reapproval" | "delta" | string;
   recipient_count: number;
   created_at: string;
+  /** The start date the person saw when approving (null = as soon as approved). */
+  start_date?: string | null;
 }
 
 export interface CampaignEvent {
@@ -116,6 +118,10 @@ export interface CampaignSummary {
   counts: CampaignCounts;
   next_send_at: string | null;
   latest_approval: CampaignApproval | null;
+  /** Local calendar day (YYYY-MM-DD) sending may begin; null = as soon as approved. */
+  start_date?: string | null;
+  /** Approved but waiting for its start date. A label on the status, not a status. */
+  scheduled?: boolean;
 }
 
 export interface CampaignDetail {
@@ -183,6 +189,7 @@ export interface CampaignPreview {
   window_end_hour: number;
   approval_ttl_days: number;
   estimated_expiry: string;
+  start_date?: string | null;
   steps_sha256: string;
   list_sha256: string;
   needs_reapproval: boolean;
@@ -219,6 +226,7 @@ export interface CreateCampaignInput {
   window_start_hour?: number | null;
   window_end_hour?: number | null;
   approval_ttl_days?: number | null;
+  start_date?: string | null;
 }
 
 export interface UpdateCampaignInput {

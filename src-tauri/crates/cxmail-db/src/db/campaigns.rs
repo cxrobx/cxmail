@@ -14,7 +14,7 @@
 
 use crate::db::{accounts, identities};
 use crate::error::AppError;
-use chrono::{DateTime, Duration, FixedOffset, Local, NaiveDateTime, TimeZone, Utc};
+use chrono::{DateTime, Duration, FixedOffset, Local, NaiveDate, NaiveDateTime, TimeZone, Utc};
 use cxmail_core::campaigns::{
     check_recipient_slots, compose_campaign_html_body, compose_campaign_plain_body,
     compute_list_sha256, compute_steps_sha256, evaluate_rate_thresholds, extract_domain,
@@ -26,6 +26,7 @@ use cxmail_core::campaigns::{
     DEFAULT_MIN_GAP_SECONDS, DEFAULT_WINDOW_DAYS, DEFAULT_WINDOW_END_HOUR,
     DEFAULT_WINDOW_START_HOUR, MAX_DAILY_CAP,
 };
+use cxmail_core::campaigns::{parse_start_date, start_date_reached, validate_new_start_date};
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -264,6 +265,9 @@ pub struct CampaignApproval {
     pub approval_kind: String,
     pub recipient_count: i32,
     pub created_at: String,
+    /// The start date the person saw when approving (NULL = as soon as approved).
+    #[serde(default)]
+    pub start_date: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -326,6 +330,13 @@ pub struct CampaignSummary {
     pub counts: CampaignCounts,
     pub next_send_at: Option<String>,
     pub latest_approval: Option<CampaignApproval>,
+    /// Local calendar day (`YYYY-MM-DD`) sending may begin; None = as soon as approved.
+    #[serde(default)]
+    pub start_date: Option<String>,
+    /// Approved (or sending) but waiting for a start date that hasn't arrived.
+    /// A label on top of the status, not a status of its own.
+    #[serde(default)]
+    pub scheduled: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -376,6 +387,9 @@ pub struct CreateCampaignInput {
     pub window_start_hour: Option<i32>,
     pub window_end_hour: Option<i32>,
     pub approval_ttl_days: Option<i32>,
+    /// Optional planned start (`YYYY-MM-DD`, local). Nothing sends before it.
+    #[serde(default)]
+    pub start_date: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -466,6 +480,8 @@ pub struct CampaignPreview {
     pub window_end_hour: i32,
     pub approval_ttl_days: i32,
     pub estimated_expiry: String,
+    #[serde(default)]
+    pub start_date: Option<String>,
     pub steps_sha256: String,
     pub list_sha256: String,
     pub needs_reapproval: bool,
@@ -795,6 +811,14 @@ pub fn create_campaign(
     let window_start_hour = input.window_start_hour.unwrap_or(DEFAULT_WINDOW_START_HOUR);
     let window_end_hour = input.window_end_hour.unwrap_or(DEFAULT_WINDOW_END_HOUR);
     let approval_ttl_days = input.approval_ttl_days.unwrap_or(DEFAULT_APPROVAL_TTL_DAYS);
+    let start_date = match input.start_date.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
+        Some(raw) => Some(
+            validate_new_start_date(raw, Local::now().date_naive())
+                .map_err(AppError::General)?
+                .to_string(),
+        ),
+        None => None,
+    };
 
     validate_limits(
         daily_cap,
@@ -817,8 +841,8 @@ pub fn create_campaign(
             id, name, account_id, status, slots_json,
             daily_cap, min_gap_seconds, max_gap_seconds,
             window_days, window_start_hour, window_end_hour,
-            approval_ttl_days, created_by
-        ) VALUES (?1, ?2, ?3, 'draft', ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+            approval_ttl_days, created_by, start_date
+        ) VALUES (?1, ?2, ?3, 'draft', ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
         params![
             id,
             name,
@@ -832,6 +856,7 @@ pub fn create_campaign(
             window_end_hour,
             approval_ttl_days,
             actor,
+            start_date,
         ],
     )?;
 
@@ -861,6 +886,7 @@ pub fn create_campaign(
             "sender": account.email,
             "steps": canonical_steps.len(),
             "daily_cap": daily_cap,
+            "start_date": start_date,
         }),
     )?;
     tx.commit()?;
@@ -1506,7 +1532,13 @@ pub fn preview_campaign(
         blockers.push("Campaign has no steps.".into());
     }
 
-    let estimated_expiry = (Utc::now() + Duration::days(s.approval_ttl_days as i64)).to_rfc3339();
+    let estimated_expiry = approval_expiry(
+        Utc::now(),
+        s.start_date.as_deref(),
+        s.window_start_hour,
+        s.approval_ttl_days,
+    )
+    .to_rfc3339();
 
     Ok(CampaignPreview {
         campaign_id: s.id.clone(),
@@ -1533,6 +1565,7 @@ pub fn preview_campaign(
         window_end_hour: s.window_end_hour,
         approval_ttl_days: s.approval_ttl_days,
         estimated_expiry,
+        start_date: s.start_date.clone(),
         steps_sha256: detail.steps_sha256,
         list_sha256: detail.list_sha256,
         needs_reapproval: s.needs_reapproval,
@@ -1643,11 +1676,12 @@ pub fn approve_campaign(
         i32,
         i32,
         Option<String>,
+        Option<String>,
     )> = tx
         .query_row(
             "SELECT status, account_id, daily_cap, min_gap_seconds, max_gap_seconds,
                     window_days, window_start_hour, window_end_hour, approval_ttl_days,
-                    needs_reapproval, reapproval_kind
+                    needs_reapproval, reapproval_kind, start_date
              FROM campaigns WHERE id = ?1",
             params![campaign_id],
             |r| {
@@ -1663,6 +1697,7 @@ pub fn approve_campaign(
                     r.get(8)?,
                     r.get(9)?,
                     r.get(10)?,
+                    r.get(11)?,
                 ))
             },
         )
@@ -1679,6 +1714,7 @@ pub fn approve_campaign(
         approval_ttl_days,
         needs_reapproval,
         reapproval_kind,
+        start_date,
     ) = row.ok_or_else(|| AppError::General(format!("campaign '{campaign_id}' not found")))?;
 
     if matches!(status.as_str(), "stopped" | "completed") {
@@ -1725,15 +1761,22 @@ pub fn approve_campaign(
 
     let now = Utc::now();
     let now_iso = now.to_rfc3339();
-    let expires_at = (now + Duration::days(approval_ttl_days as i64)).to_rfc3339();
+    let expires_at = approval_expiry(
+        now,
+        start_date.as_deref(),
+        window_start_hour,
+        approval_ttl_days,
+    )
+    .to_rfc3339();
 
     tx.execute(
         "INSERT INTO campaign_approvals (
             campaign_id, steps_sha256, list_sha256, account_id,
             daily_cap, min_gap_seconds, max_gap_seconds,
             window_days, window_start_hour, window_end_hour,
-            expires_at, approver_surface, approval_kind, recipient_count, created_at
-        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+            expires_at, approver_surface, approval_kind, recipient_count, created_at,
+            start_date
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
         params![
             campaign_id,
             fp.steps_sha256,
@@ -1750,6 +1793,7 @@ pub fn approve_campaign(
             approval_kind,
             approved_count,
             now_iso,
+            start_date,
         ],
     )?;
     let approval_id = tx.last_insert_rowid();
@@ -1792,6 +1836,7 @@ pub fn approve_campaign(
             "list_sha256": fp.list_sha256,
             "recipient_count": approved_count,
             "expires_at": expires_at,
+            "start_date": start_date,
         }),
     )?;
 
@@ -1799,7 +1844,8 @@ pub fn approve_campaign(
         "SELECT id, campaign_id, steps_sha256, list_sha256, account_id,
                 daily_cap, min_gap_seconds, max_gap_seconds,
                 window_days, window_start_hour, window_end_hour,
-                expires_at, approver_surface, approval_kind, recipient_count, created_at
+                expires_at, approver_surface, approval_kind, recipient_count, created_at,
+                start_date
          FROM campaign_approvals WHERE id = ?1",
         params![approval_id],
         map_approval,
@@ -1912,6 +1958,163 @@ pub fn resume_campaign(
 
     get_campaign_detail(conn, campaign_id)?
         .ok_or_else(|| AppError::General("resumed campaign disappeared".into()))
+}
+
+/// When a start date's sending day begins, in UTC: `window_start_hour` on that
+/// local calendar day. Uses the real local zone (DST-aware), falling back to
+/// the current offset for a local time that doesn't exist.
+fn start_opens_utc(start: NaiveDate, window_start_hour: i32) -> DateTime<Utc> {
+    let naive = start
+        .and_hms_opt(window_start_hour.clamp(0, 23) as u32, 0, 0)
+        .unwrap_or_else(|| start.and_hms_opt(0, 0, 0).expect("midnight is valid"));
+    match Local.from_local_datetime(&naive).earliest() {
+        Some(dt) => dt.with_timezone(&Utc),
+        None => cxmail_core::campaigns::start_date_opens_at(
+            start,
+            *Local::now().fixed_offset().offset(),
+            window_start_hour,
+        )
+        .with_timezone(&Utc),
+    }
+}
+
+/// An approval's expiry: `ttl_days` after the later of `base` (when it was
+/// approved) and the start date's opening. A campaign planned three weeks out
+/// keeps its full approval window from the day it starts, and clearing the
+/// date never renews an old approval, because `base` stays the approval time.
+fn approval_expiry(
+    base: DateTime<Utc>,
+    start_date: Option<&str>,
+    window_start_hour: i32,
+    ttl_days: i32,
+) -> DateTime<Utc> {
+    let anchor = start_date
+        .and_then(|d| parse_start_date(d).ok())
+        .map(|d| start_opens_utc(d, window_start_hour))
+        .filter(|opens| *opens > base)
+        .unwrap_or(base);
+    anchor + Duration::days(ttl_days as i64)
+}
+
+/// Set, move or clear a campaign's start date (`specs/campaigns.md` § Start date).
+///
+/// - Draft: anyone may set, move or clear it.
+/// - Approved (any approval on record): a person (`desktop`/`remote`) may set,
+///   move or clear it, and the latest approval's expiry is re-anchored to the
+///   new date (never past `approval time + ttl` when moved earlier). Every
+///   other actor is an agent and may only move it **later**, and only to a day
+///   the current approval still covers; it can delay mail, never speed it up
+///   or stretch an approval.
+/// - Refused once anything was sent or claimed, and on stopped/completed.
+pub fn set_campaign_start_date(
+    conn: &mut Connection,
+    campaign_id: &str,
+    start_date: Option<&str>,
+    actor: &str,
+) -> Result<CampaignDetail, AppError> {
+    let is_person = matches!(actor, "desktop" | "remote");
+    let today = Local::now().date_naive();
+    let new_date = match start_date.map(str::trim).filter(|v| !v.is_empty()) {
+        Some(raw) => Some(validate_new_start_date(raw, today).map_err(AppError::General)?),
+        None => None,
+    };
+
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let row: Option<(String, Option<String>, i32, i32)> = tx
+        .query_row(
+            "SELECT status, start_date, window_start_hour, approval_ttl_days
+             FROM campaigns WHERE id = ?1",
+            params![campaign_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .optional()?;
+    let (status, current_raw, window_start_hour, ttl_days) =
+        row.ok_or_else(|| AppError::General(format!("campaign '{campaign_id}' not found")))?;
+    if matches!(status.as_str(), "stopped" | "completed") {
+        return Err(AppError::General(format!(
+            "cannot change the start date of a {status} campaign"
+        )));
+    }
+    let sends_total: i64 = tx.query_row(
+        "SELECT COUNT(*) FROM campaign_sends WHERE campaign_id = ?1",
+        params![campaign_id],
+        |r| r.get(0),
+    )?;
+    if sends_total > 0 {
+        return Err(AppError::General(format!(
+            "this campaign has already started sending ({sends_total} sends); pause it instead of changing its start date"
+        )));
+    }
+
+    let current = current_raw.as_deref().and_then(|d| parse_start_date(d).ok());
+    let new_raw = new_date.map(|d| d.to_string());
+    if current == new_date && current_raw.as_deref() == new_raw.as_deref() {
+        drop(tx);
+        return get_campaign_detail(conn, campaign_id)?
+            .ok_or_else(|| AppError::General(format!("campaign '{campaign_id}' not found")));
+    }
+
+    let latest = load_latest_approval(&tx, campaign_id)?;
+    let approved = latest.is_some() && status != "draft";
+
+    if approved && !is_person {
+        let Some(new) = new_date else {
+            return Err(AppError::General(
+                "agents can't clear an approved campaign's start date, because that would send sooner. Chris can clear it in CXMail Desktop or Remote."
+                    .into(),
+            ));
+        };
+        if current.is_some_and(|cur| new <= cur) {
+            return Err(AppError::General(format!(
+                "agents can only move an approved campaign's start date later (currently {}). Chris can bring it earlier in CXMail Desktop or Remote.",
+                current.map(|d| d.to_string()).unwrap_or_default()
+            )));
+        }
+        let approval = latest.as_ref().expect("approved implies an approval");
+        let expires = parse_utc(&approval.expires_at).ok_or_else(|| {
+            AppError::General("corrupt approval expires_at timestamp".into())
+        })?;
+        if start_opens_utc(new, window_start_hour) >= expires {
+            return Err(AppError::General(format!(
+                "start date {new} is after this campaign's approval expires ({}); only Chris can move it that far",
+                approval.expires_at
+            )));
+        }
+    }
+
+    tx.execute(
+        "UPDATE campaigns SET start_date = ?2, updated_at = datetime('now') WHERE id = ?1",
+        params![campaign_id, new_raw],
+    )?;
+
+    let mut new_expiry: Option<String> = None;
+    if approved && is_person {
+        let approval = latest.as_ref().expect("approved implies an approval");
+        let base = parse_utc(&approval.created_at).unwrap_or_else(Utc::now);
+        let expiry =
+            approval_expiry(base, new_raw.as_deref(), window_start_hour, ttl_days).to_rfc3339();
+        tx.execute(
+            "UPDATE campaign_approvals SET expires_at = ?2 WHERE id = ?1",
+            params![approval.id, expiry],
+        )?;
+        new_expiry = Some(expiry);
+    }
+
+    log_event(
+        &tx,
+        campaign_id,
+        "campaign_start_date_changed",
+        actor,
+        &serde_json::json!({
+            "old": current_raw,
+            "new": new_raw,
+            "approval_expires_at": new_expiry,
+        }),
+    )?;
+    tx.commit()?;
+
+    get_campaign_detail(conn, campaign_id)?
+        .ok_or_else(|| AppError::General("campaign disappeared".into()))
 }
 
 pub fn pause_campaign(
@@ -2188,13 +2391,14 @@ pub fn get_campaign_summary(
         String,
         String,
         String,
+        Option<String>,
     )> = conn
         .query_row(
             "SELECT id, name, account_id, status, slots_json,
                     daily_cap, min_gap_seconds, max_gap_seconds,
                     window_days, window_start_hour, window_end_hour,
                     approval_ttl_days, needs_reapproval, reapproval_kind,
-                    pause_reason, created_by, created_at, updated_at
+                    pause_reason, created_by, created_at, updated_at, start_date
              FROM campaigns WHERE id = ?1",
             params![campaign_id],
             |r| {
@@ -2217,6 +2421,7 @@ pub fn get_campaign_summary(
                     r.get(15)?,
                     r.get(16)?,
                     r.get(17)?,
+                    r.get(18)?,
                 ))
             },
         )
@@ -2241,6 +2446,7 @@ pub fn get_campaign_summary(
         created_by,
         created_at,
         updated_at,
+        start_date,
     )) = row
     else {
         return Ok(None);
@@ -2270,10 +2476,16 @@ pub fn get_campaign_summary(
             window_start_hour,
             window_end_hour,
             counts.sends_today_account,
+            start_date.as_deref(),
         )?
     } else {
         None
     };
+    let scheduled = matches!(status.as_str(), "approved" | "sending")
+        && !start_date_reached(
+            Local::now().fixed_offset(),
+            start_date.as_deref().and_then(|d| parse_start_date(d).ok()),
+        );
 
     Ok(Some(CampaignSummary {
         id,
@@ -2300,6 +2512,8 @@ pub fn get_campaign_summary(
         counts,
         next_send_at,
         latest_approval,
+        start_date,
+        scheduled,
     }))
 }
 
@@ -2407,7 +2621,7 @@ pub fn claim_next_send(
 
     let mut stmt = tx.prepare(
         "SELECT id, name, account_id, slots_json, daily_cap, min_gap_seconds, max_gap_seconds,
-                window_days, window_start_hour, window_end_hour
+                window_days, window_start_hour, window_end_hour, start_date
          FROM campaigns
          WHERE status IN ('approved', 'sending') AND needs_reapproval = 0
          ORDER BY created_at ASC, rowid ASC",
@@ -2423,6 +2637,7 @@ pub fn claim_next_send(
         String,
         i32,
         i32,
+        Option<String>,
     )> = stmt
         .query_map([], |r| {
             Ok((
@@ -2436,6 +2651,7 @@ pub fn claim_next_send(
                 r.get(7)?,
                 r.get(8)?,
                 r.get(9)?,
+                r.get(10)?,
             ))
         })?
         .collect::<Result<_, _>>()?;
@@ -2454,8 +2670,17 @@ pub fn claim_next_send(
         window_days_str,
         window_start_hour,
         window_end_hour,
+        start_date,
     ) in active_campaigns
     {
+        // Planned start: nothing is claimed before the start date's local day.
+        // An unparseable stored date fails closed (skip), never open.
+        match start_date.as_deref().map(parse_start_date) {
+            Some(Ok(date)) if !start_date_reached(now_local, Some(date)) => continue,
+            Some(Err(_)) => continue,
+            _ => {}
+        }
+
         let Some(account) = accounts::get_by_id(&tx, &account_id)? else {
             continue;
         };
@@ -3313,7 +3538,8 @@ pub fn load_latest_approval(
         "SELECT id, campaign_id, steps_sha256, list_sha256, account_id,
                 daily_cap, min_gap_seconds, max_gap_seconds,
                 window_days, window_start_hour, window_end_hour,
-                expires_at, approver_surface, approval_kind, recipient_count, created_at
+                expires_at, approver_surface, approval_kind, recipient_count, created_at,
+                start_date
          FROM campaign_approvals
          WHERE campaign_id = ?1
          ORDER BY id DESC
@@ -3343,6 +3569,7 @@ fn map_approval(row: &rusqlite::Row<'_>) -> rusqlite::Result<CampaignApproval> {
         approval_kind: row.get(13)?,
         recipient_count: row.get(14)?,
         created_at: row.get(15)?,
+        start_date: row.get(16)?,
     })
 }
 
@@ -3474,12 +3701,22 @@ fn estimate_next_send_at(
     window_start_hour: i32,
     window_end_hour: i32,
     sends_today_account: i32,
+    start_date: Option<&str>,
 ) -> Result<Option<String>, AppError> {
     let Ok(window_days) = parse_window_days(window_days_str) else {
         return Ok(None);
     };
     let now_local = Local::now().fixed_offset();
     let mut earliest = now_local;
+
+    // A future start date is the floor: nothing sends before its window opens.
+    if let Some(start) = start_date.and_then(|d| parse_start_date(d).ok()) {
+        if !start_date_reached(now_local, Some(start)) {
+            let opens = start_opens_utc(start, window_start_hour).with_timezone(now_local.offset());
+            return Ok(next_window_open(opens, &window_days, window_start_hour, window_end_hour)
+                .map(|dt| dt.to_rfc3339()));
+        }
+    }
 
     if sends_today_account >= daily_cap.min(MAX_DAILY_CAP) {
         // Next calendar day at window_start_hour.
@@ -3759,6 +3996,7 @@ mod tests {
             window_start_hour: Some(8),
             window_end_hour: Some(18),
             approval_ttl_days: Some(14),
+            start_date: None,
         }
     }
 
@@ -4319,5 +4557,166 @@ mod tests {
             detail.summary.pause_reason.as_deref(),
             Some("fingerprint_mismatch")
         );
+    }
+
+    // ─── Start date ──────────────────────────────────────────────────────────
+
+    fn local_offset() -> FixedOffset {
+        *Local::now().fixed_offset().offset()
+    }
+
+    /// 10:00 local on `date`, as UTC (inside every 7-day 8–18 window).
+    fn at_ten(date: NaiveDate) -> DateTime<Utc> {
+        local_offset()
+            .from_local_datetime(&date.and_hms_opt(10, 0, 0).unwrap())
+            .unwrap()
+            .with_timezone(&Utc)
+    }
+
+    /// An approved campaign (every day of the week, so the date alone decides)
+    /// whose start date is `days_out` days from today.
+    fn approved_with_start(conn: &mut Connection, days_out: i64) -> (String, NaiveDate) {
+        let start = Local::now().date_naive() + Duration::days(days_out);
+        let mut cfg = sample_create("acc1");
+        cfg.window_days = Some("1,2,3,4,5,6,7".into());
+        cfg.start_date = Some(start.to_string());
+        let c = create_campaign(conn, cfg, "mcp").unwrap();
+        add_recipients(
+            conn,
+            &c.summary.id,
+            &[rec("one@acme.example", "One", "Acme")],
+            "mcp",
+        )
+        .unwrap();
+        let fp = compute_campaign_fingerprints(conn, &c.summary.id).unwrap();
+        approve_campaign(conn, &c.summary.id, &fp.steps_sha256, &fp.list_sha256, "desktop")
+            .unwrap();
+        (c.summary.id, start)
+    }
+
+    #[test]
+    fn nothing_is_claimed_before_the_start_date_and_sending_begins_on_it() {
+        let mut conn = setup_db();
+        // 20 days out: past the 14-day TTL counted from today, so this also
+        // proves expiry is anchored to the start date.
+        let (id, start) = approved_with_start(&mut conn, 20);
+
+        let summary = get_campaign_summary(&conn, &id).unwrap().unwrap();
+        assert_eq!(summary.status, "approved");
+        assert!(summary.scheduled, "approved + future start date reads as scheduled");
+        assert_eq!(summary.start_date.as_deref(), Some(start.to_string().as_str()));
+        let next = parse_utc(summary.next_send_at.as_deref().unwrap()).unwrap();
+        assert!(next >= start_opens_utc(start, 8), "next send estimate respects the start date");
+        let approval = summary.latest_approval.unwrap();
+        assert_eq!(approval.start_date.as_deref(), Some(start.to_string().as_str()));
+        let expires = parse_utc(&approval.expires_at).unwrap();
+        assert!(expires >= start_opens_utc(start, 8) + Duration::days(14));
+
+        for days_before in [19, 1] {
+            let (claimed, notices) =
+                claim_next_send(&mut conn, at_ten(start - Duration::days(days_before)), local_offset())
+                    .unwrap();
+            assert!(claimed.is_none(), "{days_before} day(s) before the start date must not send");
+            assert!(notices.is_empty(), "waiting is not a pause: {notices:?}");
+        }
+        let still = get_campaign_summary(&conn, &id).unwrap().unwrap();
+        assert_eq!(still.status, "approved");
+        assert_eq!(still.counts.sends_total, 0);
+
+        let (claimed, _) = claim_next_send(&mut conn, at_ten(start), local_offset()).unwrap();
+        let claimed = claimed.expect("the start date's window sends");
+        assert_eq!(claimed.campaign_id, id);
+    }
+
+    #[test]
+    fn a_corrupt_stored_start_date_fails_closed() {
+        let mut conn = setup_db();
+        let (id, start) = approved_with_start(&mut conn, 2);
+        conn.execute(
+            "UPDATE campaigns SET start_date = 'soon' WHERE id = ?1",
+            params![id],
+        )
+        .unwrap();
+        let (claimed, _) =
+            claim_next_send(&mut conn, at_ten(start + Duration::days(5)), local_offset()).unwrap();
+        assert!(claimed.is_none());
+    }
+
+    #[test]
+    fn agents_may_only_push_an_approved_start_date_later_and_within_the_approval() {
+        let mut conn = setup_db();
+        let (id, start) = approved_with_start(&mut conn, 5);
+
+        let earlier = (start - Duration::days(1)).to_string();
+        let err = set_campaign_start_date(&mut conn, &id, Some(&earlier), "mcp").unwrap_err();
+        assert!(err.to_string().contains("only move"), "{err}");
+        let err = set_campaign_start_date(&mut conn, &id, Some(&start.to_string()), "agent");
+        assert!(err.is_ok(), "same date is a no-op, not an error");
+        let err = set_campaign_start_date(&mut conn, &id, None, "mcp").unwrap_err();
+        assert!(err.to_string().contains("clear"), "{err}");
+
+        let later = start + Duration::days(3);
+        let detail = set_campaign_start_date(&mut conn, &id, Some(&later.to_string()), "mcp").unwrap();
+        assert_eq!(detail.summary.start_date.as_deref(), Some(later.to_string().as_str()));
+        assert_eq!(detail.summary.status, "approved", "pushing later needs no re-approval");
+        let expires_before = detail.summary.latest_approval.unwrap().expires_at;
+
+        // The approval runs to start + 14 days; an agent can't push past it.
+        let too_far = (start + Duration::days(20)).to_string();
+        let err = set_campaign_start_date(&mut conn, &id, Some(&too_far), "mcp").unwrap_err();
+        assert!(err.to_string().contains("expires"), "{err}");
+        let unchanged = get_campaign_summary(&conn, &id).unwrap().unwrap();
+        assert_eq!(unchanged.latest_approval.unwrap().expires_at, expires_before, "agents never move expiry");
+    }
+
+    #[test]
+    fn people_may_move_or_clear_an_approved_start_date_without_renewing_the_approval() {
+        let mut conn = setup_db();
+        let (id, start) = approved_with_start(&mut conn, 10);
+        let approved_at =
+            parse_utc(&load_latest_approval(&conn, &id).unwrap().unwrap().created_at).unwrap();
+
+        let far = start + Duration::days(30);
+        let moved = set_campaign_start_date(&mut conn, &id, Some(&far.to_string()), "desktop").unwrap();
+        let exp = parse_utc(&moved.summary.latest_approval.unwrap().expires_at).unwrap();
+        assert_eq!(exp, start_opens_utc(far, 8) + Duration::days(14), "re-anchored to the new date");
+
+        let cleared = set_campaign_start_date(&mut conn, &id, None, "remote").unwrap();
+        assert_eq!(cleared.summary.start_date, None);
+        assert!(!cleared.summary.scheduled);
+        let exp = parse_utc(&cleared.summary.latest_approval.unwrap().expires_at).unwrap();
+        assert_eq!(exp, approved_at + Duration::days(14), "clearing never renews the approval");
+
+        let events: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM campaign_events
+                 WHERE campaign_id = ?1 AND event_type = 'campaign_start_date_changed'",
+                params![id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(events, 2);
+    }
+
+    #[test]
+    fn start_date_rules_for_drafts_past_dates_and_started_campaigns() {
+        let mut conn = setup_db();
+        let id = draft_with_recipients(&conn);
+        let today = Local::now().date_naive();
+
+        let set = set_campaign_start_date(&mut conn, &id, Some(&(today + Duration::days(4)).to_string()), "mcp")
+            .unwrap();
+        assert!(!set.summary.scheduled, "a draft is planned, not scheduled");
+        set_campaign_start_date(&mut conn, &id, None, "mcp").expect("agents may clear a draft's date");
+
+        let past = (today - Duration::days(1)).to_string();
+        assert!(set_campaign_start_date(&mut conn, &id, Some(&past), "desktop").is_err());
+        let mut cfg = sample_create("acc1");
+        cfg.start_date = Some(past);
+        assert!(create_campaign(&conn, cfg, "mcp").is_err(), "create refuses a past date too");
+
+        insert_send_row(&conn, &id, "sent");
+        let err = set_campaign_start_date(&mut conn, &id, Some(&today.to_string()), "desktop").unwrap_err();
+        assert!(err.to_string().contains("already started"), "{err}");
     }
 }

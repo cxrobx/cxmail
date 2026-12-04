@@ -41,6 +41,8 @@ struct CampaignApproval: Decodable, Hashable {
     var approvalKind: String?
     var recipientCount: Int?
     var createdAt: String?
+    /// The start date the person saw when approving (nil = as soon as approved).
+    var startDate: String?
 }
 
 /// The limits every campaign and preview carry; shared formatting lives here.
@@ -83,6 +85,10 @@ struct CampaignSummary: Decodable, Hashable, Identifiable, CampaignLimits {
     var counts: CampaignCounts?
     var nextSendAt: String?
     var latestApproval: CampaignApproval?
+    /// Local calendar day (`YYYY-MM-DD`) sending may begin; nil = as soon as approved.
+    var startDate: String?
+    /// Approved but waiting for its start date. A label on the status, not a status.
+    var scheduled: Bool?
 
     var tally: CampaignCounts { counts ?? CampaignCounts() }
     var reapproval: Bool { needsReapproval ?? false }
@@ -93,6 +99,10 @@ struct CampaignSummary: Decodable, Hashable, Identifiable, CampaignLimits {
     /// A person may delete any campaign that never sent anything, unless it is mid-send.
     /// The mini re-checks this inside one transaction; this only decides what to offer.
     var canDelete: Bool { neverSent && status != "sending" }
+    var isScheduled: Bool { scheduled == true && startDay != nil }
+    var startDay: Date? { CampaignFormat.startDay(startDate) }
+    /// The date can move until anything is sent; the mini enforces the same rule.
+    var canChangeStartDate: Bool { !isFinished && neverSent }
     /// Same rule as the PWA and the desktop sidebar badge.
     var pausedByStopRule: Bool {
         guard status == "paused", let reason = pauseReason else { return false }
@@ -119,6 +129,9 @@ struct CampaignSummary: Decodable, Hashable, Identifiable, CampaignLimits {
         if pausedByStopRule { return .init(title: "Paused by a stop rule", symbol: "exclamationmark.octagon.fill", tint: .red) }
         if reapproval { return .init(title: "Needs re-approval", symbol: "exclamationmark.circle.fill", tint: .orange) }
         if needsApproval { return .init(title: "Needs approval", symbol: "exclamationmark.circle.fill", tint: .orange) }
+        if isScheduled, let day = startDay {
+            return .init(title: "Scheduled · \(day.formatted(.dateTime.month(.abbreviated).day()))", symbol: "calendar.badge.clock", tint: .accentColor)
+        }
         switch status {
         case "draft": return .init(title: "Draft", symbol: "pencil.circle", tint: .secondary)
         case "approved": return .init(title: "Approved", symbol: "checkmark.circle.fill", tint: .green)
@@ -240,6 +253,7 @@ struct CampaignPreview: Decodable, Hashable, CampaignLimits {
     var windowEndHour: Int?
     var approvalTtlDays: Int?
     var estimatedExpiry: String?
+    var startDate: String?
     var stepsSha256: String?
     var listSha256: String?
     var needsReapproval: Bool?
@@ -341,6 +355,21 @@ enum CampaignFormat {
         guard let min, let max else { return "—" }
         func text(_ s: Int) -> String { s < 120 ? "\(s) s" : s % 60 == 0 ? "\(s / 60) min" : String(format: "%.1f min", Double(s) / 60) }
         return min == max ? text(min) : "\(text(min))–\(text(max))"
+    }
+    /// A start date is a local calendar day, so it's parsed in the phone's
+    /// calendar and zone; it never shifts a day the way a UTC parse can.
+    static func startDay(_ value: String?) -> Date? {
+        guard let value, value.count == 10 else { return nil }
+        let parts = value.split(separator: "-").compactMap { Int($0) }
+        guard parts.count == 3 else { return nil }
+        return Calendar.current.date(from: DateComponents(year: parts[0], month: parts[1], day: parts[2]))
+    }
+    static func startDayString(_ date: Date) -> String {
+        let c = Calendar.current.dateComponents([.year, .month, .day], from: date)
+        return String(format: "%04d-%02d-%02d", c.year ?? 0, c.month ?? 0, c.day ?? 0)
+    }
+    static func startDayText(_ date: Date) -> String {
+        date.formatted(.dateTime.weekday(.abbreviated).month(.abbreviated).day())
     }
     /// SQLite `datetime('now')` (UTC, no zone) or RFC 3339.
     static func date(_ value: String?) -> Date? {

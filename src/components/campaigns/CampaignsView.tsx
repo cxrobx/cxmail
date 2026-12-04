@@ -8,6 +8,7 @@ import {
   ChevronDown,
   ChevronRight,
   Clock,
+  CalendarClock,
   Copy,
   ExternalLink,
   Mail,
@@ -54,13 +55,51 @@ function canDeleteCampaign(c: Pick<CampaignSummary, "status" | "counts">): boole
   return neverSent(c) && c.status !== "sending";
 }
 
+/** A start date is a local calendar day; build it in local time so it never
+ * shifts a day the way `new Date("2026-12-14")` (UTC midnight) can. */
+function parseStartDate(ymd: string | null | undefined): Date | null {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(ymd ?? "");
+  return m ? new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])) : null;
+}
+
+function formatStartDate(ymd: string | null | undefined, short = false): string {
+  const d = parseStartDate(ymd);
+  if (!d) return ymd ?? "";
+  return d.toLocaleDateString(
+    undefined,
+    short
+      ? { month: "short", day: "numeric" }
+      : { weekday: "short", month: "short", day: "numeric" },
+  );
+}
+
+function todayYmd(): string {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+/** The start date can change until anything is sent; the backend enforces the same rule. */
+function canEditStartDate(c: Pick<CampaignSummary, "status" | "counts">): boolean {
+  return c.status !== "completed" && c.status !== "stopped" && neverSent(c);
+}
+
 function statusPill(
-  c: Pick<CampaignSummary, "status" | "needs_reapproval" | "pause_reason" | "counts">,
+  c: Pick<
+    CampaignSummary,
+    "status" | "needs_reapproval" | "pause_reason" | "counts" | "scheduled" | "start_date"
+  >,
 ) {
   if (c.needs_reapproval) {
     return {
       label: "Needs re-approval",
       cls: "bg-warning/20 text-warning",
+    };
+  }
+  // Approved but waiting for its start date: a label on the status, not a status.
+  if (c.scheduled && c.start_date) {
+    return {
+      label: `Scheduled · ${formatStartDate(c.start_date, true)}`,
+      cls: "bg-accent/20 text-accent",
     };
   }
   switch (c.status) {
@@ -357,6 +396,21 @@ export default function CampaignsView() {
     }
   };
 
+  const handleSetStartDate = async (startDate: string | null) => {
+    if (!detail) return;
+    setActionBusy("start-date");
+    setError(null);
+    try {
+      const updated = await api.campaigns.setStartDate(detail.summary.id, startDate);
+      setDetail(updated);
+      void loadList();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setActionBusy(null);
+    }
+  };
+
   const handleStop = async () => {
     if (!detail) return;
     setActionBusy("stop");
@@ -616,7 +670,9 @@ export default function CampaignsView() {
                     )}
                     <span>·</span>
                     <span className="tabular-nums text-content-muted">
-                      {c.counts.sends_today_campaign} today
+                      {c.start_date && c.counts.sends_sent === 0 && !c.scheduled
+                        ? `starts ${formatStartDate(c.start_date, true)}`
+                        : `${c.counts.sends_today_campaign} today`}
                     </span>
                   </div>
                   <div className="h-0.5 w-full overflow-hidden rounded-full bg-surface">
@@ -950,9 +1006,17 @@ export default function CampaignsView() {
                       Window: {preview.window_days} {preview.window_start_hour}:00–
                       {preview.window_end_hour}:00 local
                     </div>
+                    <div className="text-content">
+                      Starts:{" "}
+                      <strong>
+                        {preview.start_date
+                          ? `${formatStartDate(preview.start_date)}, ${preview.window_start_hour}:00`
+                          : "as soon as you approve"}
+                      </strong>
+                    </div>
                     <div className="text-content-secondary">
                       Approval expires: {formatDateTime(preview.estimated_expiry)} (
-                      {preview.approval_ttl_days}d)
+                      {preview.approval_ttl_days}d{preview.start_date ? " from the start date" : ""})
                     </div>
                   </div>
 
@@ -1307,6 +1371,12 @@ export default function CampaignsView() {
                   <span>Next send: {formatDateTime(summary.next_send_at)}</span>
                 )}
               </div>
+              <StartDateControl
+                key={`${summary.id}:${summary.start_date ?? ""}`}
+                summary={summary}
+                busy={actionBusy === "start-date"}
+                onSave={(d) => void handleSetStartDate(d)}
+              />
             </div>
 
             {/* Segmented tabs */}
@@ -1539,6 +1609,72 @@ export default function CampaignsView() {
           </div>
         )}
       </div>
+    </div>
+  );
+}
+
+/** Start date row in a campaign's header: what it is, and a native date field
+ * to set, move or clear it until the first send. A person may bring it earlier
+ * or clear it here; agents may only push it later (enforced in Rust). */
+function StartDateControl({
+  summary,
+  busy,
+  onSave,
+}: {
+  summary: CampaignSummary;
+  busy: boolean;
+  onSave: (startDate: string | null) => void;
+}) {
+  const [value, setValue] = useState(summary.start_date ?? "");
+  const editable = canEditStartDate(summary);
+  if (!editable && !summary.start_date) return null;
+  const lead = summary.start_date
+    ? summary.scheduled
+      ? `Starts ${formatStartDate(summary.start_date)}, when the ${summary.window_start_hour}:00 window opens`
+      : editable
+        ? `Planned start ${formatStartDate(summary.start_date)}`
+        : `Started ${formatStartDate(summary.start_date)}`
+    : "Sends as soon as it's approved";
+  const dirty = value !== "" && value !== (summary.start_date ?? "");
+  return (
+    <div
+      className="mt-2 flex flex-wrap items-center gap-2 text-[11px] text-content-secondary"
+      data-testid="campaign-start-date"
+    >
+      <CalendarClock className="h-3 w-3 text-content-muted" />
+      <span className={cn(summary.scheduled && "text-accent font-medium")}>{lead}</span>
+      {editable && (
+        <>
+          <input
+            type="date"
+            aria-label="Start date"
+            min={todayYmd()}
+            value={value}
+            disabled={busy}
+            onChange={(e) => setValue(e.target.value)}
+            className="rounded-md border border-border-subtle bg-surface px-1.5 py-0.5 text-[11px] text-content [color-scheme:light_dark]"
+          />
+          <button
+            type="button"
+            disabled={busy || !dirty}
+            onClick={() => onSave(value)}
+            className="rounded-md bg-accent px-2 py-0.5 text-[11px] font-semibold text-white disabled:opacity-40"
+          >
+            {summary.start_date ? "Move" : "Set"}
+          </button>
+          {summary.start_date && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => onSave(null)}
+              className="rounded-md bg-elevated px-2 py-0.5 text-[11px] font-medium text-content-secondary hover:text-content disabled:opacity-40"
+            >
+              Clear
+            </button>
+          )}
+          <span className="text-content-muted">Nothing sends before this day. Changing it never needs re-approval.</span>
+        </>
+      )}
     </div>
   );
 }
