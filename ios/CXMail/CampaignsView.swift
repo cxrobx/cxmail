@@ -53,6 +53,7 @@ struct CampaignDestination: View {
         case .settings: CampaignSettingsView(store: store)
         case .campaign(let id): CampaignDetailView(store: store, id: id).id(route)
         case .review(let id, let mode): CampaignReviewView(store: store, id: id, mode: mode).id(route)
+        case .step(let id, let order): CampaignStepView(store: store, id: id, stepOrder: order)
         }
     }
 }
@@ -391,21 +392,24 @@ struct CampaignDetailView: View {
         Section("Steps") {
             if steps.isEmpty { Text("No steps yet").foregroundStyle(.secondary) }
             ForEach(steps.sorted { $0.stepOrder < $1.stepOrder }, id: \.stableID) { step in
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack(alignment: .firstTextBaseline) {
-                        Text("Step \(step.stepOrder)").font(.subheadline.weight(.semibold))
-                        Spacer()
-                        Text(step.stepOrder == 1 ? "Sent first" : "\(step.delayDays ?? 0) day\(step.delayDays == 1 ? "" : "s") later")
-                            .font(.footnote).foregroundStyle(.secondary).monospacedDigit()
+                // The row is a preview; the full message is one push away.
+                NavigationLink(value: CampaignRoute.step(id, step.stepOrder)) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(alignment: .firstTextBaseline) {
+                            Text("Step \(step.stepOrder)").font(.subheadline.weight(.semibold))
+                            Spacer()
+                            Text(step.timingText)
+                                .font(.footnote).foregroundStyle(.secondary).monospacedDigit()
+                        }
+                        Text(step.subjectText)
+                            .font(.subheadline)
+                        if let body = step.bodyTemplate, !body.isEmpty {
+                            Text(body).font(.footnote).foregroundStyle(.secondary).lineLimit(4)
+                        }
                     }
-                    Text(step.subjectTemplate.flatMap { $0.isEmpty ? nil : $0 } ?? "Reply in the same thread")
-                        .font(.subheadline)
-                    if let body = step.bodyTemplate, !body.isEmpty {
-                        Text(body).font(.footnote).foregroundStyle(.secondary).lineLimit(4)
-                    }
+                    .padding(.vertical, 2)
                 }
-                .textSelection(.enabled)
-                .padding(.vertical, 2)
+                .accessibilityIdentifier("campaignStep-\(step.stepOrder)")
             }
         }
     }
@@ -860,5 +864,47 @@ struct CampaignSettingsView: View {
         } catch {
             addressError = store.friendly(error)
         }
+    }
+}
+
+// MARK: - Step
+
+/// One campaign step's whole message, as stored: the detail list only previews it.
+struct CampaignStepView: View {
+    let store: CampaignsStore
+    let id: String
+    let stepOrder: Int
+
+    private var step: CampaignStep? { store.details[id]?.steps?.first { $0.stepOrder == stepOrder } }
+
+    var body: some View {
+        MailForm {
+            if let step {
+                Section {
+                    LabeledContent("Sends", value: step.timingText)
+                }
+                Section("Subject") {
+                    Text(step.subjectText)
+                        .textSelection(.enabled)
+                        .accessibilityIdentifier("campaignStepSubject")
+                }
+                Section {
+                    Text(step.bodyTemplate.flatMap { $0.isEmpty ? nil : $0 } ?? "No message")
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .textSelection(.enabled)
+                        .padding(.vertical, 4)
+                        .accessibilityIdentifier("campaignStepBody")
+                } header: {
+                    Text("Message")
+                } footer: {
+                    Text("Text in double braces is filled in for each recipient. Review shows rendered samples.")
+                }
+            } else {
+                ContentUnavailableView("Step not available", systemImage: "doc.text",
+                                       description: Text("Go back and refresh the campaign."))
+            }
+        }
+        .navigationTitle("Step \(stepOrder)")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }

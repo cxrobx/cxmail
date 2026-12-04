@@ -3,6 +3,9 @@ import SwiftUI
 struct MailAccountTabs: View {
     let accounts: [MailAccount]
     let selected: String
+    /// Folder names the user has opened. Every other folder shows as one closed tab.
+    let expandedFolders: Set<String>
+    let toggleFolder: (String) -> Void
     let select: (String) -> Void
 
     var body: some View {
@@ -10,8 +13,16 @@ struct MailAccountTabs: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 16) {
                     accountTab("All", id: "", accessibilityLabel: "All accounts")
-                    ForEach(accounts) { account in
-                        accountTab(Self.displayName(for: account, in: accounts), id: account.id, accessibilityLabel: account.email)
+                    ForEach(Self.entries(accounts)) { entry in
+                        switch entry {
+                        case .account(let account):
+                            tab(for: account)
+                        case .folder(let name, let members):
+                            folderTab(name, members: members)
+                            if expandedFolders.contains(name) {
+                                ForEach(members) { tab(for: $0) }
+                            }
+                        }
                     }
                 }
             }
@@ -28,6 +39,66 @@ struct MailAccountTabs: View {
             $0.id != account.id && $0.shortLabel.caseInsensitiveCompare(account.shortLabel) == .orderedSame
         }
         return isAmbiguous ? account.email : account.shortLabel
+    }
+
+    /// One strip entry: a loose account, or a desktop sidebar folder that
+    /// stands in for its members. A folder sits where its first member was.
+    enum Entry: Identifiable {
+        case account(MailAccount)
+        case folder(String, [MailAccount])
+        var id: String {
+            switch self {
+            case .account(let account): account.id
+            case .folder(let name, _): "folder:\(name)"
+            }
+        }
+    }
+
+    static func entries(_ accounts: [MailAccount]) -> [Entry] {
+        var entries: [Entry] = []
+        var seen = Set<String>()
+        for account in accounts {
+            guard let group = account.group?.trimmingCharacters(in: .whitespacesAndNewlines), !group.isEmpty else {
+                entries.append(.account(account))
+                continue
+            }
+            guard seen.insert(group).inserted else { continue }
+            entries.append(.folder(group, accounts.filter { $0.group?.trimmingCharacters(in: .whitespacesAndNewlines) == group }))
+        }
+        return entries
+    }
+
+    private func tab(for account: MailAccount) -> some View {
+        accountTab(Self.displayName(for: account, in: accounts), id: account.id, accessibilityLabel: account.email)
+    }
+
+    private func folderTab(_ name: String, members: [MailAccount]) -> some View {
+        let isOpen = expandedFolders.contains(name)
+        // A closed folder still shows that one of its accounts is the selected one.
+        let holdsSelection = !isOpen && members.contains { $0.id == selected }
+        return Button {
+            toggleFolder(name)
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: isOpen ? "folder" : "folder.fill")
+                Text(name)
+                    .lineLimit(1)
+                Image(systemName: isOpen ? "chevron.left" : "chevron.right")
+                    .font(.caption2.weight(.semibold))
+            }
+            .font(.subheadline.weight(holdsSelection ? .semibold : .medium))
+            .frame(minWidth: 44, maxWidth: 220, minHeight: 44)
+            .contentShape(Rectangle())
+            .overlay(alignment: .bottom) {
+                if holdsSelection { Capsule().fill(Color.accentColor).frame(height: 2).padding(.bottom, 3) }
+            }
+        }
+        .id("folder:\(name)")
+        .foregroundStyle(holdsSelection ? Color.accentColor : .secondary)
+        .accessibilityLabel("\(name) folder, \(members.count) accounts")
+        .accessibilityValue(isOpen ? "Expanded" : "Collapsed")
+        .accessibilityAddTraits(holdsSelection ? .isSelected : [])
+        .accessibilityIdentifier("accountFolder-\(name)")
     }
 
     private func accountTab(_ title: String, id: String, accessibilityLabel: String) -> some View {

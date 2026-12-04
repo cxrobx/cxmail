@@ -135,7 +135,7 @@ def addr_list(raw):
 
 def accounts(conn):
     rows = conn.execute(
-        "SELECT id, email, display_name, color, hidden_from_aggregates "
+        "SELECT id, email, display_name, color, hidden_from_aggregates, group_name "
         "FROM accounts WHERE is_active = 1 ORDER BY sort_order, email"
     ).fetchall()
     return [
@@ -145,6 +145,9 @@ def accounts(conn):
             "name": r["display_name"],
             "color": r["color"],
             "hidden": bool(r["hidden_from_aggregates"]),
+            # The desktop sidebar's account folder; the phone shows it as one
+            # closed folder tab, the same way.
+            "group": r["group_name"],
         }
         for r in rows
     ]

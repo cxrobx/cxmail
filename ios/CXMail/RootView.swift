@@ -457,7 +457,8 @@ struct MailboxView: View {
     private var mailboxControls: some View {
         VStack(spacing: 0) {
             HStack(spacing: 0) {
-                MailAccountTabs(accounts: store.snapshot.accounts, selected: store.account) { account in
+                MailAccountTabs(accounts: store.snapshot.accounts, selected: store.account,
+                                expandedFolders: store.expandedAccountFolders, toggleFolder: store.toggleAccountFolder) { account in
                     store.account = account
                     store.selected = nil
                 }

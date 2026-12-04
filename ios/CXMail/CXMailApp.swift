@@ -15,6 +15,7 @@ struct CXMailApp: App {
         if fixture && ProcessInfo.processInfo.arguments.contains("--reset") {
             cache.remove("mail.json"); cache.remove("mail-v2.json"); cache.remove("draft.json")
             UserDefaults.standard.removeObject(forKey: DuoLayout.inboxFractionStorageKey)
+            UserDefaults.standard.removeObject(forKey: MailStore.accountFolderStorageKey(fixture: true))
         }
         #endif
         let model = MailStore(api: APIClient(baseURL: url, fixture: fixture), cache: cache)

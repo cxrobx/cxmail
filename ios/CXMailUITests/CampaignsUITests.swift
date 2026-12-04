@@ -79,6 +79,24 @@ final class CampaignsUITests: XCTestCase {
         capture("Approved campaign detail")
     }
 
+    func testCampaignStepOpensItsFullMessage() {
+        launch()
+        openCampaigns()
+        app.buttons["campaign-cmp_open_house"].tap()
+        XCTAssertTrue(app.buttons["reviewCampaign"].waitForExistence(timeout: 10))
+        let step = app.buttons["campaignStep-1"]
+        reveal(step)
+        step.tap()
+        let body = app.staticTexts["campaignStepBody"]
+        XCTAssertTrue(body.waitForExistence(timeout: 5))
+        XCTAssertTrue(body.label.hasSuffix("Would a visit next Thursday work?\n\nMorgan"), "The whole message is shown, not the four-line preview")
+        XCTAssertEqual(app.staticTexts["campaignStepSubject"].label, "A quick invitation for {{company}}")
+        capture("Campaign step full message")
+        let backButton = app.buttons["BackButton"]
+        XCTAssertTrue(backButton.waitForExistence(timeout: 5)); backButton.tap()
+        let next = app.buttons["campaignStep-2"]
+        reveal(next)
+    }
     func testChangedCampaignReloadsInsteadOfResendingStaleFingerprints() {
         launch(["--campaign-changed", "--open-url", "cxmail://campaigns/cmp_open_house/approve"])
         let approve = app.buttons["approveCampaign"]

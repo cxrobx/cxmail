@@ -96,7 +96,8 @@ CREATE TABLE drafts (draft_id TEXT PRIMARY KEY, account_id TEXT, folder_name TEX
 CREATE TABLE intelligence_accounts(account_id TEXT PRIMARY KEY,semantic_search INTEGER DEFAULT 0);
 INSERT INTO intelligence_accounts VALUES('a1',1),('a2',1);
 CREATE TABLE accounts (id TEXT PRIMARY KEY, email TEXT, display_name TEXT, color TEXT,
-  is_active INTEGER DEFAULT 1, sort_order INTEGER DEFAULT 0, hidden_from_aggregates INTEGER DEFAULT 0);
+  is_active INTEGER DEFAULT 1, sort_order INTEGER DEFAULT 0, hidden_from_aggregates INTEGER DEFAULT 0,
+  group_name TEXT);
 CREATE TABLE folders (account_id TEXT, name TEXT, display_name TEXT, folder_type TEXT);
 CREATE TABLE messages (id INTEGER PRIMARY KEY, account_id TEXT, folder_name TEXT, uid INTEGER,
   message_id TEXT, subject TEXT, from_name TEXT, from_email TEXT, to_list TEXT, cc_list TEXT,
@@ -118,8 +119,8 @@ def build_fixture():
     c.execute("INSERT INTO sync_state VALUES ('a1','[Gmail]/Drafts',100)")
     c.execute("INSERT INTO sync_state VALUES ('a1','INBOX',101)")
     c.executemany(
-        "INSERT INTO accounts (id, email, hidden_from_aggregates) VALUES (?, ?, ?)",
-        [("a1", "me@example.com", 0), ("a2", "hidden@example.com", 1)],
+        "INSERT INTO accounts (id, email, hidden_from_aggregates, group_name) VALUES (?, ?, ?, ?)",
+        [("a1", "me@example.com", 0, None), ("a2", "hidden@example.com", 1, "Outreach")],
     )
     c.executemany(
         "INSERT INTO folders VALUES (?, ?, ?, ?)",
@@ -606,6 +607,12 @@ class Api(unittest.TestCase):
     def test_primary_inbox_excludes_hidden_and_other_categories(self):
         rows = self.j("/api/messages?view=primary")
         self.assertEqual([(r["account"], r["uid"]) for r in rows], [("a1", 10)])
+
+    def test_accounts_carry_their_sidebar_folder(self):
+        by_id = {a["id"]: a for a in self.j("/api/accounts")}
+        self.assertIsNone(by_id["a1"]["group"])
+        self.assertEqual(by_id["a2"]["group"], "Outreach")
+        self.assertTrue(by_id["a2"]["hidden"])
 
     def test_hidden_account_when_named(self):
         rows = self.j("/api/messages?view=all&account=a2")

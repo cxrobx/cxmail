@@ -6,6 +6,9 @@ struct MailAccount: Codable, Identifiable, Hashable {
     let name: String?
     let color: String?
     let hidden: Bool
+    /// The desktop sidebar's account folder, if any. Folder members collapse
+    /// into one folder tab. Older servers omit it, which decodes as nil.
+    var group: String? = nil
 
     var shortLabel: String {
         if let name = name?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty, name != email { return name }

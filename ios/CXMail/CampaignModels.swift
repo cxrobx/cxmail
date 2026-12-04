@@ -164,6 +164,8 @@ struct CampaignStep: Decodable, Hashable, Identifiable {
     var delayDays: Int?
     var delaySecondsOverride: Int?
     var stableID: Int { id ?? stepOrder }
+    var subjectText: String { subjectTemplate.flatMap { $0.isEmpty ? nil : $0 } ?? "Reply in the same thread" }
+    var timingText: String { stepOrder == 1 ? "Sent first" : "\(delayDays ?? 0) day\(delayDays == 1 ? "" : "s") later" }
 }
 
 struct CampaignRecipient: Decodable, Hashable, Identifiable {
@@ -289,12 +291,14 @@ enum CampaignRoute: Hashable {
     case settings
     case campaign(String)
     case review(String, CampaignReviewMode)
+    /// One step's full message (campaign id, step order).
+    case step(String, Int)
 
     /// The campaign a route shows, if any.
     var campaignID: String? {
         switch self {
         case .settings: nil
-        case .campaign(let id), .review(let id, _): id
+        case .campaign(let id), .review(let id, _), .step(let id, _): id
         }
     }
 

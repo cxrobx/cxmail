@@ -115,7 +115,7 @@ import UIKit
         let q = Dictionary(query.map { ($0.name, $0.value ?? "") }, uniquingKeysWith: { _, n in n })
         var result: Any = ["ok": true]
         switch path {
-        case "/api/accounts": result = [["id": "work", "email": "me@example.com", "name": "Work", "hidden": false], ["id": "personal", "email": "personal@example.com", "name": "Personal", "hidden": false]]
+        case "/api/accounts": result = [["id": "work", "email": "me@example.com", "name": "Work", "hidden": false], ["id": "personal", "email": "personal@example.com", "name": "Personal", "hidden": false], ["id": "outreach", "email": "outreach@try.example.com", "name": "Outreach inbox", "hidden": true, "group": "Outreach"]]
         case "/api/compose-context":
             result = ["from": q["account"] == "personal" ? "personal@example.com" : "me@example.com",
                       "html": q["account"] == "personal" ? NSNull() as Any : signature]

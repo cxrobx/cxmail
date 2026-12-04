@@ -54,6 +54,19 @@ final class MailStore {
         }
     }
     var selected: MessageRef?
+    /// Account folders the user has opened in the tab strip. A folder is closed
+    /// unless it is listed here, matching the desktop sidebar.
+    private(set) var expandedAccountFolders: Set<String> = []
+    private var expandedAccountFoldersKey = ""
+
+    static func accountFolderStorageKey(fixture: Bool) -> String {
+        fixture ? "fixtureExpandedAccountFolders" : "expandedAccountFolders"
+    }
+
+    func toggleAccountFolder(_ name: String) {
+        if expandedAccountFolders.contains(name) { expandedAccountFolders.remove(name) } else { expandedAccountFolders.insert(name) }
+        UserDefaults.standard.set(expandedAccountFolders.sorted(), forKey: expandedAccountFoldersKey)
+    }
     var rows: [MailMessage] = []
     var loading = false
     var loadingMore = false
@@ -119,6 +132,8 @@ final class MailStore {
         recoveredDraft = cache.load("draft.json")
         recoveredEdits = cache.load("draft-edits.json") ?? [:]
         rows = snapshot.lists[listKey] ?? []
+        expandedAccountFoldersKey = Self.accountFolderStorageKey(fixture: api.fixture)
+        expandedAccountFolders = Set(UserDefaults.standard.stringArray(forKey: expandedAccountFoldersKey) ?? [])
     }
     func requestSession(for ref: MessageRef) {
         sessionPrompt = ""

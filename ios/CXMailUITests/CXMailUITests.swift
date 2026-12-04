@@ -849,6 +849,37 @@ final class CXMailUITests: XCTestCase {
         all.tap()
         XCTAssertTrue(app.buttons["message-10"].waitForExistence(timeout: 10))
     }
+    func testOutreachAccountsStayInAClosedFolderUntilOpened() {
+        XCUIDevice.shared.orientation = .portrait
+        launch()
+        let folder = app.buttons["accountFolder-Outreach"]
+        let outreach = app.buttons["accountTab-outreach"]
+        let accountTabs = app.descendants(matching: .any)["accountTabs"].firstMatch
+        XCTAssertTrue(folder.waitForExistence(timeout: 10))
+        XCTAssertEqual(folder.value as? String, "Collapsed")
+        XCTAssertFalse(outreach.exists, "Folder members stay out of the strip until the folder is opened")
+        capture("Outreach folder closed")
+        if !folder.isHittable { accountTabs.swipeLeft() }
+        folder.tap()
+        XCTAssertTrue(outreach.waitForExistence(timeout: 5))
+        XCTAssertEqual(folder.value as? String, "Expanded")
+        if !outreach.isHittable { accountTabs.swipeLeft() }
+        outreach.tap()
+        XCTAssertTrue(outreach.isSelected)
+        capture("Outreach folder open")
+        app.terminate(); launch(reset: false)
+        XCTAssertTrue(app.buttons["accountFolder-Outreach"].waitForExistence(timeout: 10))
+        XCTAssertEqual(app.buttons["accountFolder-Outreach"].value as? String, "Expanded", "An opened folder stays open across launches")
+        let reopened = app.buttons["accountFolder-Outreach"]
+        let member = app.buttons["accountTab-outreach"]
+        XCTAssertTrue(member.waitForExistence(timeout: 5))
+        if !member.isHittable { accountTabs.swipeLeft() }
+        member.tap()
+        if !reopened.isHittable { accountTabs.swipeRight() }
+        reopened.tap()
+        XCTAssertFalse(app.buttons["accountTab-outreach"].waitForExistence(timeout: 2))
+        XCTAssertTrue(reopened.isSelected, "A closed folder still marks the selected account inside it")
+    }
     func testOpenWideReaderKeepsInboxAndRespectsSafeArea() {
         XCUIDevice.shared.orientation = .landscapeLeft
         launch()
