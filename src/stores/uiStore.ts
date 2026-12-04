@@ -508,6 +508,9 @@ interface UIState {
   recentSearches: string[];
   /** Last 8 command-palette command ids run, newest first (persisted). */
   recentCommandIds: string[];
+  /** Sidebar account folders the user has opened (persisted). A folder is
+   * closed unless it is listed here, so a new folder starts out of the way. */
+  expandedAccountFolders: string[];
   toasts: Toast[];
   setSidebarWidth: (w: number) => void;
   toggleSidebar: () => void;
@@ -529,6 +532,7 @@ interface UIState {
   setLastFromAccountId: (id: string) => void;
   addRecentSearch: (query: string) => void;
   addRecentCommand: (id: string) => void;
+  toggleAccountFolder: (name: string) => void;
   addToast: (toast: Omit<Toast, "id">) => string;
   removeToast: (id: string) => void;
 }
@@ -555,6 +559,7 @@ export const useUIStore = create<UIState>()(
       lastFromAccountId: null,
       recentSearches: [],
       recentCommandIds: [],
+      expandedAccountFolders: [],
       toasts: [],
       setSidebarWidth: (sidebarWidth) => set({ sidebarWidth }),
       toggleShortcutSheet: () =>
@@ -620,6 +625,12 @@ export const useUIStore = create<UIState>()(
         set((state) => ({
           recentCommandIds: [id, ...state.recentCommandIds.filter((c) => c !== id)].slice(0, 8),
         })),
+      toggleAccountFolder: (name) =>
+        set((state) => ({
+          expandedAccountFolders: state.expandedAccountFolders.includes(name)
+            ? state.expandedAccountFolders.filter((n) => n !== name)
+            : [...state.expandedAccountFolders, name],
+        })),
       addToast: (toast) => {
         const id = crypto.randomUUID();
         set((state) => ({ toasts: [...state.toasts, { ...toast, id }] }));
@@ -664,6 +675,9 @@ export const useUIStore = create<UIState>()(
           onyxUrl: typeof p.onyxUrl === "string" && p.onyxUrl.trim() ? p.onyxUrl : ONYX_URL_DEFAULT,
           // A palette read from storage is by definition not fresh from Onyx.
           vaultLookSource: parseVaultPalette(p.vaultLook) ? "cache" : "none",
+          expandedAccountFolders: Array.isArray(p.expandedAccountFolders)
+            ? p.expandedAccountFolders.filter((n): n is string => typeof n === "string")
+            : [],
         };
       },
     }

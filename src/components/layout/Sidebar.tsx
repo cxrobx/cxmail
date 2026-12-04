@@ -52,7 +52,10 @@ export default function Sidebar() {
   const [collapsedAccounts, setCollapsedAccounts] = useState<Set<string>>(
     () => new Set(accounts.map((a) => a.id))
   );
-  const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(() => new Set());
+  // Account folders start closed and remember being opened across launches, so
+  // a folder of secondary inboxes (outreach senders) stays out of the way.
+  const expandedAccountFolders = useUIStore((s) => s.expandedAccountFolders);
+  const toggleGroupCollapse = useUIStore((s) => s.toggleAccountFolder);
   const [editingGroup, setEditingGroup] = useState<number | "new" | null>(null);
   const [showingClaudeRepos, setShowingClaudeRepos] = useState(false);
   const { setShowingAddAccount, setAccounts } = useAccountStore();
@@ -411,15 +414,6 @@ export default function Sidebar() {
     if (creatingGroup) groupInputRef.current?.focus();
   }, [creatingGroup]);
 
-  const toggleGroupCollapse = useCallback((groupName: string) => {
-    setCollapsedGroups((prev) => {
-      const next = new Set(prev);
-      if (next.has(groupName)) next.delete(groupName);
-      else next.add(groupName);
-      return next;
-    });
-  }, []);
-
   const handleSetAccountGroup = useCallback(async (accountId: string, groupName: string | null) => {
     await api.accounts.setGroup(accountId, groupName);
     const updated = await api.accounts.list();
@@ -703,7 +697,7 @@ export default function Sidebar() {
               {/* Account groups */}
               {accountGroups.map((groupName) => {
                 const groupAccounts = groupedAccountsMap.get(groupName) || [];
-                const isGroupCollapsed = collapsedGroups.has(groupName);
+                const isGroupCollapsed = !expandedAccountFolders.includes(groupName);
                 // The folder's list excludes hidden members, so its count must too.
                 const groupUnread = groupAccounts
                   .filter((a) => !a.hidden_from_aggregates)

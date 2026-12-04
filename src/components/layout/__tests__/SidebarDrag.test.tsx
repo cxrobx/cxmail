@@ -4,6 +4,7 @@ import Sidebar from "@/components/layout/Sidebar";
 import { api } from "@/lib/tauri";
 import { useAccountStore } from "@/stores/accountStore";
 import { useMailStore } from "@/stores/mailStore";
+import { useUIStore } from "@/stores/uiStore";
 import type { Account } from "@/types/email";
 
 vi.mock("@/components/accounts/AccountBadge", () => ({
@@ -69,6 +70,8 @@ describe("Sidebar Option+drag account reorder", () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    // Folders start closed; these tests drag onto rows inside one.
+    useUIStore.setState({ expandedAccountFolders: ["Work"] });
     useAccountStore.setState({
       accounts: [makeAccount(1), makeAccount(2), makeAccount(3)],
       isSetupComplete: true,

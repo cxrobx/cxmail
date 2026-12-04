@@ -4,6 +4,7 @@ import Sidebar from "@/components/layout/Sidebar";
 import { api } from "@/lib/tauri";
 import { useAccountStore } from "@/stores/accountStore";
 import { useMailStore } from "@/stores/mailStore";
+import { useUIStore } from "@/stores/uiStore";
 import type { Account, Folder } from "@/types/email";
 
 // The real AccountBadge renders the "hidden" glyph under test here.
@@ -94,6 +95,8 @@ const FOLDERS: Record<string, Folder[]> = {
 describe("Sidebar — accounts hidden from aggregates", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    // Folders start closed; these tests read rows inside BUSINESS.
+    useUIStore.setState({ expandedAccountFolders: ["BUSINESS"] });
     vi.mocked(api.folders.list).mockImplementation((id: string) => Promise.resolve(FOLDERS[id] ?? []));
     useAccountStore.setState({
       accounts: [
@@ -167,5 +170,19 @@ describe("Sidebar — accounts hidden from aggregates", () => {
     });
     expect(api.accounts.setHiddenFromAggregates).toHaveBeenLastCalledWith("acc-2", false);
     window.removeEventListener("cxmail:refresh-messages", refresh);
+  });
+
+  it("keeps an account folder closed until opened, and remembers opening it", async () => {
+    useUIStore.setState({ expandedAccountFolders: [] });
+    await renderSidebar();
+    // The folder header shows; its members do not.
+    expect(row("BUSINESS")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Account 1/ })).toBeNull();
+    // Account 3 has no folder, so it is always listed.
+    expect(row("Account 3")).toBeInTheDocument();
+
+    act(() => useUIStore.getState().toggleAccountFolder("BUSINESS"));
+    expect(row("Account 1")).toBeInTheDocument();
+    expect(useUIStore.getState().expandedAccountFolders).toEqual(["BUSINESS"]);
   });
 });
