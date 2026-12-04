@@ -15,7 +15,7 @@ import { isFailing } from "@/lib/syncHealth";
 import {
   Inbox, Plus, RefreshCw, Clock, Send, BellRing, BellOff, CalendarDays, ListChecks, Terminal,
   Briefcase, Music, User, Folder, Tag, GripVertical, Megaphone, AlertTriangle,
-  ChevronRight, FolderOpen, X, Sparkles, Loader2, BookOpen, Eye, EyeOff, Ungroup, Group,
+  ChevronRight, FolderOpen, X, Sparkles, Loader2, BookOpen, Eye, EyeOff, Ungroup, Group, Trash2,
   type LucideIcon,
 } from "lucide-react";
 
@@ -61,6 +61,9 @@ export default function Sidebar() {
   const [creatingGroup, setCreatingGroup] = useState(false);
   const [newGroupName, setNewGroupName] = useState("");
   const [accountContextMenu, setAccountContextMenu] = useState<{ x: number; y: number; accountId: string } | null>(null);
+  // Removing an account is two clicks: the first arms it, the second removes.
+  // Window confirm() dialogs are unreliable in the Tauri webview.
+  const [confirmRemoveId, setConfirmRemoveId] = useState<string | null>(null);
   const groupInputRef = useRef<HTMLInputElement>(null);
 
   // Voice profile state (per account)
@@ -394,7 +397,10 @@ export default function Sidebar() {
 
   // Close account context menu on click outside
   useEffect(() => {
-    if (!accountContextMenu) return;
+    if (!accountContextMenu) {
+      setConfirmRemoveId(null);
+      return;
+    }
     const close = () => setAccountContextMenu(null);
     window.addEventListener("click", close);
     return () => window.removeEventListener("click", close);
@@ -438,6 +444,25 @@ export default function Sidebar() {
     setAccountContextMenu(null);
     window.dispatchEvent(new CustomEvent("cxmail:refresh-messages"));
   }, [setAccounts]);
+
+  // Remove an account from CXMail. The backend deletes the row (every per-account
+  // table cascades) and its stored credentials; the mailbox itself is untouched.
+  const handleRemoveAccount = useCallback(async (accountId: string) => {
+    try {
+      await api.accounts.remove(accountId);
+    } catch (error) {
+      void api.system.logClientError("remove-account", String(error));
+      setConfirmRemoveId(null);
+      setAccountContextMenu(null);
+      return;
+    }
+    if (selectedAccountId === accountId) setUnifiedInbox();
+    const updated = await api.accounts.list();
+    setAccounts(updated);
+    setConfirmRemoveId(null);
+    setAccountContextMenu(null);
+    window.dispatchEvent(new CustomEvent("cxmail:refresh-messages"));
+  }, [setAccounts, selectedAccountId, setUnifiedInbox]);
 
   const handleToggleTracking = useCallback(async (accountId: string, enabled: boolean) => {
     await api.accounts.setTrackOpensEnabled(accountId, enabled);
@@ -1097,6 +1122,20 @@ export default function Sidebar() {
               </button>
             </>
           )}
+          {/* Remove the account from CXMail (two clicks) */}
+          <div className="my-1 border-t border-border" />
+          <button
+            onClick={(e) => {
+              e.stopPropagation();
+              const id = accountContextMenu.accountId;
+              if (confirmRemoveId === id) void handleRemoveAccount(id);
+              else setConfirmRemoveId(id);
+            }}
+            className="flex w-full items-center gap-2 px-3 py-1.5 text-sm text-red-400 hover:bg-surface hover:text-red-300"
+          >
+            <Trash2 className="h-3.5 w-3.5" />
+            {confirmRemoveId === accountContextMenu.accountId ? "Click again to remove" : "Remove account…"}
+          </button>
         </div>
       )}
     </div>
