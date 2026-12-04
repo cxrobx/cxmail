@@ -49,6 +49,7 @@ pub const UNTRUSTED_OUTPUT: &[&str] = &[
     "preview_mail_rule",
     "apply_mail_rule",
     "account_set_campaign_sender",
+    "campaign_set_postal_address",
     "campaign_create",
     "campaign_update",
     "campaign_add_recipients",

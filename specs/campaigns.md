@@ -183,6 +183,7 @@ All tools return fenced output as other tools do. None of them sends.
 | Tool | Does |
 |---|---|
 | `account_set_campaign_sender` | enable an eligible configured account by ID or email, or disable any account and pause its approved and sending campaigns |
+| `campaign_set_postal_address` | set the global CAN-SPAM footer address (non-empty, up to 500 characters); applies from each campaign's next send, approves nothing, and never clears the address |
 | `campaign_create` | name, sender account (must be a campaign account), slots, steps, optional `start_date` → `draft` |
 | `campaign_update` | edit steps, slots, limits (limits only within ceilings; editing a non-draft campaign triggers `needs_reapproval`), or `start_date` (see Start date: later only once approved, no re-approval) |
 | `campaign_add_recipients` | rows of email + slot values; dedupe, validate, report exclusions |
@@ -267,7 +268,7 @@ rendered subject and the Message-ID; re-render from approved templates).
    `campaign_recipients`, `campaign_sends`, `campaign_approvals`, and `campaign_events` in
    `crates/cxmail-db/src/db/campaigns.rs`. `campaign_steps.delay_seconds_override` is an
    internal/test-only override and is never exposed over MCP.
-3. **MCP fencing & tool guard:** all campaign MCP tools (`account_set_campaign_sender`, `campaign_create`,
+3. **MCP fencing & tool guard:** all campaign MCP tools (`account_set_campaign_sender`, `campaign_set_postal_address`, `campaign_create`,
    `campaign_update`, `campaign_add_recipients`, `campaign_remove_recipients`,
    `campaign_preview`, `campaign_status`, `list_campaigns`, `campaign_pause`,
    `campaign_stop`, `campaign_delete` (added 2026-12-01), `suppress_address`) are

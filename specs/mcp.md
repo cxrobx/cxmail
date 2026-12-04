@@ -276,6 +276,7 @@ resume, launch, raise limits above ceilings, or remove suppressions** — verifi
 
 ```
 account_set_campaign_sender(account_id? | email?, enabled: boolean) → sender state and paused count
+campaign_set_postal_address(address: string) → previous and new CAN-SPAM footer address; refuses empty (clearing is a Settings action)
   - Provide exactly one selector. Enables configured mailboxes outside consumer and desktop-protected
     primary domains. For blocked domains, a person can enable the sender in Desktop Settings.
   - Disabling any configured account pauses its approved and sending campaigns.

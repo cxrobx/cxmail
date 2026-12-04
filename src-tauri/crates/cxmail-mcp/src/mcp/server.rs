@@ -538,6 +538,14 @@ pub struct CampaignStepParam {
 }
 
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+pub struct CampaignPostalAddressParams {
+    #[schemars(
+        description = "Physical postal address for the CAN-SPAM footer on every campaign email (street address, PO box or private mailbox), e.g. \"PO Box 123, Atlanta, GA 30301\". Required, up to 500 characters."
+    )]
+    pub address: String,
+}
+
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
 pub struct CampaignSenderParams {
     #[schemars(description = "Configured account ID. Provide exactly one of account_id or email.")]
     pub account_id: Option<String>,
@@ -7811,6 +7819,36 @@ impl CxMailMcp {
     }
 
     #[tool(
+        name = "campaign_set_postal_address",
+        description = "Set the postal address printed in the footer of every campaign email (required by CAN-SPAM). Applies to all campaigns from their next send; it does not approve or start anything. Refuses an empty address: only a person can clear it in Settings. Returns the previous and new address."
+    )]
+    async fn campaign_set_postal_address(
+        &self,
+        Parameters(params): Parameters<CampaignPostalAddressParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let address = params.address.trim();
+        if address.is_empty() {
+            return Err(McpError::invalid_params(
+                "address must not be empty; clearing the postal address is a desktop Settings action",
+                None,
+            ));
+        }
+        let conn = self.open_db()?;
+        let previous = db::campaigns::get_postal_address(&conn)
+            .map_err(|e| McpError::internal_error(e.to_string(), None))?;
+        db::campaigns::set_postal_address(&conn, address)
+            .map_err(|e| McpError::invalid_params(e.to_string(), None))?;
+        let current = db::campaigns::get_postal_address(&conn)
+            .map_err(|e| McpError::internal_error(e.to_string(), None))?;
+        let json = serde_json::to_string_pretty(&serde_json::json!({
+            "previous_postal_address": previous,
+            "postal_address": current,
+        }))
+        .map_err(|e| McpError::internal_error(format!("Serialize failed: {e}"), None))?;
+        Ok(CallToolResult::success(vec![Content::text(json)]))
+    }
+
+    #[tool(
         name = "campaign_create",
         description = "Create a new campaign in draft state. Requires an enabled campaign sender account. Validates declared template slots and step templates (1-3 steps). Does not send mail — the user reviews and starts campaigns in CXMail Desktop or CXMail Remote."
     )]
@@ -9065,12 +9103,51 @@ mod tests {
         std::fs::remove_file(path).unwrap();
     }
 
+    #[tokio::test]
+    async fn mcp_campaign_postal_address_sets_trims_and_refuses_empty() {
+        let path = std::env::temp_dir().join(format!(
+            "cxmail-mcp-postal-{}-{}.db",
+            std::process::id(),
+            line!()
+        ));
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        db::schema::initialize(&conn).unwrap();
+        let mcp = CxMailMcp::new(path.to_string_lossy().into_owned());
+
+        mcp.campaign_set_postal_address(Parameters(CampaignPostalAddressParams {
+            address: "  PO Box 1, Springfield, IL 62701 ".into(),
+        }))
+        .await
+        .unwrap();
+        assert_eq!(
+            db::campaigns::get_postal_address(&conn).unwrap().as_deref(),
+            Some("PO Box 1, Springfield, IL 62701")
+        );
+
+        let too_long = "x".repeat(501);
+        for bad in ["", "   ", too_long.as_str()] {
+            assert!(mcp
+                .campaign_set_postal_address(Parameters(CampaignPostalAddressParams {
+                    address: bad.to_string(),
+                }))
+                .await
+                .is_err());
+        }
+        assert_eq!(
+            db::campaigns::get_postal_address(&conn).unwrap().as_deref(),
+            Some("PO Box 1, Springfield, IL 62701")
+        );
+        drop(conn);
+        std::fs::remove_file(path).unwrap();
+    }
+
     #[test]
     fn mcp_tool_list_never_offers_campaign_approval_resume_launch_or_unsuppress() {
         use super::super::untrusted::UNTRUSTED_OUTPUT;
         let tools = CxMailMcp::tool_router().list_all();
         let expected_campaign_tools = [
             "account_set_campaign_sender",
+            "campaign_set_postal_address",
             "campaign_create",
             "campaign_update",
             "campaign_add_recipients",
