@@ -30,6 +30,7 @@ pub mod parser;
 pub mod providers;
 pub mod risk;
 pub mod risk_model;
+pub mod scheduling;
 pub mod search_parse;
 pub mod server_search;
 pub mod smtp;

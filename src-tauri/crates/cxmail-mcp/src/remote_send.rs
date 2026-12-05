@@ -230,6 +230,54 @@ async fn fetch_draft_timed(
     Ok((Fetched { account, raw, parsed, uidvalidity }, session))
 }
 
+/// Fetch several drafts' raw bytes fresh from IMAP over one session, for the
+/// send-proposal snapshot and approval re-check (`send_proposals.rs`). Every
+/// folder must be the account's Drafts folder. A per-draft failure (gone,
+/// edited under a new UID) is that draft's `Err`; the outer `Err` is for the
+/// account or connection.
+pub async fn fetch_drafts_raw(
+    db_path: &str,
+    account_id: &str,
+    refs: &[(String, u32)],
+) -> Result<Vec<Result<Vec<u8>, AppError>>, AppError> {
+    let account = {
+        let conn = rusqlite::Connection::open(db_path)?;
+        let account = db::accounts::get_by_id(&conn, account_id)?
+            .ok_or_else(|| AppError::NotFound("Account not found".into()))?;
+        let drafts = db::folders::folder_for_account(&conn, &account.id, &account.provider, "drafts");
+        if let Some((folder, _)) = refs.iter().find(|(f, _)| *f != drafts) {
+            return Err(AppError::General(format!(
+                "Only drafts can be scheduled this way, and {folder:?} is not this account's Drafts folder ({drafts:?})."
+            )));
+        }
+        account
+    };
+    let mut session = imap::connect_for_account(&account).await?;
+    let mut out = Vec::with_capacity(refs.len());
+    let mut selected: Option<String> = None;
+    for (folder, uid) in refs {
+        if selected.as_deref() != Some(folder.as_str()) {
+            if let Err(e) = imap::select_folder(&mut session, folder).await {
+                let _ = imap::disconnect(session, &account.email).await;
+                return Err(e);
+            }
+            selected = Some(folder.clone());
+        }
+        let one = async {
+            if !selected_uid_exists(&mut session, *uid).await? {
+                return Err(AppError::NotFound(format!(
+                    "Draft UID {uid} is gone: it was sent, deleted, or edited (an edit saves it under a new UID)."
+                )));
+            }
+            imap::fetch_body(&mut session, *uid).await
+        }
+        .await;
+        out.push(one);
+    }
+    let _ = imap::disconnect(session, &account.email).await;
+    Ok(out)
+}
+
 async fn selected_uid_exists(session: &mut imap::ImapSession, uid: u32) -> Result<bool, AppError> {
     session.uid_search(format!("UID {uid}")).await
         .map(|uids| uids.contains(&uid))

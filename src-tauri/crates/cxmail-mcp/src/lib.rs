@@ -11,6 +11,8 @@ pub mod remote_send;
 /// Human-only campaign review & control for CXMail Remote. Deliberately not MCP tools.
 pub mod remote_campaigns;
 pub mod risk_eval;
+/// Agent-proposed scheduled sends. Proposing is an MCP tool; approving is not.
+pub mod send_proposals;
 
 // Re-exported at their historical paths so `server.rs` keeps saying
 // `crate::db::messages`, `crate::email::smtp` and `crate::error::AppError`.

@@ -61,6 +61,7 @@ pub const UNTRUSTED_OUTPUT: &[&str] = &[
     "campaign_stop",
     "campaign_delete",
     "suppress_address",
+    "propose_scheduled_send",
 ];
 
 /// Tools whose output is written by this server or by the user's own settings:

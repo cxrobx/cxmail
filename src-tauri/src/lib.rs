@@ -26,6 +26,7 @@ pub use cxmail_email::email;
 pub use cxmail_mcp::mcp;
 pub use cxmail_mcp::remote_send as mcp_remote_send;
 pub use cxmail_mcp::remote_campaigns as mcp_remote_campaigns;
+pub use cxmail_mcp::send_proposals as mcp_send_proposals;
 /// CXMail Remote's chat bridge (`cxmail-mcp remote chat`).
 pub use commands::chat::{run_remote_chat, ChatSeed};
 pub use commands::intelligence::answer_mail;
@@ -224,6 +225,9 @@ pub fn run() {
             commands::schedule::list_scheduled,
             commands::schedule::cancel_scheduled,
             commands::schedule::edit_scheduled,
+            commands::schedule::list_send_proposals,
+            commands::schedule::approve_send_proposal,
+            commands::schedule::reject_send_proposal,
             commands::settings::list_identities,
             commands::settings::create_identity,
             commands::settings::update_identity,

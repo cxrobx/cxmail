@@ -10,6 +10,9 @@
 //!                            CXMail Remote's send path (`remote/`): one JSON
 //!                            object on stdout, exit 1 with {"error"} on failure.
 //!                            NOT MCP tools, on purpose: the MCP never sends.
+//!   cxmail-mcp remote send-proposal-list|send-proposal-detail|send-proposal-approve|send-proposal-reject
+//!                            Human review of agent-proposed scheduled sends
+//!                            (CXMail Remote). Approving needs the proposal digest.
 //!   cxmail-mcp remote chat [<account_id> <folder> <uid>] [--model <id>]
 //!                            CXMail Remote's chat: the desktop chat panel's
 //!                            launch and permission gate over JSON lines.
@@ -646,6 +649,58 @@ async fn run_remote(db_path: &str, args: &[String]) -> (i32, String) {
             },
             None => err("uid must be a number".into()),
         },
+        // Agent-proposed scheduled sends: human review and decision only
+        // (specs/scheduled-send-proposals.md). The MCP can propose; it has no
+        // tool that reaches these.
+        Some("send-proposal-list") if args.len() == 1 || args.len() == 2 => {
+            let status = args.get(1).map(String::as_str).filter(|s| !s.is_empty());
+            match cxmail_lib::mcp_send_proposals::list(db_path, status) {
+                Ok(list) => (0, serde_json::to_string(&list).unwrap_or_default()),
+                Err(e) => err(e.to_string()),
+            }
+        }
+        Some("send-proposal-detail") if args.len() == 2 => {
+            match cxmail_lib::mcp_send_proposals::detail(db_path, &args[1]) {
+                Ok(p) => (0, serde_json::to_string(&p).unwrap_or_default()),
+                Err(e) => err(e.to_string()),
+            }
+        }
+        // send-proposal-approve <id> <proposal_sha256> [<rejected positions, comma-separated>]
+        Some("send-proposal-approve") if args.len() == 3 || args.len() == 4 => {
+            let rejected: Result<Vec<i64>, _> = args
+                .get(3)
+                .map(String::as_str)
+                .unwrap_or("")
+                .split(',')
+                .filter(|s| !s.trim().is_empty())
+                .map(|s| s.trim().parse::<i64>())
+                .collect();
+            match rejected {
+                Ok(rejected) => match cxmail_lib::mcp_send_proposals::approve(
+                    db_path,
+                    &args[1],
+                    &args[2],
+                    &rejected,
+                    cxmail_lib::mcp_send_proposals::Surface::Remote,
+                )
+                .await
+                {
+                    Ok(o) => (0, serde_json::to_string(&o).unwrap_or_default()),
+                    Err(e) => err(e.to_string()),
+                },
+                Err(_) => err("rejected positions must be comma-separated numbers".into()),
+            }
+        }
+        Some("send-proposal-reject") if args.len() == 2 => {
+            match cxmail_lib::mcp_send_proposals::reject(
+                db_path,
+                &args[1],
+                cxmail_lib::mcp_send_proposals::Surface::Remote,
+            ) {
+                Ok(p) => (0, serde_json::to_string(&p).unwrap_or_default()),
+                Err(e) => err(e.to_string()),
+            }
+        }
         Some("campaign-list") if args.len() == 1 || args.len() == 2 => {
             let status = args.get(1).map(String::as_str).filter(|s| !s.is_empty());
             match cxmail_lib::mcp_remote_campaigns::list_campaigns(db_path, status) {

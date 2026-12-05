@@ -15,6 +15,7 @@ A related **time-comparison** bug (gotcha #23) once caused a 9 AM send to leave 
 ## Current behavior (what is already fixed vs. still open)
 
 - ✅ **Time comparison is fixed.** `db::scheduled::list_due` uses `WHERE datetime(send_at) <= datetime('now') AND status = 'pending'`, normalizing both operands. Locked by regression test `list_due_returns_iso_row_dated_today_at_utc_midnight` (a row dated today's UTC date but in the past — the only fixture shape that catches the lexicographic bug). Snooze/follow-up/calendar scans were fixed the same way. **This spec does not re-fix it; it formalizes it as an invariant so any new sender path reuses `list_due` rather than reimplementing the comparison.**
+- ✅ **A second writer reuses it.** Approved agent send proposals (`specs/scheduled-send-proposals.md`) insert through `email::scheduling::schedule_outgoing`, the function the compose window's `schedule_send` now calls too, and fire from the same loop via `list_due`.
 - ❌ **Durability is still open.** Sending only happens while the app is open and the Mac is awake. The `com.cxmail.app.helper` LaunchAgent currently does IMAP IDLE for *incoming* mail only — it has no scheduled-send responsibility.
 
 ## Goals

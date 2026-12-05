@@ -3,39 +3,13 @@ use crate::email::smtp;
 use crate::error::AppError;
 use crate::AppState;
 use crate::LockExt;
-use serde::Serialize;
 use tauri::State;
 
-/// Outcome of scheduling a send: the new row id plus how many earlier *pending*
-/// sends to the same recipients+subject it replaced. Lets the UI tell the user
-/// "the latest schedule won" rather than silently double-queueing.
-#[derive(Debug, Serialize)]
-pub struct ScheduleResult {
-    pub id: i64,
-    pub superseded: usize,
-}
+pub use crate::email::scheduling::ScheduleResult;
 
-/// Lowercased, trimmed, sorted, de-duplicated `to:` addresses — the recipient
-/// half of a scheduled-send identity.
-fn recipient_key(email: &smtp::OutgoingEmail) -> Vec<String> {
-    let mut addrs: Vec<String> = email
-        .to
-        .iter()
-        .map(|r| r.email.trim().to_lowercase())
-        .filter(|s| !s.is_empty())
-        .collect();
-    addrs.sort();
-    addrs.dedup();
-    addrs
-}
-
-/// Subject with surrounding/internal whitespace collapsed and lowercased, so two
-/// schedules of the same reply whose subjects differ only by stray tabs/spaces
-/// (observed in the wild — `\t` vs `\t\t`) still compare equal.
-fn subject_key(subject: &str) -> String {
-    subject.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
-}
-
+/// Compose window's Schedule Send. The logic (From resolution, supersede, insert)
+/// lives in `email::scheduling::schedule_outgoing`, which an approved send
+/// proposal also goes through — one writer for `scheduled_emails`.
 #[tauri::command]
 pub async fn schedule_send(
     state: State<'_, AppState>,
@@ -43,60 +17,8 @@ pub async fn schedule_send(
     email: smtp::OutgoingEmail,
     send_at: String,
 ) -> Result<ScheduleResult, AppError> {
-    // Resolve the From now, while the user is here to be told — the fire-time
-    // worker deliberately sends what was already approved rather than
-    // re-validating, so an alias deleted after scheduling cannot turn an
-    // approved send into a silent failure.
-    let mut email = email;
-    {
-        let conn = state.db.safe_lock();
-        let account = db::accounts::get_by_id(&conn, &account_id)?
-            .ok_or_else(|| AppError::NotFound("Account not found".to_string()))?;
-        let from = db::identities::resolve_for_account(
-            &conn,
-            &account.id,
-            &account.email,
-            account.display_name.as_deref(),
-            Some(email.from_email.as_str()),
-        )?;
-        email.from_email = from.email.clone();
-        if let Some(name) = from.display_name {
-            email.from_name = Some(name);
-        }
-    }
-
-    let email_json = serde_json::to_string(&email)
-        .map_err(|e| AppError::General(format!("Failed to serialize email: {}", e)))?;
-
-    let new_to = recipient_key(&email);
-    let new_subject = subject_key(&email.subject);
-
     let conn = state.db.safe_lock();
-
-    // Rescheduling the same email must REPLACE its prior schedule, not queue a
-    // second copy (that double-sends to the recipient). Supersede any earlier
-    // pending send on this account whose recipients + normalized subject match.
-    let mut superseded = 0usize;
-    for row in db::scheduled::list_pending(&conn)? {
-        if row.account_id != account_id {
-            continue;
-        }
-        let existing: smtp::OutgoingEmail = match serde_json::from_str(&row.email_json) {
-            Ok(e) => e,
-            Err(_) => continue,
-        };
-        if recipient_key(&existing) == new_to && subject_key(&existing.subject) == new_subject {
-            db::scheduled::delete(&conn, row.id)?;
-            superseded += 1;
-        }
-    }
-
-    let id = db::scheduled::insert(&conn, &account_id, &email_json, &send_at)?;
-    log::info!(
-        "Scheduled email {} for {} (account {}); superseded {} earlier pending",
-        id, send_at, account_id, superseded
-    );
-    Ok(ScheduleResult { id, superseded })
+    crate::email::scheduling::schedule_outgoing(&conn, &account_id, email, &send_at)
 }
 
 #[tauri::command]
@@ -134,55 +56,53 @@ pub async fn edit_scheduled(
     Ok(())
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::email::smtp::{EmailRecipient, OutgoingEmail};
+// ---- Agent-proposed scheduled sends (specs/scheduled-send-proposals.md) ----
+//
+// The MCP can only PROPOSE (`propose_scheduled_send`). These commands are the
+// desktop's human approval surface; CXMail Remote reaches the same functions
+// through `cxmail-mcp remote send-proposal-*`.
 
-    fn email(to: &[&str], subject: &str) -> OutgoingEmail {
-        OutgoingEmail {
-            from_email: "me@example.com".into(),
-            from_name: None,
-            to: to
-                .iter()
-                .map(|e| EmailRecipient { name: None, email: (*e).into() })
-                .collect(),
-            cc: vec![],
-            bcc: vec![],
-            subject: subject.into(),
-            html_body: String::new(),
-            plain_body: None,
-            in_reply_to: None,
-            references: None,
-            track_opens: None,
-            attachments: vec![],
-            list_unsubscribe: None,
-        }
-    }
+use crate::mcp_send_proposals as proposals;
 
-    #[test]
-    fn subject_key_collapses_stray_whitespace() {
-        // The real duplicate differed only by `\t` vs `\t\t` in the subject;
-        // both must normalize to the same key so the second supersedes the first.
-        let a = "Re: Meeting - Wednesday,\t June 17th @ 9 am cst";
-        let b = "Re: Meeting - Wednesday,\t\t June 17th @ 9 am cst";
-        assert_eq!(subject_key(a), subject_key(b));
-    }
+#[tauri::command]
+pub async fn list_send_proposals(
+    state: State<'_, AppState>,
+    status: Option<String>,
+) -> Result<Vec<db::send_proposals::Proposal>, AppError> {
+    let status = match status.as_deref() {
+        None | Some("") => None,
+        Some(s @ ("pending" | "approved" | "rejected" | "expired")) => Some(s),
+        Some(_) => return Err(AppError::General("invalid proposal status filter".into())),
+    };
+    proposals::list(&state.db_path.to_string_lossy(), status)
+}
 
-    #[test]
-    fn recipient_key_is_case_and_order_insensitive() {
-        assert_eq!(
-            recipient_key(&email(&["Dana@Northwind.example", "a@b.com"], "x")),
-            recipient_key(&email(&["a@b.com", "dana@northwind.example"], "x")),
-        );
-    }
+#[tauri::command]
+pub async fn approve_send_proposal(
+    state: State<'_, AppState>,
+    id: String,
+    proposal_sha256: String,
+    reject_positions: Vec<i64>,
+) -> Result<proposals::ApprovalOutcome, AppError> {
+    let out = proposals::approve(
+        &state.db_path.to_string_lossy(),
+        &id,
+        &proposal_sha256,
+        &reject_positions,
+        proposals::Surface::Desktop,
+    )
+    .await?;
+    log::info!(
+        "Send proposal {} approved on desktop: {} scheduled, {} stale, {} rejected, {} failed",
+        id, out.scheduled, out.stale, out.rejected, out.failed
+    );
+    Ok(out)
+}
 
-    #[test]
-    fn different_recipient_or_subject_does_not_match() {
-        assert_ne!(
-            recipient_key(&email(&["dana@northwind.example"], "x")),
-            recipient_key(&email(&["other@northwind.example"], "x")),
-        );
-        assert_ne!(subject_key("Re: deal terms"), subject_key("Re: invoice"));
-    }
+#[tauri::command]
+pub async fn reject_send_proposal(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<db::send_proposals::Proposal, AppError> {
+    proposals::reject(&state.db_path.to_string_lossy(), &id, proposals::Surface::Desktop)
 }

@@ -394,6 +394,53 @@ export interface ScheduledEmail {
   created_at: string;
 }
 
+/** An agent-proposed scheduled send awaiting approval (specs/scheduled-send-proposals.md). */
+export interface ProposalRecipient {
+  name: string | null;
+  email: string;
+}
+
+export interface SendProposalItem {
+  position: number;
+  folder: string;
+  uid: number;
+  draft_digest: string;
+  from_email: string;
+  from_name: string | null;
+  to: ProposalRecipient[];
+  cc: ProposalRecipient[];
+  bcc: ProposalRecipient[];
+  subject: string;
+  body_preview: string;
+  body_sha256: string;
+  status: "pending" | "scheduled" | "rejected" | "stale" | "failed";
+  scheduled_email_id: number | null;
+  note: string | null;
+}
+
+export interface SendProposal {
+  id: string;
+  account_id: string;
+  send_at: string;
+  status: "pending" | "approved" | "rejected" | "expired";
+  proposal_sha256: string;
+  proposed_by: string;
+  note: string | null;
+  created_at: string;
+  expires_at: string;
+  decided_at: string | null;
+  decided_by: string | null;
+  items: SendProposalItem[];
+}
+
+export interface SendProposalOutcome {
+  proposal: SendProposal;
+  scheduled: number;
+  stale: number;
+  rejected: number;
+  failed: number;
+}
+
 export interface SendResult {
   send_id: string | null;
   message_id: string;

@@ -31,6 +31,8 @@ import type {
   SavedDraftRef,
   SnoozedMessageView,
   ScheduledEmail,
+  SendProposal,
+  SendProposalOutcome,
   FollowupReminder,
   TrackingConfig,
   TrackingPixel,
@@ -418,6 +420,13 @@ export const api = {
       invoke<void>("cancel_scheduled", { id }),
     edit: (id: number, email: OutgoingEmail, sendAt: string) =>
       invoke<void>("edit_scheduled", { id, email, sendAt }),
+    /** Agent proposals: the MCP can only propose; approving happens here. */
+    listProposals: (status?: SendProposal["status"]) =>
+      invoke<SendProposal[]>("list_send_proposals", { status: status ?? null }),
+    approveProposal: (id: string, proposalSha256: string, rejectPositions: number[]) =>
+      invoke<SendProposalOutcome>("approve_send_proposal", { id, proposalSha256, rejectPositions }),
+    rejectProposal: (id: string) =>
+      invoke<SendProposal>("reject_send_proposal", { id }),
   },
   ai: {
     summarize: (accountId: string, folder: string, uid: number) =>

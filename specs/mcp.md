@@ -311,6 +311,18 @@ Protected domains match exactly. Unlisted consumer domains, custom domains, and
 subdomains remain eligible. Agents can flag those mailboxes or pause outreach by disabling
 a sender. People edit the protected list in Desktop Settings → Campaigns.
 
+### Scheduled-Send Proposals
+
+```
+propose_scheduled_send(account_id, drafts: [{folder, uid}], send_at: ISO-8601 with offset, note?)
+  → proposal_id, items (full To/Cc/Bcc, subject), expires_at, cxmail://send-proposal/<id>
+```
+
+Fenced output. Snapshots existing drafts into a pending proposal and schedules nothing;
+only a person approves it (Desktop Scheduled view or CXMail Remote), against the exact
+recipient set, and a draft changed since proposing is refused. No MCP tool approves.
+See `specs/scheduled-send-proposals.md`.
+
 Human-only approval and resume run exclusively through Desktop Tauri IPC or CXMail Remote's
 signed-helper subcommands (`cxmail-mcp remote campaign-list|campaign-detail|campaign-preview|
 campaign-approve|campaign-resume|campaign-pause|campaign-stop|campaign-delete`), requiring the exact

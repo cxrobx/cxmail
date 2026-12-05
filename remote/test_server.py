@@ -1381,6 +1381,46 @@ class Api(unittest.TestCase):
         self.assertEqual(self.req(saved + 'b' * 64)[0], 409)
         self.assertEqual(self.j(saved + DIGEST), {'from': 'old@example.org', 'html': '<p>Saved signature</p>'})
 
+    def test_send_proposal_endpoints_need_auth_csrf_and_the_digest(self):
+        pid = "0b1d2c3e-1111-4222-8333-444455556666"
+        sha = "a" * 64
+        self.assertEqual(self.req("/api/send-proposals", login=None)[0], 403)
+        self.assertEqual(self.req("/api/send-proposals/approve", {"proposal_id": pid, "proposal_sha256": sha}, login=None)[0], 403)
+        self.assertEqual(self.req("/api/send-proposals/approve", {"proposal_id": pid, "proposal_sha256": sha},
+                                  headers={"X-CXMail-Remote": "0"})[0], 400)
+        calls = []
+
+        def helper(*args, payload=None):
+            calls.append(args)
+            if args[0] == "send-proposal-approve" and args[2] != sha:
+                raise server.SendError("The proposal you approved does not match the stored one.")
+            return {"id": pid, "status": "approved" if args[0] == "send-proposal-approve" else "pending", "items": []}
+
+        with patch.object(server, "run_send_bin", side_effect=helper):
+            self.j("/api/send-proposals?status=pending")
+            self.assertEqual(calls[-1], ("send-proposal-list", "pending"))
+            self.assertEqual(self.req("/api/send-proposals?status=bogus")[0], 400)
+            self.assertEqual(self.req("/api/send-proposal?id=../x")[0], 400)
+            self.j("/api/send-proposal?id=" + pid)
+            self.assertEqual(calls[-1], ("send-proposal-detail", pid))
+            before = len(calls)
+            self.assertEqual(self.req("/api/send-proposals/approve", {"proposal_id": pid, "proposal_sha256": "short"})[0], 400)
+            self.assertEqual(self.req("/api/send-proposals/approve", {"proposal_id": pid, "proposal_sha256": sha,
+                                                                     "reject_positions": [1, "x"]})[0], 400)
+            self.assertEqual(self.req("/api/send-proposals/approve", {"proposal_id": pid, "proposal_sha256": sha,
+                                                                     "reject_positions": [True]})[0], 400)
+            self.assertEqual(len(calls), before, "invalid input never reaches the helper")
+            code, _, raw = self.req("/api/send-proposals/approve", {"proposal_id": pid, "proposal_sha256": "b" * 64})
+            self.assertEqual(code, 409)
+            self.assertEqual(json.loads(raw)["code"], "proposal_not_approvable")
+            code, _, raw = self.req("/api/send-proposals/approve", {"proposal_id": pid, "proposal_sha256": sha.upper(),
+                                                                   "reject_positions": [2, 0]})
+            self.assertEqual(code, 200)
+            self.assertTrue(json.loads(raw)["ok"])
+            self.assertEqual(calls[-1], ("send-proposal-approve", pid, sha, "2,0"))
+            self.assertEqual(self.req("/api/send-proposals/reject", {"proposal_id": pid})[0], 200)
+            self.assertEqual(calls[-1], ("send-proposal-reject", pid))
+
     def test_campaigns_endpoints_enforce_auth_csrf_and_fingerprints(self):
         # Unauthenticated requests rejected
         self.assertEqual(self.req("/api/campaigns", login=None)[0], 403)

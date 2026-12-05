@@ -29,6 +29,9 @@ That is the correct default (the whole point of a recipient-integrity effort is 
 - Re-enabling `send_email` unconditionally, or any "auto-approve" / "trusted sender" mode.
 - Changing the Confirm-tier draft flow.
 - Scheduled send (covered by `specs/scheduled-send-reliability.md`).
+- Batch scheduling of existing drafts: shipped separately as **send proposals**
+  (`specs/scheduled-send-proposals.md`) — the MCP proposes, a person approves in the app or
+  CXMail Remote against the full recipient set, and `send_email` stays disabled.
 
 ## Proposed design
 

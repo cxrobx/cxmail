@@ -1817,6 +1817,22 @@ class Handler(BaseHTTPRequestHandler):
                     return self._send(200, run_send_bin("campaign-detail", cid))
                 except SendError as e:
                     return self._campaign_error(e)
+            if url.path == "/api/send-proposals":
+                # Agent-proposed scheduled sends awaiting a person (specs/scheduled-send-proposals.md).
+                status = q.get("status") or None
+                if status not in (None, "pending", "approved", "rejected", "expired"):
+                    raise ValueError("invalid proposal status filter")
+                try:
+                    out = run_send_bin("send-proposal-list", status) if status else run_send_bin("send-proposal-list")
+                except SendError as e:
+                    return self._proposal_error(e)
+                return self._send(200, out)
+            if url.path == "/api/send-proposal":
+                pid = self._proposal_id(q.get("id"))
+                try:
+                    return self._send(200, run_send_bin("send-proposal-detail", pid))
+                except SendError as e:
+                    return self._proposal_error(e)
             if url.path == "/api/campaign-settings":
                 try:
                     return self._send(200, run_send_bin("campaign-settings"))
@@ -2068,6 +2084,28 @@ class Handler(BaseHTTPRequestHandler):
                 except SendError as e:
                     return self._draft_error(ref, token, e)
                 return self._send(200, dict(out, ok=True))
+            if url.path == "/api/send-proposals/approve":
+                # The digest the person saw; every item is re-read and a changed
+                # draft is refused as stale by the helper, never scheduled.
+                pid = self._proposal_id(data.get("proposal_id"))
+                sha = self._sha256_hex(data.get("proposal_sha256"), "proposal_sha256")
+                rejected = data.get("reject_positions") or []
+                if (not isinstance(rejected, list) or len(rejected) > 50
+                        or not all(isinstance(p, int) and not isinstance(p, bool) and 0 <= p < 50 for p in rejected)):
+                    raise ValueError("reject_positions must be a list of item positions")
+                try:
+                    args = [pid, sha] + ([",".join(str(p) for p in rejected)] if rejected else [])
+                    out = run_send_bin("send-proposal-approve", *args)
+                except SendError as e:
+                    return self._proposal_error(e)
+                return self._send(200, dict(out, ok=True))
+            if url.path == "/api/send-proposals/reject":
+                pid = self._proposal_id(data.get("proposal_id"))
+                try:
+                    out = run_send_bin("send-proposal-reject", pid)
+                except SendError as e:
+                    return self._proposal_error(e)
+                return self._send(200, dict(out, ok=True))
             if url.path in ("/api/campaigns/approve", "/api/campaigns/resume"):
                 cid = self._campaign_id(data.get("campaign_id"))
                 steps_sha = self._sha256_hex(data.get("steps_sha256"), "steps_sha256")
@@ -2168,6 +2206,20 @@ class Handler(BaseHTTPRequestHandler):
         if not isinstance(val, str) or not re.fullmatch(r"[A-Za-z0-9_.@+-]{1,128}", val):
             raise ValueError("invalid account_id")
         return val
+
+    def _proposal_id(self, val):
+        if not isinstance(val, str) or not re.fullmatch(r"[0-9a-fA-F-]{36}", val):
+            raise ValueError("invalid proposal_id")
+        return val
+
+    def _proposal_error(self, error):
+        msg = str(error)
+        low = msg.lower()
+        if "not found" in low:
+            return self._err(404, msg)
+        if any(k in low for k in ("does not match", "no longer", "already decided", "expired", "can no longer")):
+            return self._send(409, {"error": msg, "code": "proposal_not_approvable"})
+        return self._err(502, msg)
 
     def _campaign_status(self, val):
         if not val:

@@ -4,6 +4,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { onOpenUrl, getCurrent } from "@tauri-apps/plugin-deep-link";
 import { parseMailto, plainBodyToComposeHtml } from "@/lib/mailto";
 import { parseDraftLink, openDraftLink } from "@/lib/draftLink";
+import { requestProposalFocus } from "@/components/mail/SendProposals";
 import { openDraftForEdit } from "@/lib/draftCompose";
 import Sidebar from "./Sidebar";
 import StatusBar from "./StatusBar";
@@ -218,6 +219,14 @@ export default function AppLayout() {
   // Surfaces the window, then opens a prefilled compose. Stable (empty deps) so
   // the wiring effect below subscribes exactly once.
   const handleMailtoUrl = useCallback(async (url: string) => {
+    if (url && /^cxmail:\/\/send-proposal\//i.test(url)) {
+      // An agent's propose_scheduled_send link: open Scheduled at that proposal.
+      const id = decodeURIComponent(url.replace(/^cxmail:\/\/send-proposal\//i, "").split(/[?#/]/)[0] ?? "");
+      await surfaceMainWindow("send-proposal link");
+      useMailStore.getState().setSpecialView("scheduled");
+      if (id) requestProposalFocus(id);
+      return;
+    }
     if (url && /^cxmail:/i.test(url)) {
       await handleDraftLinkUrl(url);
       return;

@@ -4,6 +4,7 @@ import EmptyState from "@/components/shared/EmptyState";
 import LoadingSpinner from "@/components/shared/LoadingSpinner";
 import type { ScheduledEmail, OutgoingEmail } from "@/types/email";
 import { Send, X, Play } from "lucide-react";
+import SendProposals from "./SendProposals";
 
 export default function ScheduledView() {
   const [scheduled, setScheduled] = useState<ScheduledEmail[]>([]);
@@ -49,18 +50,16 @@ export default function ScheduledView() {
 
   if (isLoading) return <LoadingSpinner className="h-full" />;
 
-  if (scheduled.length === 0) {
-    return (
-      <EmptyState
-        icon={Send}
-        title="No scheduled emails"
-        description="Scheduled emails will appear here"
-      />
-    );
-  }
-
   return (
     <div className="h-full overflow-auto">
+      <SendProposals onChanged={loadScheduled} />
+      {scheduled.length === 0 && (
+        <EmptyState
+          icon={Send}
+          title="No scheduled emails"
+          description="Scheduled emails will appear here"
+        />
+      )}
       {scheduled.map((item) => {
         let email: OutgoingEmail | null = null;
         try {

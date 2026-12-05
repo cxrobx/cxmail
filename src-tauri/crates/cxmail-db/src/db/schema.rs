@@ -1,7 +1,7 @@
 use chrono::{DateTime, FixedOffset, Utc};
 use rusqlite::{Connection, Result};
 
-const CURRENT_VERSION: i32 = 72;
+const CURRENT_VERSION: i32 = 73;
 
 /// Initialize the database, creating tables if needed and running migrations.
 pub fn initialize(conn: &Connection) -> Result<()> {
@@ -250,6 +250,11 @@ pub fn initialize(conn: &Connection) -> Result<()> {
     }
     if version < 72 {
         migrate_v72_campaign_start_date(conn)?;
+    }
+    if version < 73 {
+        // v73: agent-proposed scheduled sends awaiting a person's approval
+        // (`specs/scheduled-send-proposals.md`). Additive and idempotent.
+        super::send_proposals::create_tables(conn)?;
     }
 
     set_schema_version(conn, CURRENT_VERSION)?;

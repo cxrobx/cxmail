@@ -288,6 +288,26 @@ pub struct SetOpenTrackingParams {
 }
 
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+pub struct ProposeDraftRef {
+    #[schemars(description = "The account's Drafts folder, exactly as compose_draft / search_emails return it (e.g. \"[Gmail]/Drafts\").")]
+    pub folder: String,
+    #[schemars(description = "The draft's IMAP UID in that folder (an edit saves a draft under a new UID, so use the latest).")]
+    pub uid: u32,
+}
+
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+pub struct ProposeScheduledSendParams {
+    #[schemars(description = "Account ID the drafts belong to and will send from.")]
+    pub account_id: String,
+    #[schemars(description = "The existing drafts to line up (1-50). All must be in this account's Drafts folder, with recipients and a body, and no attachments.")]
+    pub drafts: Vec<ProposeDraftRef>,
+    #[schemars(description = "When to send, ISO-8601 WITH an offset, e.g. \"2026-12-07T09:00:00-05:00\" for Monday 9am Eastern. A time without an offset is refused. At least two minutes ahead, within a year.")]
+    pub send_at: String,
+    #[schemars(description = "Optional one-line note shown to the person approving (why these, why then).")]
+    pub note: Option<String>,
+}
+
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
 pub struct SendEmailParams {
     #[schemars(description = "Account ID to send from")]
     pub account_id: String,
@@ -6448,6 +6468,60 @@ impl CxMailMcp {
             }))
             .unwrap_or_default(),
         )]))
+    }
+
+    #[tool(
+        name = "propose_scheduled_send",
+        description = "Propose sending existing drafts at a set time. This does NOT schedule or send anything: it snapshots each draft (every To/Cc/Bcc, subject, a hash of the exact stored draft) into a pending proposal and returns its id and a cxmail:// link. The user reviews the full list in CXMail (Scheduled → Awaiting approval, or CXMail Remote) and approves it as one batch, rejecting any item; only then are the drafts scheduled. A draft edited after proposing is refused at approval (propose again). A proposal expires unapproved at its send time or after 48 hours, whichever is first. Scheduled sends go out from the CXMail app on the Mac that holds this mailbox, so it must be running then."
+    )]
+    async fn propose_scheduled_send(
+        &self,
+        Parameters(params): Parameters<ProposeScheduledSendParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let drafts = params
+            .drafts
+            .iter()
+            .map(|d| crate::send_proposals::DraftRef { folder: d.folder.clone(), uid: d.uid })
+            .collect();
+        let note = params.note.as_deref().map(str::trim).filter(|n| !n.is_empty());
+        let p = crate::send_proposals::propose(&self.db_path, &params.account_id, drafts, &params.send_at, note)
+            .await
+            .map_err(|e| McpError::invalid_params(e.to_string(), None))?;
+        let link = format!("cxmail://send-proposal/{}", p.id);
+        crate::remote_campaigns::post_macos_notification(
+            "CXMail: sends awaiting your approval",
+            &format!("{} draft(s) proposed for {}. Review in Scheduled.", p.items.len(), p.send_at),
+        );
+        notify(&Envelope::new("email-mutated", &p.account_id, "", 0).with_tool("propose_scheduled_send")).await;
+        let items: Vec<_> = p
+            .items
+            .iter()
+            .map(|i| {
+                serde_json::json!({
+                    "position": i.position,
+                    "folder": i.folder,
+                    "uid": i.uid,
+                    "from": i.from_email,
+                    "to": i.to,
+                    "cc": i.cc,
+                    "bcc": i.bcc,
+                    "subject": i.subject,
+                })
+            })
+            .collect();
+        let json = serde_json::to_string_pretty(&serde_json::json!({
+            "proposal_id": p.id,
+            "status": p.status,
+            "scheduled": false,
+            "send_at_utc": p.send_at,
+            "send_at_requested": params.send_at,
+            "expires_at_utc": p.expires_at,
+            "items": items,
+            "approve_link": link,
+            "next_step": "Nothing is scheduled yet. Give the user the approve_link (or tell them to open CXMail → Scheduled → Awaiting approval, or CXMail Remote) to review every recipient and approve. You cannot approve it.",
+        }))
+        .map_err(|e| McpError::internal_error(format!("Serialize failed: {e}"), None))?;
+        Ok(CallToolResult::success(vec![Content::text(json)]))
     }
 
     #[tool(
