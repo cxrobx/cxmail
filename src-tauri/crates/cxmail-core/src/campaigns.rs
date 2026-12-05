@@ -37,7 +37,11 @@ pub const CONSECUTIVE_BOUNCES_THRESHOLD: usize = 3;
 pub const UNSUB_RATE_MIN_SENDS: usize = 20;
 pub const UNSUB_RATE_THRESHOLD: f64 = 0.03;
 
-pub const UNSUBSCRIBE_LINE: &str = "Reply \"unsubscribe\" to stop receiving these emails.";
+/// Opt-out line added under the signature of every campaign email. Reads as part of the
+/// signature rather than a bulk-mail footer; a "no thanks" reply is an unsubscribe
+/// (`is_unsubscribe_reply`), so it suppresses the address across all campaigns.
+pub const UNSUBSCRIBE_LINE: &str =
+    "If this isn't useful, just reply \"no thanks\" and I won't email again.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -464,7 +468,7 @@ pub fn compose_campaign_plain_body(
             parts.push(plain_sig.trim().to_string());
         }
     }
-    let footer = format!("--\n{UNSUBSCRIBE_LINE}\n{}", postal_address.trim());
+    let footer = format!("{UNSUBSCRIBE_LINE}\n{}", postal_address.trim());
     parts.push(footer);
     parts.join("\n\n")
 }
@@ -498,8 +502,7 @@ pub fn compose_campaign_html_body(
     let escaped_addr = html_escape::encode_text(postal_address.trim()).replace('\n', "<br>");
     let escaped_unsub = html_escape::encode_text(UNSUBSCRIBE_LINE);
     html.push_str(&format!(
-        "<hr style=\"border:none;border-top:1px solid #ddd;margin:20px 0 12px;\">\
-         <div style=\"font-size:12px;color:#666;\">{escaped_unsub}<br>{escaped_addr}</div></div>"
+        "<div style=\"margin-top:16px;\">{escaped_unsub}<br>{escaped_addr}</div></div>"
     ));
     Some(html)
 }
@@ -784,7 +787,8 @@ pub fn extract_message_ids(text: &str) -> Vec<String> {
 }
 
 /// Detect an unsubscribe reply from its subject or first non-empty body line.
-/// Matches "unsubscribe" or "remove me" (case-insensitive), ignoring Re:/Fwd:
+/// Matches "unsubscribe", "remove me" or "no thanks" / "no thank you" (the phrase
+/// `UNSUBSCRIBE_LINE` asks for), case-insensitive, ignoring Re:/Fwd:
 /// prefixes and light surrounding punctuation.
 pub fn is_unsubscribe_reply(subject: Option<&str>, body_plain: Option<&str>) -> bool {
     if let Some(subj) = subject {
@@ -838,12 +842,14 @@ fn matches_unsubscribe_phrase(line: &str) -> bool {
         || cleaned == "please unsubscribe me"
         || cleaned == "unsubscribe me"
         || cleaned == "please remove me"
+        || cleaned == "no thanks"
+        || cleaned == "no thank you"
     {
         return true;
     }
     // Also match when the line starts cleanly with "unsubscribe" or "remove me"
     // followed by whitespace/punctuation (e.g., "unsubscribe please", "remove me from your list").
-    for prefix in ["unsubscribe", "remove me"] {
+    for prefix in ["unsubscribe", "remove me", "no thanks", "no thank you"] {
         if let Some(rest) = cleaned.strip_prefix(prefix) {
             if rest.is_empty()
                 || rest.starts_with(|c: char| c.is_whitespace() || matches!(c, '.' | '!' | ',' | ':' | '-'))
@@ -1122,6 +1128,11 @@ mod tests {
         assert!(is_unsubscribe_reply(Some("Re: Quick note"), Some("\n\nUnsubscribe\n\nOn Mon...")));
         assert!(is_unsubscribe_reply(Some("Re: Quick note"), Some("Remove me from your list")));
         assert!(is_unsubscribe_reply(Some("Re: Quick note"), Some("  please remove me. ")));
+        assert!(is_unsubscribe_reply(Some("Re: Quick note"), Some("No thanks\n\nOn Mon...")));
+        assert!(is_unsubscribe_reply(Some("Re: Quick note"), Some("\"No thank you.\"")));
+        assert!(is_unsubscribe_reply(Some("Re: Quick note"), Some("No thanks, not for us.")));
+        assert!(!is_unsubscribe_reply(Some("Re: Quick note"), Some("Yes please, no thanks needed!")));
+        assert!(!is_unsubscribe_reply(Some("Re: Quick note"), Some("Thanks! No thanks needed.")));
         assert!(!is_unsubscribe_reply(
             Some("Re: Quick note"),
             Some("Sounds interesting, let's chat Tuesday.\n\nIf you want to unsubscribe...")
@@ -1204,8 +1215,8 @@ mod tests {
         let body = compose_campaign_plain_body("Hello Alex", Some("Best,\nSam"), "123 Main St, Austin, TX 78701");
         assert!(body.contains("Hello Alex"));
         assert!(body.contains("Best,\nSam"));
-        assert!(body.contains(UNSUBSCRIBE_LINE));
-        assert!(body.contains("123 Main St, Austin, TX 78701"));
+        assert!(body.ends_with(&format!("{UNSUBSCRIBE_LINE}\n123 Main St, Austin, TX 78701")));
+        assert!(!body.contains("\n--\n"), "no bulk-mail divider");
     }
 
     #[test]
