@@ -168,6 +168,15 @@ struct CampaignRow: View {
             if let sender = campaign.senderEmail {
                 Text(sender).font(.subheadline).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
             }
+            // An unapproved draft's badge says "Needs approval"; its planned day would
+            // otherwise only show inside the detail. Approved ones read "Scheduled · day".
+            if !campaign.isScheduled, campaign.canChangeStartDate, let day = campaign.startDay {
+                HStack(spacing: 4) {
+                    Image(systemName: "calendar.badge.clock").imageScale(.small)
+                    Text("Starts \(day.formatted(.dateTime.month(.abbreviated).day()))")
+                }
+                .font(.footnote).foregroundStyle(.secondary)
+            }
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 8) {
                     status(badge)

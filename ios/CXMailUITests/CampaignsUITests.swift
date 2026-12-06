@@ -100,6 +100,16 @@ final class CampaignsUITests: XCTestCase {
                        "The row shows the saved day")
         capture("Draft with a start date")
 
+        // The list row names the planned day while the draft still needs approval.
+        back()
+        let listRow = app.buttons["campaign-cmp_open_house"]
+        let listDay = tomorrow.formatted(.dateTime.month(.abbreviated).day())
+        let startsInList = NSPredicate(format: "label CONTAINS %@", "Starts \(listDay)")
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: startsInList, object: listRow)], timeout: 10), .completed,
+                       "The list row shows the start date: \(listRow.label)")
+        capture("List row with a start date")
+        listRow.tap()
+
         let review = app.buttons["reviewCampaign"]
         reveal(review); review.tap()
         let starts = app.descendants(matching: .any)["reviewStartDate"]
