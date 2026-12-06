@@ -3,6 +3,7 @@ import SwiftUI
 struct MailAccountTabs: View {
     let accounts: [MailAccount]
     let selected: String
+    let customNames: [String: String]
     /// Folder names the user has opened. Every other folder shows as one closed tab.
     let expandedFolders: Set<String>
     let toggleFolder: (String) -> Void
@@ -34,11 +35,12 @@ struct MailAccountTabs: View {
         }
     }
 
-    static func displayName(for account: MailAccount, in accounts: [MailAccount]) -> String {
+    static func displayName(for account: MailAccount, in accounts: [MailAccount], customNames: [String: String]) -> String {
+        let title = customNames[account.id] ?? account.shortLabel
         let isAmbiguous = accounts.contains {
-            $0.id != account.id && $0.shortLabel.caseInsensitiveCompare(account.shortLabel) == .orderedSame
+            $0.id != account.id && (customNames[$0.id] ?? $0.shortLabel).caseInsensitiveCompare(title) == .orderedSame
         }
-        return isAmbiguous ? account.email : account.shortLabel
+        return isAmbiguous ? account.email : title
     }
 
     /// One strip entry: a loose account, or a desktop sidebar folder that
@@ -69,7 +71,7 @@ struct MailAccountTabs: View {
     }
 
     private func tab(for account: MailAccount) -> some View {
-        accountTab(Self.displayName(for: account, in: accounts), id: account.id, accessibilityLabel: account.email)
+        accountTab(Self.displayName(for: account, in: accounts, customNames: customNames), id: account.id, accessibilityLabel: account.email)
     }
 
     private func folderTab(_ name: String, members: [MailAccount]) -> some View {
@@ -119,6 +121,7 @@ struct MailAccountTabs: View {
         .id(id)
         .foregroundStyle(isSelected ? Color.accentColor : .secondary)
         .accessibilityLabel(accessibilityLabel)
+        .accessibilityValue(id.isEmpty || title == accessibilityLabel ? "" : title)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
         .accessibilityIdentifier(id.isEmpty ? "accountTab-all" : "accountTab-\(id)")
     }

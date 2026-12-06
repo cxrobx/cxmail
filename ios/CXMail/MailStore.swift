@@ -21,6 +21,18 @@ final class MailStore {
     let api: APIClient
     let cache: MailCache
     var snapshot: MailSnapshot
+    private(set) var accountTabNames: [String: String]
+    private let accountTabNamesKey: String
+
+    static func accountTabStorageKey(fixture: Bool) -> String {
+        fixture ? "fixtureAccountTabNames" : "accountTabNames"
+    }
+
+    func setAccountTabName(_ name: String, for account: MailAccount) {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        accountTabNames[account.id] = trimmed.isEmpty || trimmed == account.shortLabel ? nil : trimmed
+        UserDefaults.standard.set(accountTabNames, forKey: accountTabNamesKey)
+    }
     var tab: MailTab = .inbox
     var category = "primary"
     var needsLane: NeedsYouLane = .needsResponse
@@ -125,6 +137,9 @@ final class MailStore {
 
     init(api: APIClient, cache: MailCache = .init()) {
         self.api = api; self.cache = cache
+        let tabNamesKey = Self.accountTabStorageKey(fixture: api.fixture)
+        accountTabNamesKey = tabNamesKey
+        accountTabNames = UserDefaults.standard.dictionary(forKey: tabNamesKey) as? [String: String] ?? [:]
         snapshot = cache.load("mail-v2.json") ?? .init()
         snapshot.migrateListKeys()
         // The first remote protocol could cache MCP metadata as body text.

@@ -11,6 +11,7 @@
       "description": "11-inch M4 iPad Pro hosting the exact open-Duo geometry fixture",
       "device_type": "com.apple.CoreSimulator.SimDeviceType.iPad-Pro-11-inch-M4-8GB",
       "only_testing": [
+        "CXMailUITests/CXMailUITests/testAccountTabRenamePersistsAndCanBeReset",
         "CXMailUITests/CXMailUITests/testAppearanceSelectionPersistsAcrossRelaunch",
         "CXMailUITests/CXMailUITests/testCompactSendToolbarScheduleAndCancel",
         "CXMailUITests/CXMailUITests/testComposerShowsSignatureBelowWritingArea",

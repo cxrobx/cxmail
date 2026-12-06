@@ -27,6 +27,26 @@ struct SettingsView: View {
     var body: some View {
         NavigationStack {
             MailForm {
+                if !store.snapshot.accounts.isEmpty {
+                    Section {
+                        ForEach(store.snapshot.accounts) { account in
+                            NavigationLink {
+                                AccountTabNameView(store: store, account: account,
+                                                   name: store.accountTabNames[account.id] ?? account.shortLabel)
+                            } label: {
+                                VStack(alignment: .leading) {
+                                    Text(store.accountTabNames[account.id] ?? account.shortLabel)
+                                    Text(account.email).font(.footnote).foregroundStyle(.secondary)
+                                }
+                            }
+                            .accessibilityIdentifier("accountTabSettings-\(account.id)")
+                        }
+                    } header: {
+                        Text("Account tabs")
+                    } footer: {
+                        Text("Tab names are saved on this device.")
+                    }
+                }
                 Section("Appearance") {
                     Picker("Appearance", selection: $appearance) {
                         ForEach(AppAppearance.allCases) { mode in Text(mode.title).tag(mode) }
@@ -57,5 +77,39 @@ struct SettingsView: View {
             }
         }
         .preferredColorScheme(appearance.colorScheme)
+    }
+}
+
+private struct AccountTabNameView: View {
+    let store: MailStore
+    let account: MailAccount
+    @State var name: String
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        MailForm {
+            Section {
+                TextField("Tab name", text: $name)
+                    .accessibilityIdentifier("accountTabName")
+            } header: {
+                Text(account.email)
+            }
+            if store.accountTabNames[account.id] != nil {
+                Button("Use Default Name") { save("") }
+            }
+        }
+        .navigationTitle("Tab Name")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .confirmationAction) {
+                Button("Save") { save(name) }
+                    .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        }
+    }
+
+    private func save(_ name: String) {
+        store.setAccountTabName(name, for: account)
+        dismiss()
     }
 }

@@ -457,7 +457,7 @@ struct MailboxView: View {
     private var mailboxControls: some View {
         VStack(spacing: 0) {
             HStack(spacing: 0) {
-                MailAccountTabs(accounts: store.snapshot.accounts, selected: store.account,
+                MailAccountTabs(accounts: store.snapshot.accounts, selected: store.account, customNames: store.accountTabNames,
                                 expandedFolders: store.expandedAccountFolders, toggleFolder: store.toggleAccountFolder) { account in
                     store.account = account
                     store.selected = nil
@@ -529,7 +529,7 @@ struct MailboxView: View {
     private func accountLabel(for message: MailMessage) -> String? {
         guard store.account.isEmpty,
               let account = store.snapshot.accounts.first(where: { $0.id == message.account }) else { return nil }
-        return MailAccountTabs.displayName(for: account, in: store.snapshot.accounts)
+        return MailAccountTabs.displayName(for: account, in: store.snapshot.accounts, customNames: store.accountTabNames)
     }
     static let placeholder = MailMessage(account: "", folder: "", uid: 0, subject: "A note about next week", fromName: "Your correspondent", date: "", snippet: "A preview of your message will appear here.", read: false, starred: false, attachments: false)
 }

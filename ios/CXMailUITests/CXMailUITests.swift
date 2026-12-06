@@ -178,6 +178,40 @@ final class CXMailUITests: XCTestCase {
         XCTAssertFalse(app.buttons["compose"].exists)
         capture("Smart notification settings")
     }
+    func testAccountTabRenamePersistsAndCanBeReset() {
+        XCUIDevice.shared.orientation = .portrait
+        launch()
+        if !app.buttons["Settings"].exists { app.buttons["showInbox"].tap() }
+        let tab = app.buttons["accountTab-work"]
+        XCTAssertTrue(tab.waitForExistence(timeout: 10))
+        XCTAssertEqual(tab.value as? String, "Work")
+
+        app.buttons["Settings"].tap()
+        let account = app.buttons["accountTabSettings-work"]
+        XCTAssertTrue(account.waitForExistence(timeout: 5))
+        account.tap()
+        let name = app.textFields["accountTabName"]
+        XCTAssertTrue(name.waitForExistence(timeout: 5))
+        name.tap()
+        name.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 4) + "Studio")
+        app.buttons["Save"].tap()
+        app.buttons["Done"].tap()
+        XCTAssertEqual(tab.value as? String, "Studio")
+        XCTAssertEqual(tab.label, "me@example.com")
+        XCTAssertEqual(app.buttons["accountTab-personal"].value as? String, "Personal")
+
+        app.terminate()
+        launch(reset: false)
+        if !app.buttons["Settings"].exists { app.buttons["showInbox"].tap() }
+        XCTAssertTrue(tab.waitForExistence(timeout: 10))
+        XCTAssertEqual(tab.value as? String, "Studio")
+        app.buttons["Settings"].tap()
+        account.tap()
+        app.buttons["Use Default Name"].tap()
+        app.buttons["Done"].tap()
+        XCTAssertEqual(tab.value as? String, "Work")
+    }
+
     func testAppearanceSelectionPersistsAcrossRelaunch() {
         launch()
         if !app.buttons["Settings"].exists { app.buttons["showInbox"].tap() }
