@@ -20,6 +20,9 @@ struct SendProposalItem: Decodable, Identifiable, Hashable {
     var status: String
     var scheduledEmailId: Int?
     var note: String?
+    /// Set by the mini's live review read: the draft changed or was deleted
+    /// after it was proposed, so approving won't send it. Absent from lists.
+    var draftChanged: Bool?
 
     var id: Int { position }
     var from: MailAddress { .init(name: fromName, email: fromEmail) }

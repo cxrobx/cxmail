@@ -27,7 +27,7 @@ extension Fixtures {
               ["name": "Sam Ortiz", "email": "sam@example.net"]],
              [["name": "Priya Raman", "email": "priya@example.org"], ["name": NSNull(), "email": "office@example.com"]],
              [["name": "Records", "email": "records-archive@example.com"]],
-             "Hi Jordan, Sam and the committee — following up on the open house next week. We would love to walk you through the new space and answer questions about the schedule."),
+             "Hi Jordan, Sam and the committee — following up on the open house next week. We would love to walk you through the new space and answer questions about the schedule.\n\nThe doors open at ten. Parking is behind the library, and the side entrance has a ramp. We will have coffee, the printed floor plans, and a short tour every half hour until two. If anyone on the committee can't make it, I'm glad to set up a separate visit later in the week or share a recorded walkthrough instead.\n\nThe draft schedule is attached to last month's minutes; the only change is that the music room now opens at eight on weekdays.\n\nThanks again for all the help this year.\n\nRiley Quinn\nRiverside planning team"),
             ("Checking in about Thursday",
              [["name": "Morgan Lee", "email": "morgan.lee@example.com"]], [], [],
              "Hi Morgan, are we still on for Thursday? I can bring the printed plans."),

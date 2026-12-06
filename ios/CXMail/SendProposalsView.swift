@@ -189,6 +189,12 @@ struct SendProposalDetailView: View {
                 AddressLine(title: "To", addresses: item.to)
                 AddressLine(title: "Cc", addresses: item.cc)
                 AddressLine(title: "Bcc · hidden recipients", addresses: item.bcc)
+                if item.draftChanged == true && item.outcome == nil {
+                    Label("This draft changed or was deleted after it was proposed. Approving won’t send it.",
+                          systemImage: "exclamationmark.triangle")
+                        .font(.footnote).foregroundStyle(.orange)
+                        .accessibilityIdentifier("proposalItemChanged-\(item.position)")
+                }
                 if !item.bodyPreview.isEmpty {
                     Text(item.bodyPreview).font(.footnote).foregroundStyle(.secondary)
                         .textSelection(.enabled)

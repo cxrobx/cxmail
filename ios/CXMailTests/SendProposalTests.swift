@@ -80,6 +80,14 @@ final class SendProposalTests: XCTestCase {
         XCTAssertNil(item.outcome)
     }
 
+    func testLiveReviewFlagDecodesAndIsAbsentFromLists() throws {
+        let listed = try decode(SendProposal.self, Self.proposal())
+        XCTAssertNil(listed.items[0].draftChanged)
+        let changed = Self.item(0).replacingOccurrences(of: "\"note\":null}", with: "\"note\":null,\"draft_changed\":true}")
+        let live = try decode(SendProposal.self, Self.proposal(items: [changed]))
+        XCTAssertEqual(live.items[0].draftChanged, true)
+    }
+
     func testOutcomeDecodesAndSummarisesStaleItems() throws {
         let items = [Self.item(0, status: "scheduled"),
                      Self.item(1, status: "stale", note: "The draft changed after it was proposed. Not scheduled: propose it again."),

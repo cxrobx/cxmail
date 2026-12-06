@@ -75,6 +75,11 @@ final class SendProposalsUITests: XCTestCase {
             XCTAssertEqual(text.label, address, "Recipients are never truncated")
         }
         XCTAssertGreaterThanOrEqual(app.staticTexts.matching(identifier: "Bcc · hidden recipients").count, 1)
+        // The whole email is readable before approving, down to the sign-off.
+        let body = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'Riverside planning team'")).firstMatch
+        reveal(body)
+        XCTAssertTrue(body.exists, "The full email body, not a preview, is shown")
+        XCTAssertTrue(body.label.contains("music room now opens at eight"))
         // The keep/skip row carries the toggle trait, so it is not exposed as a plain button.
         let item = app.descendants(matching: .any)["proposalItem-1"]
         reveal(item)
