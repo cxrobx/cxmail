@@ -74,7 +74,13 @@ pub async fn list_send_proposals(
         Some(s @ ("pending" | "approved" | "rejected" | "expired")) => Some(s),
         Some(_) => return Err(AppError::General("invalid proposal status filter".into())),
     };
-    proposals::list(&state.db_path.to_string_lossy(), status)
+    let db_path = state.db_path.to_string_lossy().into_owned();
+    // The review list reads each pending draft live: full text for legacy
+    // previews, and a flag on any draft that changed since it was proposed.
+    if status == Some("pending") {
+        return proposals::list_pending_live(&db_path).await;
+    }
+    proposals::list(&db_path, status)
 }
 
 #[tauri::command]

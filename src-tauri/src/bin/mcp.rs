@@ -661,7 +661,10 @@ async fn run_remote(db_path: &str, args: &[String]) -> (i32, String) {
         }
         Some("send-proposal-detail") if args.len() == 2 => {
             match cxmail_lib::mcp_send_proposals::detail(db_path, &args[1]) {
-                Ok(p) => (0, serde_json::to_string(&p).unwrap_or_default()),
+                Ok(p) => {
+                    let p = cxmail_lib::mcp_send_proposals::with_live_bodies(db_path, p).await;
+                    (0, serde_json::to_string(&p).unwrap_or_default())
+                }
                 Err(e) => err(e.to_string()),
             }
         }

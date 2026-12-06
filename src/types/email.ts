@@ -416,6 +416,8 @@ export interface SendProposalItem {
   status: "pending" | "scheduled" | "rejected" | "stale" | "failed";
   scheduled_email_id: number | null;
   note: string | null;
+  /** Set by the live review read: the draft changed (or vanished) since it was proposed, so approving won't send it. */
+  draft_changed?: boolean;
 }
 
 export interface SendProposal {

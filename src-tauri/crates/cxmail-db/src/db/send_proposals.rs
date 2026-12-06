@@ -84,6 +84,9 @@ pub struct ProposalItem {
     pub status: String,
     pub scheduled_email_id: Option<i64>,
     pub note: Option<String>,
+    /// Not stored. Set by the review read when the live draft no longer
+    /// matches the snapshot, so approving will mark this item stale.
+    pub draft_changed: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -212,6 +215,7 @@ fn load_items(conn: &Connection, id: &str) -> Result<Vec<ProposalItem>, AppError
                 status: r.get(12)?,
                 scheduled_email_id: r.get(13)?,
                 note: r.get(14)?,
+                draft_changed: false,
             })
         })?
         .collect::<Result<Vec<_>, _>>()?;

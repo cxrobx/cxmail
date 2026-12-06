@@ -33,7 +33,11 @@ pub const MAX_DRAFTS: usize = 50;
 pub const APPROVAL_WINDOW_HOURS: i64 = 48;
 const MIN_LEAD_SECONDS: i64 = 120;
 const MAX_LEAD_DAYS: i64 = 366;
-const PREVIEW_CHARS: usize = 600;
+/// The whole email is snapshotted so the reviewer reads every word before
+/// approving. Proposals made before 2026-12-06 kept only 600 characters;
+/// [`with_live_bodies`] fills those in from the live draft.
+const BODY_CHARS: usize = 100_000;
+const LEGACY_PREVIEW_CHARS: usize = 600;
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
 pub struct DraftRef {
@@ -97,6 +101,23 @@ fn body_sha256(p: &parser::ParsedMessage) -> String {
     buf.push(0);
     buf.extend_from_slice(p.plain_text.as_deref().unwrap_or("").as_bytes());
     sha256_hex(&buf)
+}
+
+/// What the reviewer reads: the written text, then the signature or quoted
+/// tail the compose window keeps below it.
+fn review_text(p: &parser::ParsedMessage) -> String {
+    let mut text = parser::editable_draft_text(p);
+    if let Some(tail) = parser::editable_draft_tail(p) {
+        let tail = cxmail_core::mail::text::html_to_plain_text(tail);
+        let tail = tail.trim();
+        if !tail.is_empty() {
+            if !text.is_empty() {
+                text.push_str("\n\n");
+            }
+            text.push_str(tail);
+        }
+    }
+    text.chars().take(BODY_CHARS).collect()
 }
 
 fn fmt_utc(t: DateTime<Utc>) -> String {
@@ -190,7 +211,7 @@ pub fn propose_with_drafts(
             continue;
         }
         let p = &f.parsed;
-        let preview: String = parser::editable_draft_text(p).chars().take(PREVIEW_CHARS).collect();
+        let preview = review_text(p);
         items.push(NewItem {
             folder: r.folder,
             uid: r.uid,
@@ -441,6 +462,56 @@ pub fn detail(db_path: &str, id: &str) -> Result<Proposal, AppError> {
     db::send_proposals::get(&conn, id)?.ok_or_else(|| AppError::NotFound("Send proposal not found".into()))
 }
 
+/// The review read for a pending proposal: re-fetch each undecided draft and
+/// compare its bytes with the snapshot. A match may show the draft's full text
+/// in place of a legacy 600-character preview (same bytes, so it is exactly
+/// what approving sends). A mismatch is flagged `draft_changed`, because
+/// approval will refuse that item as stale. If the mail server can't be
+/// reached the snapshot is returned unchanged: this read never blocks review.
+pub async fn with_live_bodies(db_path: &str, mut p: Proposal) -> Proposal {
+    if p.status != "pending" {
+        return p;
+    }
+    let open: Vec<usize> = (0..p.items.len()).filter(|&n| p.items[n].status == "pending").collect();
+    if open.is_empty() {
+        return p;
+    }
+    let refs: Vec<(String, u32)> = open.iter().map(|&n| (p.items[n].folder.clone(), p.items[n].uid)).collect();
+    let raws = match remote_send::fetch_drafts_raw(db_path, &p.account_id, &refs).await {
+        Ok(r) => r,
+        Err(e) => {
+            log::warn!("send proposal {}: live drafts unavailable, showing snapshot: {e}", p.id);
+            return p;
+        }
+    };
+    for (n, raw) in open.into_iter().zip(raws) {
+        let item = &mut p.items[n];
+        match raw.and_then(|b| FetchedDraft::from_raw(&b)) {
+            Ok(f) if f.raw_digest == item.draft_digest => {
+                let full = review_text(&f.parsed);
+                if item.body_preview.chars().count() >= LEGACY_PREVIEW_CHARS
+                    && full.chars().count() > item.body_preview.chars().count()
+                {
+                    item.body_preview = full;
+                }
+            }
+            Ok(_) => item.draft_changed = true,
+            // Gone or unreadable: approval reports it stale with the reason.
+            Err(_) => item.draft_changed = true,
+        }
+    }
+    p
+}
+
+/// Every pending proposal, each with [`with_live_bodies`] applied.
+pub async fn list_pending_live(db_path: &str) -> Result<Vec<Proposal>, AppError> {
+    let mut out = Vec::new();
+    for p in list(db_path, Some("pending"))? {
+        out.push(with_live_bodies(db_path, p).await);
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -526,6 +597,19 @@ mod tests {
         let exp = DateTime::parse_from_rfc3339(&p.expires_at).unwrap();
         let send = DateTime::parse_from_rfc3339(&p.send_at).unwrap();
         assert!(exp <= send);
+    }
+
+    #[test]
+    fn propose_keeps_the_whole_email_for_review() {
+        // Proposals used to keep 600 characters, so the reviewer approved
+        // emails they could not finish reading (2026-12-06).
+        let long = format!("{} the last line", "word ".repeat(400));
+        let mut c = conn();
+        let p = proposed(&mut c, &[draft("ann@example.org", "Long", &long)]);
+        let body = &p.items[0].body_preview;
+        assert!(body.chars().count() > 2000, "got {} chars", body.chars().count());
+        assert!(body.ends_with("the last line"), "tail missing: …{}", &body[body.len() - 40..]);
+        assert!(!p.items[0].draft_changed);
     }
 
     #[test]

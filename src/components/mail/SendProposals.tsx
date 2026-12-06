@@ -56,6 +56,7 @@ function ProposalCard({
   onDone: () => void;
 }) {
   const [skipped, setSkipped] = useState<Set<number>>(new Set());
+  const [expanded, setExpanded] = useState<Set<number>>(new Set());
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const ref = useRef<HTMLDivElement>(null);
@@ -152,9 +153,39 @@ function ProposalCard({
               <RecipientLine label="To" list={item.to} />
               <RecipientLine label="Cc" list={item.cc} />
               <RecipientLine label="Bcc" list={item.bcc} />
-              <div className="line-clamp-3 whitespace-pre-wrap pt-1 text-xs text-content-secondary">
+              {item.draft_changed && (
+                <div className="pt-1 text-xs text-warning">
+                  This draft changed or was deleted after it was proposed. Approving won't send it.
+                </div>
+              )}
+              <div
+                className={cn(
+                  "whitespace-pre-wrap pt-1 text-xs text-content-secondary",
+                  !expanded.has(item.position) && "line-clamp-3",
+                )}
+              >
                 {item.body_preview}
               </div>
+              {(item.body_preview.length > 240 || item.body_preview.split("\n").length > 3) && (
+                <button
+                  type="button"
+                  className="pt-0.5 text-xs font-medium text-accent hover:underline"
+                  aria-expanded={expanded.has(item.position)}
+                  onClick={(e) => {
+                    // Inside the item's <label>: don't toggle its checkbox.
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setExpanded((prev) => {
+                      const next = new Set(prev);
+                      if (next.has(item.position)) next.delete(item.position);
+                      else next.add(item.position);
+                      return next;
+                    });
+                  }}
+                >
+                  {expanded.has(item.position) ? "Show less" : "Show full email"}
+                </button>
+              )}
             </div>
           </label>
         );
