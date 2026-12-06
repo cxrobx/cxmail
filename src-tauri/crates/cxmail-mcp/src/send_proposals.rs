@@ -103,21 +103,44 @@ fn body_sha256(p: &parser::ParsedMessage) -> String {
     sha256_hex(&buf)
 }
 
-/// What the reviewer reads: the written text, then the signature or quoted
-/// tail the compose window keeps below it.
+/// What the reviewer reads: the whole email, signature and quoted tail
+/// included, with its paragraph and line breaks. The shared
+/// `html_to_plain_text` flattens to one line (it is built for snippets), so
+/// block ends are marked as newlines first and source whitespace is folded.
 fn review_text(p: &parser::ParsedMessage) -> String {
-    let mut text = parser::editable_draft_text(p);
-    if let Some(tail) = parser::editable_draft_tail(p) {
-        let tail = cxmail_core::mail::text::html_to_plain_text(tail);
-        let tail = tail.trim();
-        if !tail.is_empty() {
-            if !text.is_empty() {
-                text.push_str("\n\n");
-            }
-            text.push_str(tail);
+    use std::sync::OnceLock;
+    static PARA: OnceLock<regex::Regex> = OnceLock::new();
+    static LINE: OnceLock<regex::Regex> = OnceLock::new();
+    let text = match p.html_body.as_deref() {
+        Some(html) => {
+            let html = html.replace(['\r', '\n'], " ");
+            let para = PARA.get_or_init(|| {
+                regex::Regex::new(r"(?i)</(?:p|h[1-6]|blockquote|table|ul|ol)\s*>").expect("paragraph ends")
+            });
+            let line = LINE.get_or_init(|| {
+                regex::Regex::new(r"(?i)<br\s*/?>|</(?:div|li|tr)\s*>").expect("line ends")
+            });
+            let html = para.replace_all(&html, "\n\n");
+            let html = line.replace_all(&html, "\n");
+            cxmail_core::mail::text::html_to_plain_text(&html)
         }
+        None => p.plain_text.clone().unwrap_or_default().replace("\r\n", "\n"),
+    };
+    let mut out = String::new();
+    let mut blank = 0;
+    for raw in text.split('\n') {
+        let line = raw.split(|c: char| c.is_whitespace()).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ");
+        if line.is_empty() {
+            blank += 1;
+            continue;
+        }
+        if !out.is_empty() {
+            out.push_str(if blank > 0 { "\n\n" } else { "\n" });
+        }
+        blank = 0;
+        out.push_str(&line);
     }
-    text.chars().take(BODY_CHARS).collect()
+    out.chars().take(BODY_CHARS).collect()
 }
 
 fn fmt_utc(t: DateTime<Utc>) -> String {
@@ -610,6 +633,21 @@ mod tests {
         assert!(body.chars().count() > 2000, "got {} chars", body.chars().count());
         assert!(body.ends_with("the last line"), "tail missing: …{}", &body[body.len() - 40..]);
         assert!(!p.items[0].draft_changed);
+    }
+
+    #[test]
+    fn review_text_keeps_paragraphs_and_line_breaks() {
+        let raw = draft(
+            "ann@example.org",
+            "Breaks",
+            "Hi Ann,</p>\r\n<p>First   paragraph\r\n wraps here.</p><p>Thanks,<br>Chris<br/>PocketBuddy",
+        );
+        let mut c = conn();
+        let p = proposed(&mut c, &[raw]);
+        assert_eq!(
+            p.items[0].body_preview,
+            "Hi Ann,\n\nFirst paragraph wraps here.\n\nThanks,\nChris\nPocketBuddy"
+        );
     }
 
     #[test]
