@@ -66,6 +66,9 @@ function ProposalCard({
   }, [focused]);
 
   const keep = proposal.items.length - skipped.size;
+  const open = proposal.items.filter((i) => i.status === "pending");
+  // The live review read flagged every undecided draft: approving would schedule nothing.
+  const nothingSendable = open.length > 0 && open.every((i) => i.draft_changed);
   const toggle = (pos: number) =>
     setSkipped((prev) => {
       const next = new Set(prev);
@@ -128,6 +131,11 @@ function ProposalCard({
           Proposed by an agent · nothing is scheduled until you approve · expires {fmtWhen(proposal.expires_at)}
         </div>
         {proposal.note && <div className="mt-1 text-xs text-content-secondary">“{proposal.note}”</div>}
+        {nothingSendable && (
+          <div className="mt-1.5 text-xs text-warning">
+            Nothing here can send: every draft changed or was deleted after it was proposed. Reject it, or let it expire.
+          </div>
+        )}
       </div>
 
       {proposal.items.map((item) => {
@@ -200,13 +208,15 @@ function ProposalCard({
         >
           Reject all
         </button>
-        <button
-          onClick={approve}
-          disabled={busy || keep === 0}
-          className="rounded bg-accent px-3 py-1.5 text-sm font-medium text-content hover:bg-accent-hover disabled:opacity-50"
-        >
-          {keep === proposal.items.length ? "Approve all" : `Approve ${keep}`}
-        </button>
+        {!nothingSendable && (
+          <button
+            onClick={approve}
+            disabled={busy || keep === 0}
+            className="rounded bg-accent px-3 py-1.5 text-sm font-medium text-content hover:bg-accent-hover disabled:opacity-50"
+          >
+            {keep === proposal.items.length ? "Approve all" : `Approve ${keep}`}
+          </button>
+        )}
       </div>
     </div>
   );

@@ -308,6 +308,12 @@ pub struct ProposeScheduledSendParams {
 }
 
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+pub struct WithdrawSendProposalParams {
+    #[schemars(description = "The proposal_id that propose_scheduled_send returned.")]
+    pub proposal_id: String,
+}
+
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
 pub struct SendEmailParams {
     #[schemars(description = "Account ID to send from")]
     pub account_id: String,
@@ -6519,6 +6525,27 @@ impl CxMailMcp {
             "items": items,
             "approve_link": link,
             "next_step": "Nothing is scheduled yet. Give the user the approve_link (or tell them to open CXMail → Scheduled → Awaiting approval, or CXMail Remote) to review every recipient and approve. You cannot approve it.",
+        }))
+        .map_err(|e| McpError::internal_error(format!("Serialize failed: {e}"), None))?;
+        Ok(CallToolResult::success(vec![Content::text(json)]))
+    }
+
+    #[tool(
+        name = "withdraw_send_proposal",
+        description = "Withdraw a pending scheduled-send proposal an agent made, so the user no longer sees it awaiting approval. Use it when you replace a proposal (for example after editing its drafts and proposing again) or when the user asks. It can only STOP sends: nothing is scheduled or sent, and there is no MCP tool that approves. A proposal already approved, rejected or expired cannot be withdrawn."
+    )]
+    async fn withdraw_send_proposal(
+        &self,
+        Parameters(params): Parameters<WithdrawSendProposalParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let p = crate::send_proposals::withdraw(&self.db_path, params.proposal_id.trim())
+            .map_err(|e| McpError::invalid_params(e.to_string(), None))?;
+        notify(&Envelope::new("email-mutated", &p.account_id, "", 0).with_tool("withdraw_send_proposal")).await;
+        let json = serde_json::to_string_pretty(&serde_json::json!({
+            "proposal_id": p.id,
+            "status": p.status,
+            "withdrawn_items": p.items.len(),
+            "scheduled": false,
         }))
         .map_err(|e| McpError::internal_error(format!("Serialize failed: {e}"), None))?;
         Ok(CallToolResult::success(vec![Content::text(json)]))

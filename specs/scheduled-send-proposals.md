@@ -18,7 +18,8 @@ there is no auto-approve or trusted mode.
 | Step | Who | What happens |
 |---|---|---|
 | Propose | Agent, MCP `propose_scheduled_send` | Each draft is fetched fresh from IMAP and snapshotted into `send_proposals` / `send_proposal_items` (schema v73): every To/Cc/Bcc, From, subject, the full text of the email (proposals before 2026-12-06 kept 600 characters), a hash of the body, and the SHA-256 of the stored draft. **Nothing is scheduled.** Returns `proposal_id`, `cxmail://send-proposal/<id>`, and the items. A macOS notification is posted. |
-| Review | Person, desktop Scheduled → *Awaiting your approval* (or CXMail Remote) | Every item is listed with its full recipient set (never truncated), subject, the whole email (desktop: *Show full email*) and the send time in local time with zone. Opening a pending proposal re-reads each draft live (`with_live_bodies`): a draft whose bytes still match the snapshot fills in a legacy 600-character preview, and one that changed or vanished is flagged `draft_changed`, because approving will refuse it as stale. If the mail server is unreachable the snapshot is shown. Each item has a checkbox; buttons are *Approve all* / *Approve N* and *Reject all*. |
+| Review | Person, desktop Scheduled → *Awaiting your approval* (or CXMail Remote) | Every item is listed with its full recipient set (never truncated), subject, the whole email (desktop: *Show full email*) and the send time in local time with zone. Opening a pending proposal re-reads each draft live (`with_live_bodies`): a draft whose bytes still match the snapshot fills in a legacy 600-character preview, and one that changed or vanished is flagged `draft_changed`, because approving will refuse it as stale. If the mail server is unreachable the snapshot is shown. Each item has a checkbox; buttons are *Approve all* / *Approve N* and *Reject all*. When every undecided item is `draft_changed`, the proposal says nothing in it can send and offers only *Reject all* (desktop and iPhone). |
+| Withdraw | Agent, MCP `withdraw_send_proposal` | An agent withdraws a pending proposal an agent made, e.g. after editing its drafts and proposing again. Same end state as *Reject*: `status = 'rejected'`, items `rejected`, nothing scheduled. `decided_by` is left NULL: its v73 CHECK admits only `desktop` / `remote` / `expiry`, all set by a person or by expiry, so `rejected` + NULL marks an agent's withdrawal without a table rebuild. It can only stop sends. |
 | Approve | Person only | Desktop IPC `approve_send_proposal` or Remote `POST /api/send-proposals/approve` → helper `cxmail-mcp remote send-proposal-approve <id> <proposal_sha256> [positions]`. The approver echoes `proposal_sha256` (account + send time + each draft's digest, in order); a mismatch refuses. Each kept draft is re-fetched: a changed or vanished draft is marked `stale` and **not** scheduled; unchanged ones go through `email::scheduling::schedule_outgoing` into `scheduled_emails`. |
 | Fire | The CXMail app's 30 s loop | `db::scheduled::list_due` (the shared, `datetime()`-wrapped comparison), unchanged. |
 
@@ -37,6 +38,13 @@ propose_scheduled_send(
 
 Output is fenced (`UNTRUSTED_OUTPUT`: subjects and names can carry stranger text). The
 digest is deliberately not returned to the agent.
+
+```
+withdraw_send_proposal(proposal_id: string)
+  → { proposal_id, status: "rejected", withdrawn_items, scheduled: false }
+```
+
+Server-authored output. Refuses a proposal that is not pending or was not made by an agent.
 
 ### Refusals at propose time (all-or-nothing)
 

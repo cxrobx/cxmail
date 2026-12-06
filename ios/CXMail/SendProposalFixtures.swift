@@ -42,7 +42,8 @@ extension Fixtures {
              "body_sha256": String(repeating: "b\(index)", count: 32),
              "status": proposalItemStatus[index] ?? (proposalStatus == "pending" ? "pending" : "rejected"),
              "scheduled_email_id": proposalItemStatus[index] == "scheduled" ? 900 + index : NSNull(),
-             "note": proposalItemNote[index] ?? NSNull()]
+             "note": proposalItemNote[index] ?? NSNull(),
+             "draft_changed": ProcessInfo.processInfo.arguments.contains("--proposal-all-changed")]
         }
     }
 

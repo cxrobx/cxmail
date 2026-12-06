@@ -111,19 +111,33 @@ describe("SendProposals", () => {
   it("expands a long email in full without ticking or unticking it, and flags a changed draft", async () => {
     const long = `${"word ".repeat(120)}the last line`;
     list.mockResolvedValue([
-      { ...proposal, items: [item(0, "ann@example.org", { body_preview: long, draft_changed: true })] },
+      {
+        ...proposal,
+        items: [item(0, "ann@example.org", { body_preview: long, draft_changed: true }), item(1, "bob@example.org")],
+      },
     ]);
     render(<SendProposals onChanged={() => {}} />);
     const body = await screen.findByText(/the last line/);
     expect(body.className).toContain("line-clamp-3");
     expect(screen.getByText(/changed or was deleted after it was proposed/)).toBeTruthy();
-    const box = screen.getByRole("checkbox") as HTMLInputElement;
+    expect(screen.queryByText(/Nothing here can send/)).toBeNull();
+    const box = screen.getAllByRole("checkbox")[0] as HTMLInputElement;
     expect(box.checked).toBe(true);
     await userEvent.click(screen.getByRole("button", { name: "Show full email" }));
     expect(body.className).not.toContain("line-clamp-3");
     expect(box.checked).toBe(true);
     await userEvent.click(screen.getByRole("button", { name: "Show less" }));
     expect(body.className).toContain("line-clamp-3");
+  });
+
+  it("offers only Reject when every draft changed since it was proposed", async () => {
+    list.mockResolvedValue([
+      { ...proposal, items: proposal.items.map((i) => ({ ...i, draft_changed: true })) },
+    ]);
+    render(<SendProposals onChanged={() => {}} />);
+    expect(await screen.findByText(/Nothing here can send/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Approve/ })).toBeNull();
+    expect(screen.getByRole("button", { name: "Reject all" })).toBeTruthy();
   });
 
   it("renders nothing when no proposal is pending", async () => {

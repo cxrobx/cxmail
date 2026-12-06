@@ -67,6 +67,7 @@ pub const UNTRUSTED_OUTPUT: &[&str] = &[
 /// Tools whose output is written by this server or by the user's own settings:
 /// ids, counts, folder names, confirmations, the user's rules.
 pub const SERVER_AUTHORED_OUTPUT: &[&str] = &[
+    "withdraw_send_proposal",
     "list_folders",
     "list_accounts",
     "list_archetypes",

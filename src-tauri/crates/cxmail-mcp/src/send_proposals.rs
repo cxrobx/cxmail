@@ -475,6 +475,23 @@ pub fn reject(db_path: &str, id: &str, surface: Surface) -> Result<Proposal, App
     db::send_proposals::get(&conn, id)?.ok_or_else(|| AppError::NotFound("Send proposal not found".into()))
 }
 
+/// An agent's own undo: withdraw a pending proposal an agent made, e.g. one it
+/// has just replaced. It can only stop sends: it writes the same `rejected`
+/// state a person's Reject does, with `decided_by` left NULL. The column's
+/// CHECK (schema v73) admits only desktop / remote / expiry, and every person
+/// and expiry decision sets one of those, so `rejected` + NULL means withdrawn
+/// by an agent without a table rebuild. Approving stays out of the MCP's reach.
+pub fn withdraw(db_path: &str, id: &str) -> Result<Proposal, AppError> {
+    let conn = open_db(db_path)?;
+    let p = db::send_proposals::get(&conn, id)?
+        .ok_or_else(|| AppError::NotFound("Send proposal not found".into()))?;
+    if p.proposed_by != "mcp" {
+        return Err(AppError::General("Only a proposal an agent made can be withdrawn by an agent.".into()));
+    }
+    db::send_proposals::withdraw(&conn, id)?;
+    db::send_proposals::get(&conn, id)?.ok_or_else(|| AppError::NotFound("Send proposal not found".into()))
+}
+
 pub fn list(db_path: &str, status: Option<&str>) -> Result<Vec<Proposal>, AppError> {
     let conn = open_db(db_path)?;
     db::send_proposals::list(&conn, status)
@@ -633,6 +650,33 @@ mod tests {
         assert!(body.chars().count() > 2000, "got {} chars", body.chars().count());
         assert!(body.ends_with("the last line"), "tail missing: …{}", &body[body.len() - 40..]);
         assert!(!p.items[0].draft_changed);
+    }
+
+    #[test]
+    fn an_agent_can_withdraw_its_proposal_but_never_a_decided_one() {
+        let dir = std::env::temp_dir().join(format!("cxmail-withdraw-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("t.db");
+        let db_path = path.to_str().unwrap();
+        let mut c = Connection::open(&path).unwrap();
+        db::schema::initialize(&c).unwrap();
+        c.execute(
+            "INSERT INTO accounts (id, email, display_name, provider, imap_host, smtp_host)
+             VALUES ('a', 'me@example.com', 'Me', 'gmail', 'imap.example.com', 'smtp.example.com')",
+            [],
+        )
+        .unwrap();
+        let p = proposed(&mut c, &raws());
+        let w = withdraw(db_path, &p.id).unwrap();
+        assert_eq!(w.status, "rejected");
+        assert_eq!(w.decided_by, None, "withdrawn = rejected with no person or expiry recorded");
+        assert!(w.decided_at.is_some());
+        assert!(w.items.iter().all(|i| i.status == "rejected"));
+        assert_eq!(scheduled_count(&c), 0);
+        // Withdrawing is not a second chance at anything: a decided proposal stays decided.
+        assert!(withdraw(db_path, &p.id).is_err());
+        assert!(withdraw(db_path, "00000000-0000-4000-8000-000000000000").is_err());
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

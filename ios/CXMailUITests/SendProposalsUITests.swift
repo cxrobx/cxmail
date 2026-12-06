@@ -48,7 +48,7 @@ final class SendProposalsUITests: XCTestCase {
             XCTAssertEqual(nested.count, 1); nested.element.tap()
         } else { query.element.tap() }
     }
-    func openProposal() {
+    func openProposal(expectApprove: Bool = true) {
         tapDraftsTab()
         let clock = app.buttons["scheduledSends"]
         XCTAssertTrue(clock.waitForExistence(timeout: 10))
@@ -60,7 +60,8 @@ final class SendProposalsUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Awaiting your approval"].exists || app.staticTexts["AWAITING YOUR APPROVAL"].exists)
         capture("Scheduled sends with a proposal awaiting approval")
         row.tap()
-        XCTAssertTrue(app.buttons["approveProposal"].waitForExistence(timeout: 10))
+        // A proposal that can send nothing offers only Reject.
+        XCTAssertTrue(app.buttons[expectApprove ? "approveProposal" : "rejectProposal"].waitForExistence(timeout: 10))
     }
 
     func testDetailShowsEveryRecipientAndApprovesTheTickedItems() {
@@ -110,6 +111,16 @@ final class SendProposalsUITests: XCTestCase {
         reveal(itemOutcome)
         XCTAssertTrue(itemOutcome.label.contains("propose it again"))
         capture("Proposal approved with a stale item")
+    }
+
+    func testProposalWhoseDraftsAllChangedOffersOnlyReject() {
+        launch(["--proposal-all-changed"])
+        openProposal(expectApprove: false)
+        XCTAssertTrue(app.staticTexts["proposalNothingSendable"].waitForExistence(timeout: 10)
+                      || app.descendants(matching: .any)["proposalNothingSendable"].waitForExistence(timeout: 2))
+        XCTAssertFalse(app.buttons["approveProposal"].exists, "A proposal that can send nothing offers no Approve")
+        XCTAssertTrue(app.buttons["rejectProposal"].exists)
+        capture("Proposal whose drafts all changed")
     }
 
     func testRejectAllNeedsConfirmation() {

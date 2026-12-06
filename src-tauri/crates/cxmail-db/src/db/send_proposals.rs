@@ -299,6 +299,28 @@ pub fn reject(conn: &Connection, id: &str, surface: &str) -> Result<(), AppError
     Ok(())
 }
 
+/// An agent withdraws its own pending proposal: `rejected` with `decided_by`
+/// NULL (the column's CHECK admits only desktop / remote / expiry, each set by
+/// a person or by expiry, so NULL marks an agent's withdrawal).
+pub fn withdraw(conn: &Connection, id: &str) -> Result<(), AppError> {
+    let changed = conn.execute(
+        "UPDATE send_proposals
+            SET status = 'rejected', decided_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), decided_by = NULL
+          WHERE id = ?1 AND status = 'pending'",
+        params![id],
+    )?;
+    if changed == 0 {
+        return Err(AppError::General(
+            "This proposal is no longer pending (already decided or expired).".into(),
+        ));
+    }
+    conn.execute(
+        "UPDATE send_proposal_items SET status = 'rejected' WHERE proposal_id = ?1 AND status = 'pending'",
+        params![id],
+    )?;
+    Ok(())
+}
+
 /// Atomically claim a pending, unexpired proposal for approval: pending →
 /// approved in one conditional UPDATE, so two approvers (desktop and phone)
 /// cannot both schedule it. Returns false when someone else got there first,

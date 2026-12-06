@@ -321,6 +321,8 @@ propose_scheduled_send(account_id, drafts: [{folder, uid}], send_at: ISO-8601 wi
 Fenced output. Snapshots existing drafts into a pending proposal and schedules nothing;
 only a person approves it (Desktop Scheduled view or CXMail Remote), against the exact
 recipient set, and a draft changed since proposing is refused. No MCP tool approves.
+`withdraw_send_proposal(proposal_id)` lets an agent withdraw its own pending proposal (for
+example one it replaced); it can only stop sends.
 See `specs/scheduled-send-proposals.md`.
 
 Human-only approval and resume run exclusively through Desktop Tauri IPC or CXMail Remote's

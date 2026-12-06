@@ -152,6 +152,10 @@ struct SendProposalDetailView: View {
             } else if !p.isApprovable() {
                 Label("Expired · nothing was scheduled", systemImage: "xmark.circle")
                     .foregroundStyle(.secondary).accessibilityIdentifier("proposalStatus")
+            } else if p.nothingSendable {
+                Label("Nothing here can send: every draft changed or was deleted after it was proposed. Reject it, or let it expire.",
+                      systemImage: "exclamationmark.triangle")
+                    .foregroundStyle(.orange).accessibilityIdentifier("proposalNothingSendable")
             }
         } footer: {
             if p.isApprovable() {
@@ -232,6 +236,7 @@ struct SendProposalDetailView: View {
                 } message: { _ in
                     Text("Nothing will be scheduled. The drafts stay in Drafts.")
                 }
+                if !p.nothingSendable {
                 Button { confirmApprove = p } label: {
                     HStack(spacing: 6) {
                         if proposals.mutating { ProgressView() } else { Image(systemName: "checkmark.seal.fill") }
@@ -252,6 +257,7 @@ struct SendProposalDetailView: View {
                     Button("Cancel", role: .cancel) { }
                 } message: { shown in
                     Text(approveMessage(shown))
+                }
                 }
             }
             .buttonStyle(.plain)

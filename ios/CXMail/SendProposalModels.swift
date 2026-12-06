@@ -80,6 +80,12 @@ struct SendProposal: Decodable, Identifiable, Hashable {
         guard let expiry = expiryDate else { return true }
         return expiry > now
     }
+    /// Every undecided draft changed or vanished since it was proposed, so
+    /// approving would schedule nothing (from the mini's live review read).
+    var nothingSendable: Bool {
+        let open = items.filter { $0.outcome == nil }
+        return !open.isEmpty && open.allSatisfy { $0.draftChanged == true }
+    }
     var emailCountText: String { "\(items.count) email\(items.count == 1 ? "" : "s")" }
     var statusText: String? {
         switch status {
