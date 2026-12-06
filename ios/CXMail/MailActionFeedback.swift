@@ -25,7 +25,7 @@ struct MailActionFeedback: View {
         .buttonStyle(.borderless)
         .padding(.leading, 14)
         .padding(.trailing, 10)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .padding(.horizontal, 12)
         .padding(.bottom, 8)
     }

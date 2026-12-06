@@ -6,12 +6,14 @@ struct RootView: View {
     @State private var settings = false
     @State private var chat: ChatStore
     @State private var campaigns: CampaignsStore
+    @State private var proposals: SendProposalsStore
     @Environment(\.scenePhase) private var phase
 
     init(store: MailStore) {
         self.store = store
         _chat = State(initialValue: ChatStore(api: store.api))
         _campaigns = State(initialValue: CampaignsStore(api: store.api))
+        _proposals = State(initialValue: SendProposalsStore(api: store.api))
     }
     var body: some View {
         TabView(selection: $store.tab) {
@@ -19,11 +21,14 @@ struct RootView: View {
                 Tab(tab.title, systemImage: tab.symbol, value: tab) {
                     MailWorkspace(store: store, chat: chat, tab: tab, settings: $settings)
                 }
+                // Agent-proposed sends waiting for a person (Drafts → clock).
+                .badge(tab == .drafts ? proposals.pendingCount : 0)
             }
         }
         .tint(Color.accentColor)
         .preferredColorScheme(appearance.colorScheme)
         .environment(campaigns)
+        .environment(proposals)
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if !store.deferredActions.isEmpty || store.mutationFeedback != nil {
                 MailActionFeedback(store: store)
@@ -54,10 +59,16 @@ struct RootView: View {
                let url = URL(string: args[index + 1]), let path = CampaignRoute.path(from: url) {
                 campaigns.open(path)
             }
+            if store.api.fixture, let index = args.firstIndex(of: "--open-url"), args.indices.contains(index + 1),
+               let url = URL(string: args[index + 1]), let id = SendProposalLink.id(from: url) {
+                proposals.open(id)
+            }
             #endif
         }
         .task { await PushNotifications.shared.connect(store.api) }
         .task { await campaigns.refreshBadge() }
+        .task { await proposals.refreshBadge() }
+        .onChange(of: phase) { _, value in if value == .active { Task { await proposals.refreshBadge() } } }
         .onChange(of: PushNotifications.shared.pendingAction, initial: true) { _, action in
             guard let action else { return }
             PushNotifications.shared.pendingAction = nil
@@ -77,6 +88,9 @@ struct RootView: View {
         .onChange(of: store.tab) { _, _ in store.selected = nil }
         .onChange(of: store.chatPresented) { _, showing in if showing { store.chatDocked = false } }
         .sheet(isPresented: $settings) { SettingsView(store: store) }
+        .sheet(isPresented: $proposals.presented, onDismiss: { Task { await proposals.refreshBadge() } }) {
+            ScheduledSendsView(store: store).environment(proposals)
+        }
         .sheet(isPresented: $campaigns.presented, onDismiss: { Task { await campaigns.refreshBadge() } }) {
             CampaignsSheet(store: campaigns).presentationSizing(.page)
         }
@@ -95,6 +109,7 @@ struct RootView: View {
             if DraftLink.parse(url) != nil { settings = false; store.receiveDraftLink(url); return }
             guard url.scheme == "cxmail" else { return }
             if let path = CampaignRoute.path(from: url) { settings = false; campaigns.open(path); return }
+            if let id = SendProposalLink.id(from: url) { settings = false; proposals.open(id); return }
             if url.host == "compose" { store.newDraft() }
             if url.host == "unread" {
                 store.category = "unread"; store.tab = .inbox; store.selected = nil
@@ -287,6 +302,7 @@ struct MailboxView: View {
     var keyboardVisible: Bool
     var largeTitle = false
     @Environment(CampaignsStore.self) private var campaigns
+    @Environment(SendProposalsStore.self) private var proposals
     @State private var scheduled = false
     let categories = ["all", "primary", "unread", "starred", "updates", "promotions", "social"]
     private var visibleRows: [MailMessage] {
@@ -403,11 +419,15 @@ struct MailboxView: View {
         .toolbar {
             if tab == .drafts {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("Scheduled sends", systemImage: "clock") { scheduled = true }.accessibilityIdentifier("scheduledSends")
+                    // The count rides in the title: the Duo's toolbar rail drops accessibilityValue,
+                    // and the title is what VoiceOver reads for an icon-only bar button.
+                    Button(proposals.pendingCount > 0 ? "Scheduled sends, \(proposals.pendingCount) awaiting your approval" : "Scheduled sends",
+                           systemImage: proposals.pendingCount > 0 ? "clock.badge.exclamationmark" : "clock") { scheduled = true }
+                        .accessibilityIdentifier("scheduledSends")
                 }
             }
         }
-        .sheet(isPresented: $scheduled) { ScheduledSendsView(store: store) }
+        .sheet(isPresented: $scheduled, onDismiss: { Task { await proposals.refreshBadge() } }) { ScheduledSendsView(store: store) }
         .refreshable { await store.load() }
         .safeAreaInset(edge: .top, spacing: 0) { mailboxControls }
         .safeAreaInset(edge: .bottom, spacing: 0) {

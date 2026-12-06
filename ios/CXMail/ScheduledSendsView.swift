@@ -83,10 +83,17 @@ struct ScheduledSendsView: View {
     @State private var error: String?
     @State private var cancelling: ScheduledSend?
     @State private var busy = false
+    @State private var path: [SendProposalRoute] = []
+    /// Agent proposals awaiting approval. Injected at the root; a sheet opened
+    /// outside that environment (the composer's) gets its own copy.
+    @Environment(SendProposalsStore.self) private var injectedProposals: SendProposalsStore?
+    @State private var ownProposals: SendProposalsStore?
     @Environment(\.dismiss) private var dismiss
+    private var proposals: SendProposalsStore? { injectedProposals ?? ownProposals }
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $path) {
             MailForm {
+                if let proposals { SendProposalsSection(proposals: proposals) }
                 if let error {
                     Section {
                         Label(error, systemImage: "exclamationmark.circle").foregroundStyle(.red)
@@ -94,7 +101,7 @@ struct ScheduledSendsView: View {
                     }
                 }
                 if loading && rows.isEmpty { ProgressView("Loading scheduled sends…") }
-                else if rows.isEmpty {
+                else if rows.isEmpty && (proposals?.pending.isEmpty ?? true) {
                     ContentUnavailableView("No scheduled sends", systemImage: "clock", description: Text("Review a draft and choose Schedule send from its send options."))
                 }
                 ForEach(rows) { row in
@@ -113,11 +120,18 @@ struct ScheduledSendsView: View {
                 }
             }
             .navigationTitle("Scheduled sends").navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() }.disabled(busy).accessibilityIdentifier("closeScheduled") } }
-            .refreshable { await load() }
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() }.disabled(busy || proposals?.mutating == true).accessibilityIdentifier("closeScheduled") } }
+            .navigationDestination(for: SendProposalRoute.self) { route in
+                if let proposals { SendProposalDetailView(proposals: proposals, id: route.id) }
+            }
+            .refreshable { await load(); await proposals?.load() }
             .task {
+                if injectedProposals == nil && ownProposals == nil { ownProposals = SendProposalsStore(api: store.api) }
+                if let focus = proposals?.focus { proposals?.focus = nil; path = [SendProposalRoute(id: focus)] }
                 while !Task.isCancelled {
                     await load()
+                    // Not while a proposal is open: its own detail is the source of truth.
+                    if path.isEmpty { await proposals?.load() }
                     do { try await Task.sleep(for: .seconds(10)) } catch { return }
                 }
             }
@@ -128,7 +142,7 @@ struct ScheduledSendsView: View {
                 Button("Keep scheduled", role: .cancel) { cancelling = nil }
             } message: { Text("The email stays in Drafts. Nothing will be sent by this schedule.") }
         }
-        .interactiveDismissDisabled(busy)
+        .interactiveDismissDisabled(busy || proposals?.mutating == true)
     }
     private func load() async {
         defer { loading = false }

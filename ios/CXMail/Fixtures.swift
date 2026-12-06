@@ -264,6 +264,7 @@ import UIKit
         case "/api/scheduled/cancel":
             if !scheduled.isEmpty { scheduled[0]["status"] = "cancelled" }
         case _ where path.hasPrefix("/api/campaign"): result = try campaignResponse(path, q: q, body: body)
+        case _ where path.hasPrefix("/api/send-proposal"): result = try sendProposalResponse(path, q: q, body: body)
         case "/api/chat/start": chatStarts += 1; revision = 0; result = ["ok": true, "chat": 1]
         case "/api/chat/events":
             if q["after"] == "0" { result = ["chat": 1, "seq": 1, "alive": true, "events": [["event": ["type": "ready"]]]] }
