@@ -1,11 +1,13 @@
 import contextlib
 import datetime
+import json
 import os
 import sqlite3
 import tempfile
+import time
 import unittest
 import uuid
-from notifications import Notifications, important
+from notifications import Notifications, alert_text, important
 
 class NotificationTests(unittest.TestCase):
     def setUp(self):
@@ -270,5 +272,199 @@ class NotificationTests(unittest.TestCase):
             # wildcard is not a sender address
             with self.assertRaises(ValueError): self.worker.trust({'email':email,'trusted':True})
         with self.assertRaises(ValueError): self.worker.trust({'email':'a@example.org','trusted':'yes'})
+
+    def add_campaign_tables(self):
+        with self.mailbox() as c:
+            c.executescript('''
+                CREATE TABLE IF NOT EXISTS campaigns(
+                    id TEXT PRIMARY KEY, name TEXT NOT NULL, account_id TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS campaign_events(
+                    id INTEGER PRIMARY KEY AUTOINCREMENT, campaign_id TEXT NOT NULL,
+                    event_type TEXT NOT NULL, actor TEXT NOT NULL DEFAULT 'runner',
+                    detail_json TEXT NOT NULL DEFAULT '{}',
+                    created_at TEXT NOT NULL DEFAULT (datetime('now')));
+            ''')
+
+    def add_campaign(self, cid='c1', name='Q2 Outreach', account='b'):
+        with self.mailbox() as c:
+            c.execute('INSERT OR REPLACE INTO campaigns VALUES (?,?,?)', (cid, name, account))
+
+    def add_campaign_event(self, cid='c1', event_type='recipient_replied', detail=None, created_at=None):
+        payload = json.dumps(detail or {})
+        with self.mailbox() as c:
+            if created_at is None:
+                cur = c.execute('INSERT INTO campaign_events(campaign_id,event_type,detail_json) VALUES (?,?,?)',
+                                (cid, event_type, payload))
+            else:
+                cur = c.execute('INSERT INTO campaign_events(campaign_id,event_type,detail_json,created_at) VALUES (?,?,?,?)',
+                                (cid, event_type, payload, created_at))
+            return cur.lastrowid
+
+    def test_campaign_reply_first_run_sets_watermark_no_backfill(self):
+        self.add_campaign_tables()
+        self.add_campaign('c1', 'Spring Launch', account='b')
+        self.worker.register(self.device)
+        # Pre-existing reply event before first tick must never backfill.
+        self.mail(1, account='b', sender='lead@example.org', thread='<camp-old@example.org>')
+        ev1 = self.add_campaign_event('c1', 'recipient_replied',
+            {'email': 'lead@example.org', 'account_id': 'b', 'folder': 'INBOX', 'uid': 1, 'thread_root_id': '<camp-old@example.org>'})
+        self.worker.tick()
+        self.assertEqual(self.calls, [])
+        self.assertEqual(self.worker.watched(), set())
+        with self.worker.connect() as c:
+            wm = c.execute('SELECT last_event_id FROM campaign_reply_state WHERE id=1').fetchone()['last_event_id']
+        self.assertEqual(wm, ev1)
+
+    def test_campaign_reply_alerts_with_subtitle_and_watches_thread(self):
+        self.add_campaign_tables()
+        self.add_campaign('c1', 'Spring Launch', account='b')
+        self.worker.register(self.device)
+        classified = []
+        self.worker.classifier = lambda row: classified.append(row['uid']) or {}
+        # Initialize watermark at 0.
+        self.worker.tick()
+        # Non-reply event should not trigger anything.
+        self.add_campaign_event('c1', 'step_sent', {'email': 'lead@example.org'})
+        self.worker.tick()
+        self.assertEqual(self.calls, [])
+
+        # New campaign reply arrives on account b (notifications off, untrusted sender).
+        self.mail(1, account='b', sender='lead@example.org', thread='<camp1@example.org>')
+        self.add_campaign_event('c1', 'recipient_replied',
+            {'email': 'lead@example.org', 'account_id': 'b', 'folder': 'INBOX', 'uid': 1, 'thread_root_id': '<camp1@example.org>'})
+        self.worker.tick()
+        self.assertEqual([call[2]['uid'] for call in self.calls], [1])
+        self.assertEqual(self.calls[0][2]['aps']['alert']['subtitle'], 'Campaign reply \u00b7 Spring Launch: Tuesday plan')
+        self.assertEqual(classified, [], 'campaign reply watch skips inference')
+
+        # Later reply in the same thread alerts too, with the campaign subtitle.
+        self.mail(2, account='b', sender='lead@example.org', thread='<camp1@example.org>')
+        # Own message in the same thread must NOT alert.
+        self.mail(3, account='b', sender='personal@example.org', thread='<camp1@example.org>')
+        # Unrelated thread on account b must NOT alert.
+        self.mail(4, account='b', sender='lead@example.org', thread='<other@example.org>')
+        self.worker.tick()
+        self.assertEqual([call[2]['uid'] for call in self.calls], [1, 2])
+        self.assertEqual(self.calls[1][2]['aps']['alert']['subtitle'], 'Campaign reply \u00b7 Spring Launch: Tuesday plan')
+
+    def test_campaign_reply_read_and_junk_do_not_alert(self):
+        self.add_campaign_tables()
+        self.add_campaign('c1', 'Spring Launch', account='b')
+        self.worker.register(self.device)
+        self.worker.tick()
+        self.mail(1, account='b', sender='lead@example.org', thread='<camp-read@example.org>')
+        with self.mailbox() as c:
+            c.execute('UPDATE messages SET is_read=1 WHERE uid=1')
+        self.add_campaign_event('c1', 'recipient_replied',
+            {'email': 'lead@example.org', 'account_id': 'b', 'folder': 'INBOX', 'uid': 1})
+        self.worker.tick()
+        self.assertEqual(self.calls, [], 'read reply must not alert')
+        # A later unread junk reply in the same watched thread still stays blocked.
+        self.mail(2, account='b', sender='lead@example.org', thread='<camp-read@example.org>')
+        with self.mailbox() as c:
+            c.execute("UPDATE messages SET flags='$Junk' WHERE uid=2")
+        self.worker.tick()
+        self.assertEqual(self.calls, [])
+
+    def test_campaign_reply_retries_unsynced_message_and_abandons_stale_event(self):
+        self.add_campaign_tables()
+        self.add_campaign('c1', 'Spring Launch', account='b')
+        self.worker.register(self.device)
+        self.worker.tick()
+        # Event logged before message row is synced in messages table.
+        ev1 = self.add_campaign_event('c1', 'recipient_replied',
+            {'email': 'lead@example.org', 'account_id': 'b', 'folder': 'INBOX', 'uid': 10})
+        self.worker.tick()
+        self.assertEqual(self.calls, [])
+        with self.worker.connect() as c:
+            wm = c.execute('SELECT last_event_id FROM campaign_reply_state WHERE id=1').fetchone()['last_event_id']
+        self.assertEqual(wm, 0, 'watermark must not advance past unsynced message')
+
+        # Now the message syncs; next tick imports and alerts.
+        self.mail(10, account='b', sender='lead@example.org', thread='<synced@example.org>')
+        self.worker.tick()
+        self.assertEqual([call[2]['uid'] for call in self.calls], [10])
+        with self.worker.connect() as c:
+            wm = c.execute('SELECT last_event_id FROM campaign_reply_state WHERE id=1').fetchone()['last_event_id']
+        self.assertEqual(wm, ev1)
+
+        # An event older than 1 day with a permanently missing message is abandoned so later events proceed.
+        stale_ts = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=2)).strftime('%Y-%m-%d %H:%M:%S')
+        self.add_campaign_event('c1', 'recipient_replied',
+            {'email': 'ghost@example.org', 'account_id': 'b', 'folder': 'INBOX', 'uid': 999}, created_at=stale_ts)
+        self.mail(11, account='b', sender='lead2@example.org', thread='<after-stale@example.org>')
+        ev3 = self.add_campaign_event('c1', 'recipient_replied',
+            {'email': 'lead2@example.org', 'account_id': 'b', 'folder': 'INBOX', 'uid': 11})
+        self.worker.tick()
+        self.assertEqual([call[2]['uid'] for call in self.calls], [10, 11])
+        with self.worker.connect() as c:
+            wm = c.execute('SELECT last_event_id FROM campaign_reply_state WHERE id=1').fetchone()['last_event_id']
+        self.assertEqual(wm, ev3)
+
+    def test_missing_campaign_tables_do_not_crash_tick(self):
+        # Default fixture has no campaign tables; tick must succeed silently.
+        self.worker.register(self.device)
+        self.mail(1)
+        self.worker.tick()
+        self.assertEqual([call[2]['uid'] for call in self.calls], [1])
+        with self.worker.connect() as c:
+            self.assertIsNone(c.execute('SELECT last_event_id FROM campaign_reply_state WHERE id=1').fetchone())
+
+    def test_campaign_watch_30_day_expiry_preserves_user_notify_me_watches(self):
+        self.add_campaign_tables()
+        self.add_campaign('c1', 'Spring Launch', account='b')
+        self.worker.register(self.device)
+        self.worker.tick()
+
+        # 1) Standalone user Notify Me watch on thread <user-only@example.org>.
+        self.mail(1, account='b', sender='friend@example.org', thread='<user-only@example.org>')
+        self.watch(1)
+        # 2) User Notify Me watch on thread <both@example.org> BEFORE campaign reply arrives.
+        self.mail(2, account='b', sender='lead@example.org', thread='<both@example.org>')
+        self.watch(2)
+        self.mail(3, account='b', sender='lead@example.org', thread='<both@example.org>')
+        self.add_campaign_event('c1', 'recipient_replied',
+            {'email': 'lead@example.org', 'account_id': 'b', 'folder': 'INBOX', 'uid': 3})
+        # 3) Pure campaign-created watch on thread <camp-only@example.org>.
+        self.mail(4, account='b', sender='lead2@example.org', thread='<camp-only@example.org>')
+        self.add_campaign_event('c1', 'recipient_replied',
+            {'email': 'lead2@example.org', 'account_id': 'b', 'folder': 'INBOX', 'uid': 4})
+        self.worker.tick()
+        self.assertEqual([call[2]['uid'] for call in self.calls], [4, 3])
+        self.assertEqual(self.worker.watched(), {
+            ('b', '<user-only@example.org>'),
+            ('b', '<both@example.org>'),
+            ('b', '<camp-only@example.org>'),
+        })
+
+        # Age all campaign_threads and watched_threads past 30 days.
+        old = time.time() - 31 * 86400
+        with self.worker.connect() as c:
+            c.execute('UPDATE campaign_threads SET created=?', (old,))
+            c.execute('UPDATE watched_threads SET created=?', (old,))
+        self.calls.clear()
+        self.mail(5, account='b', sender='lead2@example.org', thread='<camp-only@example.org>')
+        self.mail(6, account='b', sender='lead@example.org', thread='<both@example.org>')
+        self.mail(7, account='b', sender='friend@example.org', thread='<user-only@example.org>')
+        self.worker.tick()
+
+        # Only campaign-created watch was removed; both user watches remain active.
+        self.assertEqual(self.worker.watched(), {
+            ('b', '<user-only@example.org>'),
+            ('b', '<both@example.org>'),
+        })
+        self.assertEqual(sorted(call[2]['uid'] for call in self.calls), [6, 7])
+        # Campaign metadata expired too, so <both@example.org> reverts to plain subject subtitle.
+        by_uid = {call[2]['uid']: call[2]['aps']['alert']['subtitle'] for call in self.calls}
+        self.assertEqual(by_uid[6], 'Tuesday plan')
+
+    def test_campaign_alert_text_respects_byte_budget_and_no_dashes(self):
+        row = {'from_name': 'Alex', 'from_email': 'alex@example.org',
+               'subject': 'Re: ' + ('\u2603' * 150), 'snippet': 'Sounds good'}
+        alert = alert_text(row, 'Q2 Launch')
+        self.assertTrue(alert['subtitle'].startswith('Campaign reply \u00b7 Q2 Launch: Re: '))
+        self.assertLessEqual(len(alert['subtitle'].encode('utf-8')), 320)
+        self.assertNotIn('\u2014', alert['subtitle'])
+        self.assertNotIn('\u2013', alert['subtitle'])
 
 if __name__ == '__main__': unittest.main()

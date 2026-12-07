@@ -280,6 +280,16 @@ isn't rated important, and without inference. Junk, likely phishing or
 impersonation, read mail and your own replies never alert. Replies that arrived
 before you tapped Notify Me are not backfilled; Stop Notifying removes the watch.
 
+**Campaign replies** are imported from the desktop campaign runner's
+`recipient_replied` events in `campaign_events` (single source of truth). On
+first run, the worker sets its event watermark to the current maximum event ID
+so older campaign replies are never backfilled. Each new reply auto-watches its
+conversation thread and alerts without inference using the subtitle
+`Campaign reply · <campaign name>: <subject>`, while still excluding read mail,
+your own replies, junk, phishing, impersonation, and hidden accounts. Every
+later unread inbox reply in that thread alerts too; campaign-created watches
+expire after 30 days without removing user-created Notify Me watches.
+
 Trusted addresses notify without inference. Other mail reuses current Luna
 Decisions `v2` verdicts or invokes `remote notification-verdict` on the signed
 helper for a cached plain-text body. It uses the existing Rust triage gate

@@ -35,15 +35,22 @@ def hard_excluded(row):
                 or (row['p_phishing'] or 0) >= .5 or (row['p_impersonation'] or 0) >= .5)
 
 
-def alert_text(row):
+def alert_text(row, campaign_name=None):
     def preview(value, limit):
         # Single-line plain text, with a byte budget for APNs and Unicode intact.
         line = ' '.join((value or '').split())
         return line.encode('utf-8')[:limit].decode('utf-8', errors='ignore')
 
+    subject = preview(row['subject'], 320) or '(No subject)'
+    if campaign_name is not None:
+        name = ' '.join(campaign_name.split())
+        prefix = 'Campaign reply \u00b7 {}: '.format(name) if name else 'Campaign reply: '
+        subtitle = preview(prefix + subject, 320)
+    else:
+        subtitle = subject
     return {
         'title': preview(row['from_name'], 160) or preview(row['from_email'], 160) or 'CXMail',
-        'subtitle': preview(row['subject'], 320) or '(No subject)',
+        'subtitle': subtitle,
         'body': preview(row['snippet'], 480),
     }
 
@@ -91,6 +98,13 @@ class Notifications:
                     device TEXT NOT NULL, message TEXT NOT NULL, state TEXT NOT NULL,
                     attempts INTEGER NOT NULL, retry_at REAL NOT NULL, updated REAL NOT NULL,
                     PRIMARY KEY(device, message));
+                CREATE TABLE IF NOT EXISTS campaign_reply_state (
+                    id INTEGER PRIMARY KEY CHECK (id = 1),
+                    last_event_id INTEGER NOT NULL);
+                CREATE TABLE IF NOT EXISTS campaign_threads (
+                    account_id TEXT NOT NULL, thread TEXT NOT NULL, campaign_name TEXT NOT NULL,
+                    owns_watch INTEGER NOT NULL, created REAL NOT NULL,
+                    PRIMARY KEY(account_id, thread));
             ''')
         os.chmod(self.path, 0o600)
 
@@ -156,8 +170,11 @@ class Notifications:
                 start = m.execute('SELECT coalesce(max(id),0) FROM messages').fetchone()[0]
                 c.execute('INSERT OR IGNORE INTO watched_threads VALUES (?,?,?,?)',
                           (account, key, start, time.time()))
+                c.execute('UPDATE campaign_threads SET owns_watch=0 WHERE account_id=? AND thread=?',
+                          (account, key))
             else:
                 c.execute('DELETE FROM watched_threads WHERE account_id=? AND thread=?', (account, key))
+                c.execute('DELETE FROM campaign_threads WHERE account_id=? AND thread=?', (account, key))
         return {'ok': True, 'notify': enabled}
 
     def watched(self):
@@ -212,10 +229,87 @@ class Notifications:
                       (ident, token, env, enabled, start, time.time()))
         return self.settings()
 
+    def import_campaign_replies(self, c, m):
+        """Import desktop campaign runner reply events as temporary thread watches."""
+        cutoff = time.time() - 30 * 86400
+        with self.lock:
+            c.execute('''DELETE FROM watched_threads WHERE EXISTS (
+                SELECT 1 FROM campaign_threads ct
+                WHERE ct.account_id=watched_threads.account_id AND ct.thread=watched_threads.thread
+                    AND ct.owns_watch=1 AND ct.created<?)''', (cutoff,))
+            c.execute('DELETE FROM campaign_threads WHERE created<?', (cutoff,))
+            c.commit()
+        tables = {r[0] for r in m.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('campaign_events','campaigns')")}
+        if tables != {'campaign_events', 'campaigns'}:
+            return
+        max_id = m.execute('SELECT coalesce(max(id),0) FROM campaign_events').fetchone()[0]
+        state = c.execute('SELECT last_event_id FROM campaign_reply_state WHERE id=1').fetchone()
+        if state is None:
+            # First run: start at current max event id so older replies are never backfilled.
+            with self.lock:
+                c.execute('INSERT OR IGNORE INTO campaign_reply_state VALUES (1,?)', (max_id,))
+                c.commit()
+            return
+        watermark = state['last_event_id']
+        if max_id <= watermark:
+            return
+        events = m.execute('''SELECT e.id, e.detail_json,
+                coalesce(julianday(e.created_at)<=julianday('now','-1 day'), 1) AS expired,
+                coalesce(cp.name, '') AS campaign_name
+            FROM campaign_events e
+            LEFT JOIN campaigns cp ON cp.id=e.campaign_id
+            WHERE e.id>? AND e.id<=? AND e.event_type='recipient_replied'
+            ORDER BY e.id ASC LIMIT 200''', (watermark, max_id)).fetchall()
+        new_watermark = watermark
+        stalled = False
+        now = time.time()
+        to_watch = []
+        for ev in events:
+            try:
+                detail = json.loads(ev['detail_json'] or '{}')
+            except ValueError:
+                detail = {}
+            account_id = detail.get('account_id') if isinstance(detail, dict) else None
+            folder = detail.get('folder') if isinstance(detail, dict) else None
+            uid = detail.get('uid') if isinstance(detail, dict) else None
+            if (not isinstance(account_id, str) or not account_id
+                    or not isinstance(folder, str) or not folder
+                    or type(uid) is not int or uid <= 0):
+                new_watermark = ev['id']
+                continue
+            msg = m.execute('''SELECT id, thread_root_id, message_id, folder_name, uid
+                FROM messages WHERE account_id=? AND folder_name=? AND uid=?''',
+                (account_id, folder, uid)).fetchone()
+            if not msg:
+                if ev['expired']:
+                    new_watermark = ev['id']
+                    continue
+                stalled = True
+                break
+            to_watch.append((account_id, thread_key(msg), msg['id'] - 1, ev['campaign_name']))
+            new_watermark = ev['id']
+        if not stalled and len(events) < 200:
+            new_watermark = max_id
+        if to_watch or new_watermark > watermark:
+            with self.lock:
+                for account_id, key, start_id, campaign_name in to_watch:
+                    cur = c.execute('INSERT OR IGNORE INTO watched_threads VALUES (?,?,?,?)',
+                                    (account_id, key, start_id, now))
+                    owns_watch = 1 if cur.rowcount > 0 else 0
+                    c.execute('''INSERT INTO campaign_threads VALUES (?,?,?,?,?)
+                        ON CONFLICT(account_id, thread) DO UPDATE SET
+                            campaign_name=excluded.campaign_name, created=excluded.created''',
+                        (account_id, key, campaign_name, owns_watch, now))
+                if new_watermark > watermark:
+                    c.execute('UPDATE campaign_reply_state SET last_event_id=? WHERE id=1', (new_watermark,))
+                c.commit()
+
     def tick(self):
         if not self.configured() and self.sender == self.send:
             return
         with self.connect() as c, self.mailbox() as m:
+            self.import_campaign_replies(c, m)
             classifications = 0
             deliveries = 0
             trusted = {r[0] for r in c.execute('SELECT email FROM trusted')}
@@ -339,7 +433,9 @@ class Notifications:
                         c.execute('INSERT OR REPLACE INTO deliveries VALUES (?,?,?,?,?,?)',
                                   (d['id'], key, 'uncertain', attempts, 0, time.time()))
                         c.commit()
-                        payload = {'aps': {'alert': alert_text(r),
+                        camp = c.execute('SELECT campaign_name FROM campaign_threads WHERE account_id=? AND thread=?',
+                                         (r['account_id'], r['thread_key'])).fetchone()
+                        payload = {'aps': {'alert': alert_text(r, camp['campaign_name'] if camp else None),
                                            'sound': 'default', 'thread-id': 'cxmail'},
                                    'account': r['account_id'], 'folder': r['folder_name'], 'uid': r['uid']}
                         try:
