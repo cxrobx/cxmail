@@ -537,6 +537,57 @@ final class CXMailUITests: XCTestCase {
         XCTAssertFalse(send.isEnabled)
         capture("Changed draft refused")
     }
+    func testOpenReviewAutomaticallyRefreshesWhenDraftIsReplaced() {
+        launch(["--draft-link", "cxmail://draft/0c5c3b0e-1d2f-4a3b-9c4d-5e6f7a8b9c0d", "--live-draft-update", "--fast-draft-poll"])
+        XCTAssertTrue(app.staticTexts["Updated subject from Mac"].waitForExistence(timeout: 12),
+                      "An open review must follow the latest revision when its draft_id moves to a new UID")
+        XCTAssertTrue(app.webViews.staticTexts["Updated version 2 body from Mac."].waitForExistence(timeout: 15))
+        XCTAssertTrue(app.descendants(matching: .any)["draftUpdatedBanner"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["sendReviewedDraft"].isEnabled)
+        capture("Open review auto-refreshed to latest revision")
+    }
+    func testSendRefusesStaleDraftAndRefreshesToNewVersion() {
+        launch(["--draft-link", "cxmail://draft/0c5c3b0e-1d2f-4a3b-9c4d-5e6f7a8b9c0d", "--stale-send-replaced"])
+        let send = app.buttons["sendReviewedDraft"]
+        XCTAssertTrue(send.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.webViews.staticTexts["Hi Chris,"].waitForExistence(timeout: 15))
+        send.tap()
+        confirmSend()
+        XCTAssertTrue(app.descendants(matching: .any)["draftUpdatedBanner"].waitForExistence(timeout: 10),
+                      "Sending an outdated revision must refresh instead of sending stale bytes")
+        XCTAssertEqual(app.staticTexts["draftUpdateMessage"].label,
+                       "Warning. This draft was updated. Review the new version before sending.")
+        XCTAssertTrue(app.staticTexts["Updated subject from Mac"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.webViews.staticTexts["Updated version 2 body from Mac."].waitForExistence(timeout: 15))
+        XCTAssertFalse(app.alerts.staticTexts["Sent."].exists)
+        capture("Send guard refreshed stale draft")
+        send.tap()
+        confirmSend()
+        XCTAssertTrue(app.alerts.staticTexts["Sent."].waitForExistence(timeout: 10),
+                      "After reviewing the updated version, sending the latest revision succeeds")
+    }
+    func testComposerProtectsUnsavedEditsWhenNewerRevisionArrives() {
+        launch(["--composer-live-update"])
+        tapDraftsTab()
+        let draft = app.buttons["message-20"]
+        XCTAssertTrue(draft.waitForExistence(timeout: 10)); draft.tap()
+        let edit = app.buttons["editReviewedDraft"]
+        XCTAssertTrue(edit.waitForExistence(timeout: 10)); edit.tap()
+        let body = app.textViews["composeBody"]
+        XCTAssertTrue(body.waitForExistence(timeout: 10))
+        body.tap()
+        body.typeText(" Local note.")
+        let useMyText = app.buttons["useMyText"].firstMatch
+        XCTAssertTrue(useMyText.waitForExistence(timeout: 15),
+                      "Unsaved local edits must prompt instead of being silently overwritten")
+        XCTAssertTrue(app.buttons["keepLatestText"].firstMatch.exists)
+        XCTAssertTrue((body.value as? String ?? "").contains("Local note."))
+        capture("Composer protects unsaved local edits")
+        useMyText.tap()
+        XCTAssertTrue((body.value as? String ?? "").contains("Local note."))
+        app.buttons["reviewCompose"].tap()
+        XCTAssertTrue(app.buttons["sendReviewedDraft"].waitForExistence(timeout: 15))
+    }
     func testMissingDraftRefreshesListAndOpensCurrentDraft() {
         launch(["--missing-draft"])
         if app.frame.width >= 669 {

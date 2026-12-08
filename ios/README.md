@@ -438,6 +438,19 @@ universal links. Deploy/configure the metadata host and Associated Domains profi
 before installing: see [draft links](../docs/draft-links.md). The mini remains the
 only mail engine, and every send still requires recipient review and confirmation.
 
+Before live refresh, review loaded a preview and rendered HTML once for the
+resolved IMAP UID. Compose copied the editable fields from that snapshot.
+Send passed the reviewed account, folder, UID and SHA-256 to the mini. Its
+signed helper re-fetched that UID from IMAP and checked the raw MIME digest
+before SMTP. The stale screen could therefore outlive its revision even though
+the send path already refused missing or changed bytes.
+
+Review and compose now check the logical draft ID on foreground entry and
+every three seconds while open. Review follows the new UID in place and
+requires a new confirmation for it. Compose preserves unsaved text and offers
+the choice to keep it or load the latest text. The mini also checks the logical
+ID before accepting a reviewed send or schedule.
+
 
 ## Smart notifications
 

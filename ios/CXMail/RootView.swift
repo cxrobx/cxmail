@@ -95,7 +95,9 @@ struct RootView: View {
             CampaignsSheet(store: campaigns).presentationSizing(.page)
         }
         .sheet(item: $store.composer) { draft in ComposerView(store: store, initial: draft) }
-        .sheet(item: $store.review) { ref in ReviewView(store: store, ref: ref) }
+        .sheet(item: $store.review, onDismiss: { store.clearLinkedReview() }) { ref in
+            ReviewView(store: store, ref: ref, initialDraftId: store.linkedDraftId)
+        }
         .sheet(isPresented: $store.chatPresented, onDismiss: { if !store.chatDocked { chat.pause() } }) {
             ChatView(mail: store, chat: chat, docked: false, canDock: store.chatCanDock,
                 onPresentationChange: { store.chatDocked = true; store.chatPresented = false },

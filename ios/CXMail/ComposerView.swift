@@ -1,11 +1,62 @@
 import SwiftUI
 
+private enum DraftPolling {
+    static var interval: Duration {
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("--fast-draft-poll") {
+            return .milliseconds(400)
+        }
+        #endif
+        return .seconds(3)
+    }
+}
+
+private struct DraftUpdateBanner: View {
+    let message: String
+    let requiresReview: Bool
+    let onDismiss: () -> Void
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: requiresReview ? "exclamationmark.triangle.fill" : "arrow.triangle.2.circlepath")
+                .foregroundStyle(requiresReview ? Color.orange : Color.accentColor)
+                .padding(.top, 2)
+                .accessibilityHidden(true)
+            Text(message)
+                .font(.subheadline.weight(.medium))
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityLabel(requiresReview ? "Warning. \(message)" : message)
+                .accessibilityIdentifier("draftUpdateMessage")
+            Button(action: onDismiss) {
+                Image(systemName: "xmark")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Dismiss update notice")
+        }
+        .padding(12)
+        .background(
+            (requiresReview ? Color.orange : Color.accentColor).opacity(0.12),
+            in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+        )
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("draftUpdatedBanner")
+    }
+}
+
 struct ComposerView: View {
     @Bindable var store: MailStore
     @State private var draft: LocalDraft
     @State private var saving = false
     @State private var cancel = false
     @State private var error: String?
+    @State private var updateNotice: String?
+    @State private var scrollPosition = ScrollPosition()
+    @State private var checkingUpdate = false
     @State private var showCopies: Bool
     @State private var context: ComposeContext?
     @State private var contextAccount: String?
@@ -16,12 +67,14 @@ struct ComposerView: View {
     /// The body is a UIKit text view (so it accepts pasted images); it reports focus here.
     @State private var bodyFocused = false
     /// A newer revision of this draft saved elsewhere, waiting on the text choice.
+    /// `pendingReview` is non-nil when triggered while saving/reviewing, nil when detected live.
     @State private var newer: NewerRevision?
-    struct NewerRevision { let preview: DraftPreview; let review: Bool }
+    struct NewerRevision { let preview: DraftPreview; let pendingReview: Bool? }
     @ScaledMetric(relativeTo: .body) private var labelWidth: CGFloat = 64
     @FocusState private var focus: Field?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.scenePhase) private var scenePhase
     enum Field { case to, cc, bcc, subject, body }
 
     init(store: MailStore, initial: LocalDraft) {
@@ -36,6 +89,12 @@ struct ComposerView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     if let newer { newerRevisionChoice(newer) }
+                    else if let updateNotice {
+                        DraftUpdateBanner(message: updateNotice, requiresReview: false) {
+                            self.updateNotice = nil
+                        }
+                        .padding(.horizontal, 16).padding(.vertical, 12)
+                    }
                     headers
                     writingArea
                     attachments
@@ -46,6 +105,7 @@ struct ComposerView: View {
                     }
                 }
             }
+            .scrollPosition($scrollPosition)
             .scrollDismissesKeyboard(.interactively)
             .background(Color.mailPaper)
             .safeAreaInset(edge: .bottom, spacing: 0) {
@@ -113,8 +173,32 @@ struct ComposerView: View {
                 draft.photos = images.isEmpty ? nil : images.map(\.id)
                 draft.files = files.isEmpty ? nil : files.map { DraftFile(id: $0.id, name: $0.name) }
             }
-            .task(id: draft.account) { await loadContext() }
+            .task(id: contextKey) { await loadContext() }
+            .task(id: "\(draft.id)|\(scenePhase == .active)") {
+                guard scenePhase == .active, draft.revision?.draftId != nil else { return }
+                while !Task.isCancelled {
+                    do { try await Task.sleep(for: DraftPolling.interval) } catch { return }
+                    await checkForRemoteUpdate()
+                }
+            }
+            .onChange(of: scenePhase) { old, new in
+                if new == .active, old != .active {
+                    Task { await checkForRemoteUpdate(checkSameUIDDigest: true) }
+                }
+            }
+            .onChange(of: newer != nil) { _, hasConflict in
+                guard hasConflict else { return }
+                scrollPosition.scrollTo(edge: .top)
+                AccessibilityNotification.Announcement("A newer draft was saved. Choose which version to keep.").post()
+            }
+            .onChange(of: updateNotice) { _, notice in
+                if let notice { AccessibilityNotification.Announcement(notice).post() }
+            }
         }
+    }
+
+    private var contextKey: String {
+        "\(draft.account)|\(draft.revision?.ref.id ?? "")|\(draft.revision?.digest ?? "")"
     }
 
     private var headers: some View {
@@ -263,9 +347,44 @@ struct ComposerView: View {
         }
     }
 
+    private func checkForRemoteUpdate(checkSameUIDDigest: Bool = false) async {
+        guard !saving, !checkingUpdate, attachment == nil,
+              let old = draft.revision, let id = old.draftId else { return }
+        checkingUpdate = true
+        defer { checkingUpdate = false }
+        let target: MessageRef
+        switch await store.checkLatestRevision(for: old.ref, draftId: id) {
+        case .updated(let latest): target = latest
+        case .current:
+            guard checkSameUIDDigest else { return }
+            target = old.ref
+        }
+        guard checkSameUIDDigest || newer?.preview.ref != target else { return }
+        do {
+            let preview: DraftPreview = try await store.api.get("/api/draft-preview", query: target.query)
+            guard !Task.isCancelled, !saving, draft.revision?.ref == old.ref, draft.revision?.digest == old.digest,
+                  preview.ref != old.ref || preview.digest != old.digest else { return }
+            if !draft.hasLocalTextEdits {
+                applyLatestRevision(preview, replaceText: true)
+                newer = nil
+                updateNotice = "Updated to the latest version."
+            } else {
+                updateNotice = nil
+                newer = NewerRevision(preview: preview, pendingReview: nil)
+            }
+        } catch {
+            // Transient fetch failure during background check: keep current edits untouched.
+        }
+    }
+
     private func save(review: Bool) async {
         guard !saving else { return }
         focus = nil; bodyFocused = false; saving = true; error = nil
+        if newer != nil, draft.revision?.draftId != nil {
+            saving = false
+            await followNewerRevision(review: review)
+            return
+        }
         var follow = false
         do {
             let result = try await store.saveDraft(draft)
@@ -302,8 +421,8 @@ struct ComposerView: View {
                 return
             }
             let preview: DraftPreview = try await store.api.get("/api/draft-preview", query: latest.query)
-            let found = NewerRevision(preview: preview, review: review)
-            if sameText(as: preview) { await rebase(onto: found, keepLatestText: false) } else { newer = found }
+            let found = NewerRevision(preview: preview, pendingReview: review)
+            if draft.matches(preview) { await rebase(onto: found, keepLatestText: false) } else { newer = found }
         } catch {
             self.error = "This draft was updated somewhere else and its latest version couldn’t be opened: "
                 + store.friendly(error) + " Your changes are still saved on this iPhone."
@@ -314,10 +433,11 @@ struct ComposerView: View {
     /// stuck on screen when the save that follows closes it.
     private func newerRevisionChoice(_ found: NewerRevision) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            Label("This draft was updated somewhere else", systemImage: "arrow.triangle.2.circlepath")
+            Label("A newer draft was saved", systemImage: "exclamationmark.triangle.fill")
                 .font(.subheadline.weight(.semibold))
-            Text(photos.isEmpty ? "Which text should the latest version keep?"
-                 : "Your photos and files go onto the latest version. Which text should it keep?")
+            Text(photos.isEmpty
+                 ? "Choose which recipients, subject and message to keep."
+                 : "Choose which recipients, subject and message to keep. Your added photos and files stay attached either way.")
                 .font(.subheadline).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             ViewThatFits(in: .horizontal) {
@@ -327,36 +447,32 @@ struct ComposerView: View {
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.accentColor.opacity(0.1), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .padding(.horizontal, 16).padding(.vertical, 12)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("newerRevisionChoice")
     }
 
     @ViewBuilder private func choiceButtons(_ found: NewerRevision) -> some View {
-        Button("Keep the latest text") { Task { await rebase(onto: found, keepLatestText: true) } }
-            .buttonStyle(.borderedProminent).disabled(saving)
+        Button("Use newer version") { Task { await rebase(onto: found, keepLatestText: true) } }
+            .buttonStyle(.bordered).disabled(saving)
             .accessibilityIdentifier("keepLatestText")
-        Button("Use my text") { Task { await rebase(onto: found, keepLatestText: false) } }
+            .accessibilityHint("Replaces your recipients, subject and message on this iPhone.")
+        Button("Keep my edits") { Task { await rebase(onto: found, keepLatestText: false) } }
             .buttonStyle(.bordered).disabled(saving)
             .accessibilityIdentifier("useMyText")
+            .accessibilityHint("Uses your recipients, subject and message when saving.")
     }
 
-    private func sameText(as preview: DraftPreview) -> Bool {
-        func set(_ raw: String) -> Set<String> { Set(LocalDraft.addresses(raw).map { $0.lowercased() }) }
-        func set(_ list: [MailAddress]) -> Set<String> { Set(list.map { $0.email.lowercased() }) }
-        let trim = { (s: String) in s.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "\r\n", with: "\n") }
-        return set(draft.to) == set(preview.to) && set(draft.cc) == set(preview.cc) && set(draft.bcc ?? "") == set(preview.bcc)
-            && trim(draft.subject) == trim(preview.subject) && trim(draft.body) == trim(preview.editText ?? "")
-    }
-
-    private func rebase(onto found: NewerRevision, keepLatestText: Bool) async {
+    private func applyLatestRevision(_ p: DraftPreview, replaceText: Bool) {
         guard let old = draft.revision else { return }
-        let p = found.preview
         var next = draft
-        next.revision = DraftRevision(ref: p.ref, digest: p.digest, from: p.from.email,
-                                      attachments: p.attachments, draftId: p.draftId ?? old.draftId)
-        if keepLatestText {
+        next.revision = DraftRevision(
+            ref: p.ref, digest: p.digest, from: p.from.email,
+            attachments: p.attachments, draftId: p.draftId ?? old.draftId,
+            baseline: DraftBaseline(preview: p)
+        )
+        if replaceText {
             next.to = p.to.map(\.email).joined(separator: ", ")
             next.cc = p.cc.map(\.email).joined(separator: ", ")
             next.bcc = p.bcc.map(\.email).joined(separator: ", ")
@@ -364,51 +480,102 @@ struct ComposerView: View {
             next.body = p.editText ?? ""
             showCopies = !next.cc.isEmpty || !(next.bcc ?? "").isEmpty
         }
-        newer = nil
         store.moveEdit(from: old.ref, to: next)
         draft = next
-        await save(review: found.review)
+    }
+
+    private func rebase(onto found: NewerRevision, keepLatestText: Bool) async {
+        applyLatestRevision(found.preview, replaceText: keepLatestText)
+        newer = nil
+        if let review = found.pendingReview {
+            await save(review: review)
+        } else {
+            updateNotice = keepLatestText ? "Updated to the latest version." : "Kept your edits on top of the latest version."
+        }
     }
 }
 
 struct ReviewView: View {
     let store: MailStore
     let ref: MessageRef
+    var initialDraftId: String? = nil
     var embedded = false
+    @State private var activeRef: MessageRef
+    @State private var activeDraftId: String?
     @State private var preview: DraftPreview?
     @State private var html: String?
     @State private var height: CGFloat = 240
     @State private var error: String?
+    @State private var updateNotice: String?
+    @State private var scrollPosition = ScrollPosition()
+    @State private var updateRequiresReview = false
     @State private var loading = true
+    @State private var refreshing = false
     @State private var sending = false
     @State private var attempted = false
     @State private var confirm = false
+    @State private var confirmingPreview: DraftPreview?
     @State private var schedule = false
     @State private var scheduled = false
     @State private var attachment: DraftAttachment?
     @State private var reviewExpired = false
     @State private var currentSchedule: ScheduledSend?
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
+
+    init(store: MailStore, ref: MessageRef, initialDraftId: String? = nil, embedded: Bool = false) {
+        self.store = store
+        self.ref = ref
+        self.initialDraftId = initialDraftId
+        self.embedded = embedded
+        _activeRef = State(initialValue: ref)
+        _activeDraftId = State(initialValue: initialDraftId)
+    }
+
     var body: some View {
         Group {
             if embedded { content }
             else { NavigationStack { content.toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() }.disabled(sending) } } } }
         }
-        .task(id: ref) { await load() }
-        .sheet(isPresented: $schedule, onDismiss: { Task { await load() } }) {
+        .task(id: ref) {
+            activeRef = ref
+            activeDraftId = initialDraftId
+            updateNotice = nil
+            updateRequiresReview = false
+            await load(target: ref, followLink: true)
+        }
+        .task(id: "\(ref.id)|\(scenePhase == .active)") {
+            guard scenePhase == .active else { return }
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: DraftPolling.interval) } catch { return }
+                await checkForUpdate(checkSameUIDDigest: false)
+            }
+        }
+        .onChange(of: scenePhase) { old, new in
+            if new == .active, old != .active {
+                Task { await checkForUpdate(checkSameUIDDigest: true) }
+            }
+        }
+        .sheet(isPresented: $schedule, onDismiss: { Task { await load(followLink: true) } }) {
             if let preview {
                 ScheduleSendView(store: store, preview: preview) {
                     schedule = false; attempted = true
                 }
             }
         }
-        .sheet(isPresented: $scheduled, onDismiss: { Task { await load() } }) { ScheduledSendsView(store: store) }
+        .sheet(isPresented: $scheduled, onDismiss: { Task { await load(followLink: true) } }) { ScheduledSendsView(store: store) }
         .sheet(item: $attachment) { item in
             AttachmentView(api: store.api, source: .draft(item)) { failure in
                 attachment = nil
                 switch failure {
                 case .draftUnavailable:
-                    Task { await store.refreshAfterMissingDraft(item.ref) }
+                    Task {
+                        if case .updated(let latest) = await store.checkLatestRevision(for: item.ref, draftId: activeDraftId ?? preview?.draftId) {
+                            await refreshToLatest(latest, reason: "Updated to the latest version of this draft.", requiresReview: false)
+                        } else {
+                            await store.refreshAfterMissingDraft(item.ref, presented: ref)
+                        }
+                    }
                 default:
                     reviewExpired = true
                     error = store.friendly(failure)
@@ -419,6 +586,12 @@ struct ReviewView: View {
     private var content: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
+                if let updateNotice {
+                    DraftUpdateBanner(message: updateNotice, requiresReview: updateRequiresReview) {
+                        self.updateNotice = nil
+                    }
+                    .padding(.horizontal, 20)
+                }
                 if let preview {
                     VStack(alignment: .leading, spacing: 16) {
                         Text(preview.subject.isEmpty ? "(no subject)" : preview.subject).font(.title2.bold()).textSelection(.enabled)
@@ -430,7 +603,7 @@ struct ReviewView: View {
                         if reviewExpired, let error {
                             Label(error, systemImage: "exclamationmark.circle").foregroundStyle(.red)
                                 .accessibilityIdentifier("sendError")
-                            Button("Refresh review") { Task { await load() } }
+                            Button("Refresh review") { Task { await load(followLink: true) } }
                         }
                         if let editable = preview.editText, currentSchedule == nil {
                             Button("Edit draft", systemImage: "square.and.pencil") {
@@ -446,11 +619,12 @@ struct ReviewView: View {
                                     subject: preview.subject, body: editable,
                                     revision: .init(ref: preview.ref, digest: preview.digest,
                                                     from: preview.from.email, attachments: preview.attachments,
-                                                    draftId: preview.draftId),
+                                                    draftId: preview.draftId ?? activeDraftId,
+                                                    baseline: DraftBaseline(preview: preview)),
                                     bcc: preview.bcc.map(\.email).joined(separator: ", ")
                                 ))
                             }
-                            .disabled(reviewExpired || loading || sending || attempted)
+                            .disabled(reviewExpired || loading || refreshing || sending || attempted)
                             .accessibilityIdentifier("editReviewedDraft")
                         }
                         if !preview.attachments.isEmpty {
@@ -462,7 +636,7 @@ struct ReviewView: View {
                                     )
                                     Button { attachment = item } label: { AttachmentTile(name: item.name) }
                                         .buttonStyle(.plain)
-                                        .disabled(reviewExpired || loading || sending)
+                                        .disabled(reviewExpired || loading || refreshing || sending)
                                         .accessibilityLabel(item.name)
                                         .accessibilityHint("Preview this attachment")
                                         .accessibilityIdentifier("reviewAttachment-\(index)")
@@ -486,17 +660,19 @@ struct ReviewView: View {
                 if let error, !reviewExpired {
                     VStack(alignment: .leading, spacing: 12) {
                         Label(error, systemImage: "exclamationmark.circle").foregroundStyle(.red).accessibilityIdentifier("sendError")
-                        Button("Refresh review") { Task { await load() } }.disabled(sending)
+                        Button("Refresh review") { Task { await load(followLink: true) } }.disabled(sending)
                     }.padding(20)
                 }
             }.padding(.vertical, 20)
         }
+        .scrollPosition($scrollPosition)
+        .sensoryFeedback(.warning, trigger: updateRequiresReview) { _, requiresReview in requiresReview }
         .navigationTitle("Review before sending").navigationBarTitleDisplayMode(.inline)
         .safeAreaInset(edge: .bottom) {
             HStack {
                 Spacer(minLength: 0)
                 HStack(spacing: 0) {
-                    Button { confirm = true } label: {
+                    Button(action: confirmSend) {
                         ZStack {
                             if sending { ProgressView() }
                             else { Image(systemName: "paperplane.fill").font(.title3) }
@@ -508,7 +684,7 @@ struct ReviewView: View {
                     .accessibilityIdentifier("sendReviewedDraft")
                     Divider().frame(height: 20).padding(.horizontal, 4)
                     Menu {
-                        Button("Send now", systemImage: "paperplane") { confirm = true }.disabled(!canSend)
+                        Button("Send now", systemImage: "paperplane", action: confirmSend).disabled(!canSend)
                         Button("Schedule send…", systemImage: "clock") { schedule = true }.disabled(!canSend)
                         Button("Scheduled sends", systemImage: "clock.arrow.circlepath") { scheduled = true }
                     } label: {
@@ -521,20 +697,27 @@ struct ReviewView: View {
             }.padding(.horizontal, 16).padding(.vertical, 8)
         }
         .interactiveDismissDisabled(sending)
-        .confirmationDialog("Send this reviewed draft?", isPresented: $confirm, titleVisibility: .visible) {
-            Button("Send now") { Task { await send() } }.accessibilityIdentifier("confirmSend")
+        .confirmationDialog(updateRequiresReview ? "Send this updated draft?" : "Send this reviewed draft?",
+                            isPresented: $confirm, titleVisibility: .visible, presenting: confirmingPreview) { approved in
+            Button("Send now") { Task { await send(approved) } }.accessibilityIdentifier("confirmSend")
             Button("Cancel", role: .cancel) { }
-        } message: {
-            if let preview { Text("From \(preview.from.email) to \(preview.to.count + preview.cc.count + preview.bcc.count) recipients, including \(preview.bcc.count) Bcc. This sends immediately.") }
+        } message: { approved in
+            Text("From \(approved.from.email) to \(approved.to.count + approved.cc.count + approved.bcc.count) recipients, including \(approved.bcc.count) Bcc. This sends immediately.")
         }
     }
-    private var canSend: Bool { !loading && !sending && !attempted && !reviewExpired && currentSchedule == nil && preview?.sendable == true && html != nil }
+    private var canSend: Bool { !loading && !refreshing && !sending && !attempted && !reviewExpired && currentSchedule == nil && preview?.sendable == true && html != nil }
+    private func confirmSend() {
+        guard canSend, let preview else { return }
+        confirmingPreview = preview
+        confirm = true
+    }
     private func openEditor(_ draft: LocalDraft) {
         guard store.composer == nil else { return }
         if store.review == nil {
             store.composer = draft
         } else {
             store.review = nil
+            store.clearLinkedReview()
             Task { @MainActor in
                 try? await Task.sleep(for: .milliseconds(400))
                 if store.composer == nil { store.composer = draft }
@@ -542,33 +725,142 @@ struct ReviewView: View {
         }
     }
 
-    private func load() async {
+    private func load(target: MessageRef? = nil, followLink: Bool = true) async {
         loading = true; error = nil; html = nil; preview = nil; attempted = false; reviewExpired = false; currentSchedule = nil
         defer { loading = false }
+        var destination = target ?? activeRef
+        if followLink, case .updated(let latest) = await store.checkLatestRevision(for: destination, draftId: activeDraftId) {
+            destination = latest
+        }
         do {
-            let p: DraftPreview = try await store.api.get("/api/draft-preview", query: ref.query)
+            let p: DraftPreview = try await store.api.get("/api/draft-preview", query: destination.query)
             let body = try await store.api.html("/api/draft-body", query: p.ref.query + [.init(name: "digest", value: p.digest)])
             let queue: [ScheduledSend] = try await store.api.get("/api/scheduled")
             guard !Task.isCancelled else { return }
+            activeRef = p.ref
+            if let id = p.draftId { activeDraftId = id }
             preview = p; html = body; currentSchedule = queue.first { $0.ref == p.ref && $0.active }
         } catch MailError.draftUnavailable {
             guard !Task.isCancelled else { return }
-            await store.refreshAfterMissingDraft(ref)
+            if followLink, case .updated(let latest) = await store.checkLatestRevision(for: destination, draftId: activeDraftId) {
+                await load(target: latest, followLink: false)
+            } else {
+                await store.refreshAfterMissingDraft(destination, presented: ref)
+            }
         } catch { if !Task.isCancelled { self.error = store.friendly(error) } }
     }
-    private func send() async {
-        guard canSend, let preview else { return }
+
+    private func checkForUpdate(checkSameUIDDigest: Bool) async {
+        guard !loading, !refreshing, !sending, !schedule, !scheduled, attachment == nil,
+              let currentPreview = preview else { return }
+        let currentRef = activeRef
+        let currentDraftId = activeDraftId ?? currentPreview.draftId
+        let revision = await store.checkLatestRevision(for: currentRef, draftId: currentDraftId)
+        guard !Task.isCancelled, !loading, !refreshing, !sending, !schedule, !scheduled, attachment == nil,
+              activeRef == currentRef, preview?.digest == currentPreview.digest else { return }
+        if case .updated(let latest) = revision {
+            await refreshToLatest(latest, reason: "Updated to the latest version of this draft.", requiresReview: false)
+            return
+        }
+        guard checkSameUIDDigest else { return }
+        refreshing = true
+        var followedLatest: MessageRef?
+        var shouldClearMissing = false
+        do {
+            let p: DraftPreview = try await store.api.get("/api/draft-preview", query: currentRef.query)
+            guard !Task.isCancelled, activeRef == currentRef else { refreshing = false; return }
+            if let id = p.draftId { activeDraftId = id }
+            if p.digest != currentPreview.digest {
+                let body = try await store.api.html("/api/draft-body", query: p.ref.query + [.init(name: "digest", value: p.digest)])
+                let queue: [ScheduledSend] = try await store.api.get("/api/scheduled")
+                guard !Task.isCancelled, activeRef == currentRef else { refreshing = false; return }
+                confirm = false
+                preview = p; html = body; height = 240
+                currentSchedule = queue.first { $0.ref == p.ref && $0.active }
+                error = nil; reviewExpired = false; attempted = false
+                announceRevisionUpdate("Updated to the latest version of this draft.", requiresReview: false)
+            }
+        } catch MailError.draftUnavailable {
+            guard !Task.isCancelled, activeRef == currentRef else { refreshing = false; return }
+            if case .updated(let latest) = await store.checkLatestRevision(for: currentRef, draftId: activeDraftId ?? currentDraftId) {
+                followedLatest = latest
+            } else {
+                shouldClearMissing = true
+            }
+        } catch {
+            // Transient network error while checking in the background: keep current review intact.
+        }
+        refreshing = false
+        if let followedLatest {
+            await refreshToLatest(followedLatest, reason: "Updated to the latest version of this draft.", requiresReview: false)
+        } else if shouldClearMissing {
+            await store.refreshAfterMissingDraft(currentRef, presented: ref)
+        }
+    }
+
+    private func refreshToLatest(_ latest: MessageRef, reason: String, requiresReview: Bool) async {
+        guard !refreshing else { return }
+        refreshing = true
+        defer { refreshing = false }
+        confirm = false
+        let previousRef = activeRef
+        do {
+            let p: DraftPreview = try await store.api.get("/api/draft-preview", query: latest.query)
+            let body = try await store.api.html("/api/draft-body", query: p.ref.query + [.init(name: "digest", value: p.digest)])
+            let queue: [ScheduledSend] = try await store.api.get("/api/scheduled")
+            guard !Task.isCancelled else { return }
+            activeRef = p.ref
+            if let id = p.draftId { activeDraftId = id }
+            preview = p; html = body; height = 240
+            currentSchedule = queue.first { $0.ref == p.ref && $0.active }
+            error = nil; reviewExpired = false; attempted = false
+            announceRevisionUpdate(reason, requiresReview: requiresReview)
+            if previousRef != p.ref {
+                Task { await store.load() }
+            }
+        } catch {
+            guard !Task.isCancelled else { return }
+            if requiresReview {
+                reviewExpired = true
+                self.error = "This draft was updated. Refresh to review the new version before sending."
+            }
+        }
+    }
+
+    private func announceRevisionUpdate(_ message: String, requiresReview: Bool) {
+        updateNotice = message
+        updateRequiresReview = requiresReview
+        scrollPosition.scrollTo(edge: .top)
+        AccessibilityNotification.Announcement(message).post()
+    }
+
+    private func send(_ preview: DraftPreview) async {
+        guard canSend, self.preview?.ref == preview.ref, self.preview?.digest == preview.digest else { return }
         sending = true; attempted = true; error = nil
         defer { sending = false }
         do {
-            var body = preview.ref.payload; body["digest"] = preview.digest
-            let result: SendResult = try await store.api.post("/api/send", body: body)
-            if result.draftRemoved { store.removeCachedDraft(preview.ref) }
-            store.review = nil; store.selected = nil
-            dismiss(); store.notice = result.draftRemoved ? "Sent." : result.note ?? "Sent. Check Drafts on the Mac for the remaining copy."
-            await store.load()
-        } catch MailError.draftUnavailable {
-            await store.refreshAfterMissingDraft(preview.ref)
+            let outcome = try await store.sendReviewedDraft(preview, draftId: activeDraftId)
+            switch outcome {
+            case .sent(let result):
+                if result.draftRemoved {
+                    store.removeCachedDraft(preview.ref)
+                }
+                store.review = nil; store.clearLinkedReview()
+                if store.selected == preview.ref || store.selected == ref { store.selected = nil }
+                dismiss(); store.notice = result.draftRemoved ? "Sent." : result.note ?? "Sent. Check Drafts on the Mac for the remaining copy."
+                await store.load()
+            case .superseded(let latest):
+                await refreshToLatest(
+                    latest,
+                    reason: "This draft was updated. Review the new version before sending.",
+                    requiresReview: true
+                )
+            case .missing:
+                await store.refreshAfterMissingDraft(preview.ref, presented: ref)
+            }
+        } catch MailError.reviewExpired {
+            reviewExpired = true
+            self.error = "This draft was updated. Review the new version before sending."
         } catch {
             // Never silently retry a send: a dropped reply may follow successful SMTP.
             self.error = store.friendly(error) + " Check Sent before trying again. Refresh the review to continue."

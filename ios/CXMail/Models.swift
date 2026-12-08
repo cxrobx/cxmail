@@ -134,7 +134,7 @@ struct DraftPreview: Decodable {
 
 struct DraftResult: Decodable { var ok: Bool; var result: String?; var draft: MessageRef? }
 struct ComposeContext: Decodable { var from: String; var html: String? }
-struct SendResult: Decodable { var ok: Bool; var draftRemoved: Bool; var note: String? }
+struct SendResult: Decodable, Equatable { var ok: Bool; var draftRemoved: Bool; var note: String? }
 struct ScheduledSend: Decodable, Identifiable {
     var id: Int
     var account: String
@@ -175,6 +175,28 @@ enum NeedsYouLane: String, CaseIterable, Identifiable, Codable {
     var title: String { self == .needsResponse ? "Needs my response" : "Waiting on them" }
 }
 
+/// Text snapshot captured when a saved draft is opened in the composer, so a live
+/// remote revision knows whether the user has unsaved local edits.
+struct DraftBaseline: Codable, Equatable {
+    var to: String
+    var cc: String
+    var bcc: String
+    var subject: String
+    var body: String
+
+    init(to: String, cc: String, bcc: String, subject: String, body: String) {
+        self.to = to; self.cc = cc; self.bcc = bcc; self.subject = subject; self.body = body
+    }
+
+    init(preview: DraftPreview) {
+        self.to = preview.to.map(\.email).joined(separator: ", ")
+        self.cc = preview.cc.map(\.email).joined(separator: ", ")
+        self.bcc = preview.bcc.map(\.email).joined(separator: ", ")
+        self.subject = preview.subject
+        self.body = preview.editText ?? ""
+    }
+}
+
 struct DraftRevision: Codable, Equatable {
     var ref: MessageRef
     var digest: String
@@ -182,6 +204,8 @@ struct DraftRevision: Codable, Equatable {
     var attachments: [String]
     /// Lets a save follow the draft when another client saved a newer revision.
     var draftId: String? = nil
+    /// Original fields from this revision; nil on older recovered edits (conservatively treated as edited).
+    var baseline: DraftBaseline? = nil
 }
 
 /// A file attached on the phone; its bytes live beside draft.json by id.
@@ -204,6 +228,28 @@ struct LocalDraft: Codable, Equatable, Identifiable {
     var hasContent: Bool { !to.isEmpty || !subject.isEmpty || !body.isEmpty || !(photos ?? []).isEmpty || !(files ?? []).isEmpty }
     static func addresses(_ raw: String) -> [String] {
         raw.split(whereSeparator: { $0 == "," || $0 == ";" || $0.isWhitespace }).map(String.init)
+    }
+    private static func normalizedAddresses(_ raw: String) -> Set<String> {
+        Set(addresses(raw).map { $0.lowercased() })
+    }
+    private static func normalizedText(_ raw: String) -> String {
+        raw.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "\r\n", with: "\n")
+    }
+    func matches(_ preview: DraftPreview) -> Bool {
+        Self.normalizedAddresses(to) == Set(preview.to.map { $0.email.lowercased() })
+            && Self.normalizedAddresses(cc) == Set(preview.cc.map { $0.email.lowercased() })
+            && Self.normalizedAddresses(bcc ?? "") == Set(preview.bcc.map { $0.email.lowercased() })
+            && Self.normalizedText(subject) == Self.normalizedText(preview.subject)
+            && Self.normalizedText(body) == Self.normalizedText(preview.editText ?? "")
+    }
+    /// True when the person edited recipients, subject, or body relative to the opened revision.
+    var hasLocalTextEdits: Bool {
+        guard let baseline = revision?.baseline else { return true }
+        return Self.normalizedAddresses(to) != Self.normalizedAddresses(baseline.to)
+            || Self.normalizedAddresses(cc) != Self.normalizedAddresses(baseline.cc)
+            || Self.normalizedAddresses(bcc ?? "") != Self.normalizedAddresses(baseline.bcc)
+            || subject != baseline.subject
+            || body != baseline.body
     }
     var valid: Bool {
         let recipients = Self.addresses(to)

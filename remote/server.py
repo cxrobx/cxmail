@@ -2068,9 +2068,23 @@ class Handler(BaseHTTPRequestHandler):
             if url.path in ("/api/send", '/api/schedule'):
                 ref = (str(data.get("account", "")), str(data.get("folder", "")), int(data.get("uid")))
                 digest = str(data.get("digest", ""))
+                draft_id = data.get("draft_id")
                 if not ref[0] or not ref[1] or ref[2] <= 0 or not re.fullmatch('[a-fA-F0-9]{64}', digest):
                     return self._err(400, "account, folder, uid and the reviewed digest are required")
+                if draft_id is not None and (not isinstance(draft_id, str) or not DRAFT_ID.fullmatch(draft_id)):
+                    return self._err(400, "invalid draft_id")
                 with db() as c:
+                    if draft_id:
+                        try:
+                            latest = resolve_draft_link(c, draft_id)
+                        except ValueError as e:
+                            return self._send(409, {"error": str(e), "code": "review_expired"})
+                        if latest is not None and (latest["account"], latest["folder"], latest["uid"]) != ref:
+                            PREVIEWS.discard(ref)
+                            return self._send(409, {
+                                "error": "This draft was updated. Review the new version before sending.",
+                                "code": "review_expired",
+                            })
                     token = draft_cache_token(c, ref)
                 try:
                     queue = schedules()

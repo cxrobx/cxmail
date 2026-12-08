@@ -1082,6 +1082,44 @@ class Api(unittest.TestCase):
         self.assertEqual(self.req("/api/send", {"account": "a1", "folder": "[Gmail]/Drafts", "uid": 3, "digest": DIGEST},
                                   headers={"X-CXMail-Remote": "0"})[0], 400)
 
+    def test_send_and_schedule_refuse_superseded_draft_id(self):
+        draft_id = "06ce136f-bdec-4892-83f4-1f3db9810584"
+        send_at = (dt.datetime.now(dt.timezone.utc) + dt.timedelta(hours=1)).isoformat()
+        with sqlite3.connect(FIXTURE) as c:
+            c.execute("INSERT OR REPLACE INTO drafts VALUES (?,?,?,?,?)", (draft_id, "a1", "[Gmail]/Drafts", 4, 100))
+        try:
+            # UID 3 still exists with matching DIGEST, yet draft_id already moved to UID 4.
+            code, _, raw = self.req("/api/send", {
+                "account": "a1", "folder": "[Gmail]/Drafts", "uid": 3, "digest": DIGEST, "draft_id": draft_id,
+            })
+            self.assertEqual(code, 409)
+            body = json.loads(raw)
+            self.assertEqual(body["code"], "review_expired")
+            self.assertIn("updated", body["error"].lower())
+
+            code, _, raw = self.req("/api/schedule", {
+                "account": "a1", "folder": "[Gmail]/Drafts", "uid": 3, "digest": DIGEST,
+                "draft_id": draft_id, "send_at": send_at,
+            })
+            self.assertEqual(code, 409)
+            self.assertEqual(json.loads(raw)["code"], "review_expired")
+            self.assertEqual(self.j("/api/scheduled"), [])
+
+            # Malformed draft_id is rejected before touching IMAP.
+            self.assertEqual(self.req("/api/send", {
+                "account": "a1", "folder": "[Gmail]/Drafts", "uid": 3, "digest": DIGEST, "draft_id": "not-a-uuid",
+            })[0], 400)
+
+            # Once draft_id matches UID 3, sending succeeds normally.
+            with sqlite3.connect(FIXTURE) as c:
+                c.execute("UPDATE drafts SET current_uid=3 WHERE draft_id=?", (draft_id,))
+            self.assertTrue(self.j("/api/send", body={
+                "account": "a1", "folder": "[Gmail]/Drafts", "uid": 3, "digest": DIGEST, "draft_id": draft_id,
+            })["ok"])
+        finally:
+            with sqlite3.connect(FIXTURE) as c:
+                c.execute("DELETE FROM drafts WHERE draft_id=?", (draft_id,))
+
     def test_schedule_review_idempotency_cancel_and_send_now_guard(self):
         body = {'account': 'a1', 'folder': '[Gmail]/Drafts', 'uid': 3, 'digest': DIGEST,
                 'send_at': (dt.datetime.now(dt.timezone.utc) + dt.timedelta(hours=1)).isoformat()}

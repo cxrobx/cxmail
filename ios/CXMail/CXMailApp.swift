@@ -13,7 +13,7 @@ struct CXMailApp: App {
         let cache = fixture ? MailCache(directory: FileManager.default.temporaryDirectory.appendingPathComponent("cxmail-ui-fixture")) : MailCache()
         #if DEBUG
         if fixture && ProcessInfo.processInfo.arguments.contains("--reset") {
-            cache.remove("mail.json"); cache.remove("mail-v2.json"); cache.remove("draft.json")
+            cache.remove("mail.json"); cache.remove("mail-v2.json"); cache.remove("draft.json"); cache.remove("draft-edits.json")
             UserDefaults.standard.removeObject(forKey: DuoLayout.inboxFractionStorageKey)
             UserDefaults.standard.removeObject(forKey: MailStore.accountTabStorageKey(fixture: true))
             UserDefaults.standard.removeObject(forKey: MailStore.accountFolderStorageKey(fixture: true))

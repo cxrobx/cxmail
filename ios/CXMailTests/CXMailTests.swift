@@ -616,4 +616,90 @@ final class CXMailTests: XCTestCase {
         XCTAssertNil(store.chatSeed)
         XCTAssertEqual(store.chatContextScope, .currentEmail, "Opening the inbox must not silently select mailbox-wide context")
     }
+
+    func testDraftLinkRetainsDraftIdAndFollowsReplacedRevision() async {
+        Fixtures.draftLinkUID = 20
+        defer { Fixtures.draftLinkUID = 20 }
+        let store = MailStore(api: api(), cache: cache())
+        store.receiveDraftLink(URL(string: "cxmail://draft/\(linkID)")!)
+        await store.resolvePendingDraftLink()
+        let v1 = MessageRef(account: "work", folder: "Drafts", uid: 20)
+        XCTAssertEqual(store.review, v1)
+        XCTAssertEqual(store.linkedDraftId, linkID)
+        let same = await store.checkLatestRevision(for: v1, draftId: store.linkedDraftId)
+        XCTAssertEqual(same, .current)
+
+        Fixtures.draftLinkUID = 21
+        let updated = await store.checkLatestRevision(for: v1, draftId: store.linkedDraftId)
+        XCTAssertEqual(updated, .updated(MessageRef(account: "work", folder: "Drafts", uid: 21)))
+        let noId = await store.checkLatestRevision(for: v1, draftId: nil)
+        XCTAssertEqual(noId, .current, "Never guess replacements without a draft_id")
+
+        // If the followed revision is later deleted, refreshAfterMissingDraft still clears the sheet.
+        await store.refreshAfterMissingDraft(MessageRef(account: "work", folder: "Drafts", uid: 21), presented: v1)
+        XCTAssertNil(store.review)
+        XCTAssertNil(store.linkedReview)
+        XCTAssertNil(store.linkedDraftId)
+        XCTAssertEqual(store.notice, MailStore.linkedDraftGoneNotice)
+    }
+
+    func testSendReviewedDraftRefusesStaleRevisionWithoutSending() async throws {
+        Fixtures.draftLinkUID = 20
+        Fixtures.sentUIDs = []
+        Fixtures.sendError = nil
+        defer { Fixtures.draftLinkUID = 20; Fixtures.sentUIDs = []; Fixtures.sendError = nil }
+        let store = MailStore(api: api(), cache: cache())
+        let preview: DraftPreview = try await store.api.get("/api/draft-preview", query: MessageRef(account: "work", folder: "Drafts", uid: 20).query)
+
+        // Draft is replaced (UID 20 -> 21) while the review screen is still showing UID 20.
+        Fixtures.draftLinkUID = 21
+        let outcome = try await store.sendReviewedDraft(preview, draftId: preview.draftId)
+        XCTAssertEqual(outcome, .superseded(MessageRef(account: "work", folder: "Drafts", uid: 21)))
+        XCTAssertTrue(Fixtures.sentUIDs.isEmpty, "Stale revision 20 must never be posted to /api/send")
+
+        // Server-side 409 review_expired without a newer link still blocks send cleanly.
+        Fixtures.draftLinkUID = 20
+        Fixtures.sendError = MailError.reviewExpired
+        do {
+            _ = try await store.sendReviewedDraft(preview, draftId: preview.draftId)
+            XCTFail("Expected reviewExpired")
+        } catch MailError.reviewExpired {
+            XCTAssertTrue(Fixtures.sentUIDs.isEmpty)
+        }
+
+        // Once reviewing the current UID, sending succeeds.
+        Fixtures.sendError = nil
+        let sentOutcome = try await store.sendReviewedDraft(preview, draftId: preview.draftId)
+        XCTAssertEqual(sentOutcome, .sent(SendResult(ok: true, draftRemoved: true, note: nil)))
+        XCTAssertEqual(Fixtures.sentUIDs, [20])
+    }
+
+    func testLocalDraftEditDetectionProtectsUnsavedChanges() async throws {
+        let store = MailStore(api: api(), cache: cache())
+        let preview: DraftPreview = try await store.api.get("/api/draft-preview")
+        var draft = LocalDraft(
+            account: preview.accountId,
+            to: preview.to.map(\.email).joined(separator: ", "),
+            cc: preview.cc.map(\.email).joined(separator: ", "),
+            subject: preview.subject,
+            body: preview.editText ?? "",
+            revision: DraftRevision(
+                ref: preview.ref, digest: preview.digest, from: preview.from.email,
+                attachments: preview.attachments, draftId: preview.draftId,
+                baseline: DraftBaseline(preview: preview)
+            ),
+            bcc: preview.bcc.map(\.email).joined(separator: ", ")
+        )
+        XCTAssertFalse(draft.hasLocalTextEdits)
+        XCTAssertTrue(draft.matches(preview))
+
+        draft.body += "\nAdding a local note."
+        XCTAssertTrue(draft.hasLocalTextEdits)
+        XCTAssertFalse(draft.matches(preview))
+
+        // Without a baseline (legacy recovered edit), conservatively treat as edited.
+        draft.body = preview.editText ?? ""
+        draft.revision?.baseline = nil
+        XCTAssertTrue(draft.hasLocalTextEdits)
+    }
 }

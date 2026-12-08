@@ -17,6 +17,11 @@ import UIKit
     static var saved = false
     static var editedSubject: String?
     static var sent = false
+    static var sentUIDs: [Int] = []
+    static var sendError: Error? = nil
+    static var newerRevisionTriggered = false
+    static var liveDraftPolls = 0
+    static var composerContextLoads = 0
     static var revision = 0
     static var bodyRequests = 0
     static var chatStarts = 0
@@ -24,6 +29,7 @@ import UIKit
     static var lastChatImages = 0
     static var chatSentAt = Date.distantPast
     static let newerRevisionText = "Thanks, Tuesday works. Added on the Mac."
+    static let updatedDraftHTML = "<html><head><meta name='viewport' content='width=device-width,initial-scale=1'></head><body style='font:17px -apple-system;line-height:1.6;padding:20px;color:#202124;background:white'><p>Updated version 2 body from Mac.</p></body></html>"
     static var lastDraftPhotos = 0
     /// Same rule as the mini: base64 JPEG only from the phone.
     static func validPhotos(_ value: Any?) throws -> Int {
@@ -117,6 +123,7 @@ import UIKit
         switch path {
         case "/api/accounts": result = [["id": "work", "email": "me@example.com", "name": "Work", "hidden": false], ["id": "personal", "email": "personal@example.com", "name": "Personal", "hidden": false], ["id": "outreach", "email": "outreach@try.example.com", "name": "Outreach inbox", "hidden": true, "group": "Outreach"]]
         case "/api/compose-context":
+            composerContextLoads += 1
             result = ["from": q["account"] == "personal" ? "personal@example.com" : "me@example.com",
                       "html": q["account"] == "personal" ? NSNull() as Any : signature]
         case "/api/messages":
@@ -157,7 +164,14 @@ import UIKit
         case "/api/image-trust":
             imageSenderTrusted = body?["trusted"] as? Bool ?? false
             result = imagePolicy()
-        case "/api/body", "/api/draft-body": return Data((ProcessInfo.processInfo.arguments.contains("--fixed-width-email") ? fixedWidthHTML : html).utf8)
+        case "/api/body", "/api/draft-body":
+            let args = ProcessInfo.processInfo.arguments
+            if path == "/api/draft-body",
+               (args.contains("--live-draft-update") || args.contains("--stale-send-replaced")),
+               q["uid"] == "21" {
+                return Data(updatedDraftHTML.utf8)
+            }
+            return Data((args.contains("--fixed-width-email") ? fixedWidthHTML : html).utf8)
         case "/api/answer-mail":
             let scope = body?["account"] as? String ?? ""
             guard scope.isEmpty || scope == "work" else {
@@ -171,8 +185,24 @@ import UIKit
             ]
         case "/api/folders": result = [["name": "Archive", "label": "Archive", "type": "archive"], ["name": "Projects", "label": "Projects", "type": "other"]]
         case "/api/draft-link":
-            if draftLinkUnavailable || ProcessInfo.processInfo.arguments.contains("--draft-link-unavailable") { throw URLError(.notConnectedToInternet) }
-            result = ["account": "work", "folder": "Drafts", "uid": ProcessInfo.processInfo.arguments.contains("--newer-revision") ? 21 : draftLinkUID]
+            let args = ProcessInfo.processInfo.arguments
+            if draftLinkUnavailable || args.contains("--draft-link-unavailable") { throw URLError(.notConnectedToInternet) }
+            var uid = draftLinkUID
+            if args.contains("--newer-revision") {
+                uid = newerRevisionTriggered ? draftLinkUID : 20
+            } else if args.contains("--live-draft-update") {
+                if draftPreviewRequests >= 1 { liveDraftPolls += 1; uid = 21 } else { uid = 20 }
+            } else if args.contains("--composer-live-update") {
+                if composerContextLoads >= 1 {
+                    liveDraftPolls += 1
+                    uid = liveDraftPolls >= 2 ? max(draftLinkUID, 21) : 20
+                } else {
+                    uid = 20
+                }
+            } else if args.contains("--missing-draft"), missingDrafts.contains(20) {
+                uid = 21
+            }
+            result = ["account": "work", "folder": "Drafts", "uid": uid]
         case "/api/drafts":
             var draft = message(20); draft["draft"] = true; draft["folder"] = "Drafts"; draft["subject"] = "Re: A good place to pick this up"
             var drafts = [draft]
@@ -199,24 +229,44 @@ import UIKit
             saved = true
             result = ["ok": true, "draft": ["account": "work", "folder": "Drafts", "uid": 20]]
         case "/api/draft-preview":
+            let args = ProcessInfo.processInfo.arguments
             let uid = Int(q["uid"] ?? "20") ?? 20
             draftPreviewRequests += 1
-            if ProcessInfo.processInfo.arguments.contains("--missing-draft") && uid == 20 {
+            if args.contains("--missing-draft") && uid == 20 {
                 missingDrafts.insert(uid); throw MailError.draftUnavailable
             }
-            if ProcessInfo.processInfo.arguments.contains("--draft-preview-unavailable") && draftPreviewRequests == 1 { throw URLError(.timedOut) }
-            result = ["account_id": "work", "folder": "Drafts", "uid": uid, "from": ["name": "Chris", "email": "me@example.com"], "to": [["email": "jordan@example.org"]], "cc": [], "bcc": [["email": "copy@example.org"]], "subject": uid == 21 ? (editedSubject ?? "Re: A good place to pick this up") : "Re: A good place to pick this up", "plain_text": "Thanks, Tuesday works.", "edit_text": ProcessInfo.processInfo.arguments.contains("--newer-revision") && uid >= 21 ? newerRevisionText : "Thanks, Tuesday works.", "draft_id": "0c5c3b0e-1d2f-4a3b-9c4d-5e6f7a8b9c0d", "attachments": ProcessInfo.processInfo.arguments.contains("--draft-attachment-fixture") ? ["Study-planner.docx"] : [], "sendable": true, "digest": String(repeating: "a", count: 64)]
+            if args.contains("--draft-preview-unavailable") && draftPreviewRequests == 1 { throw URLError(.timedOut) }
+            let isLiveReplaced = (args.contains("--live-draft-update") || args.contains("--stale-send-replaced")) && uid >= 21
+            let isNewerText = (args.contains("--newer-revision") || args.contains("--composer-live-update")) && uid >= 21
+            let subject = isLiveReplaced ? "Updated subject from Mac" : (uid == 21 ? (editedSubject ?? "Re: A good place to pick this up") : "Re: A good place to pick this up")
+            let digest = (isLiveReplaced || (args.contains("--composer-live-update") && uid >= 21)) ? String(repeating: "b", count: 64) : String(repeating: "a", count: 64)
+            result = ["account_id": "work", "folder": "Drafts", "uid": uid, "from": ["name": "Chris", "email": "me@example.com"], "to": [["email": "jordan@example.org"]], "cc": [], "bcc": [["email": "copy@example.org"]], "subject": subject, "plain_text": isNewerText ? newerRevisionText : "Thanks, Tuesday works.", "edit_text": isNewerText ? newerRevisionText : "Thanks, Tuesday works.", "draft_id": "0c5c3b0e-1d2f-4a3b-9c4d-5e6f7a8b9c0d", "attachments": args.contains("--draft-attachment-fixture") ? ["Study-planner.docx"] : [], "sendable": true, "digest": digest]
         case "/api/draft-edit":
-            if ProcessInfo.processInfo.arguments.contains("--newer-revision") {
+            let args = ProcessInfo.processInfo.arguments
+            if args.contains("--newer-revision") {
                 // Revision 20 was replaced elsewhere by 21, whose text differs.
-                if body?["uid"] as? Int == 20 { throw MailError.draftUnavailable }
+                if body?["uid"] as? Int == 20 {
+                    newerRevisionTriggered = true
+                    draftLinkUID = 21
+                    throw MailError.draftUnavailable
+                }
                 guard body?["uid"] as? Int == 21, body?["body"] as? String == newerRevisionText else {
                     throw MailError.server("Expected the latest text on revision 21.")
                 }
                 lastDraftPhotos = try validPhotos(body?["photos"])
-                if ProcessInfo.processInfo.arguments.contains("--paste-photo") && lastDraftPhotos != 1 {
+                if args.contains("--paste-photo") && lastDraftPhotos != 1 {
                     throw MailError.server("Expected exactly one pasted photo with this draft (got \(lastDraftPhotos), files \((body?["files"] as? [Any])?.count ?? 0)).")
                 }
+                draftLinkUID = 22
+                result = ["ok": true, "draft": ["account": "work", "folder": "Drafts", "uid": 22]]
+                break
+            }
+            if args.contains("--composer-live-update") {
+                guard body?["uid"] as? Int == 21, body?["digest"] as? String == String(repeating: "b", count: 64) else {
+                    throw MailError.draftUnavailable
+                }
+                editedSubject = body?["subject"] as? String
+                draftLinkUID = 22
                 result = ["ok": true, "draft": ["account": "work", "folder": "Drafts", "uid": 22]]
                 break
             }
@@ -225,9 +275,10 @@ import UIKit
             else { throw MailError.reviewExpired }
             editedSubject = body?["subject"] as? String
             lastDraftPhotos = try validPhotos(body?["photos"])
-            if ProcessInfo.processInfo.arguments.contains("--paste-photo") && lastDraftPhotos != 1 {
+            if args.contains("--paste-photo") && lastDraftPhotos != 1 {
                 throw MailError.server("Expected exactly one pasted photo with this draft (got \(lastDraftPhotos), files \((body?["files"] as? [Any])?.count ?? 0)).")
             }
+            draftLinkUID = 21
             result = ["ok": true, "draft": ["account": "work", "folder": "Drafts", "uid": 21]]
         case "/api/message-attachment":
             guard q["account"] == "work", q["folder"] == "INBOX", q["uid"] == "10", q["index"] == "1",
@@ -252,7 +303,13 @@ import UIKit
             }
             return Data(base64Encoded: "UEsDBBQAAAAIAFl7cV10JJxTuwAAAD4BAAATAAAAW0NvbnRlbnRfVHlwZXNdLnhtbJWQuQ7CMAyGX6XKiqgRAwNquwArMPACVuq2EbkUuxxvT8o1sDHa//FZrk73SFzcnPVcq0EkrgFYD+SQyxDJZ6ULyaHkMfUQUZ+xJ1guFivQwQt5mcvUoZpqSx2OVordLa/ZBF+rRJZVsXkZJ1atMEZrNErW4eLbH8r8TShz8unhwUSeZYOCpjpcKCXTUnHEJHt0uQ6uIbXQBj26jCgn41+80HVG0zc/tcUUNDEb3ztbfhWHxn/ugOfbmgdQSwMEFAAAAAgAWXtxXWF7L0OJAAAA8gAAAAsAAABfcmVscy8ucmVsc43POw4CIRAG4KsQDrCzWlgYoLLZ1ngBAsMjLo8MGPX2UlisxsJy5p98f0accdU9ltxCrI090pqb5KH3egRoJmDSbSoV80hcoaT7GMlD1eaqPcJ+ng9AW4MrsTXZYiWnxe44uzwr/mMX56LBUzG3hLn/qPi6GLImj13yeyEL9r2eBstBCfh4Ub0AUEsDBBQAAAAIAFl7cV19AY7jgQAAAKkAAAARAAAAd29yZC9kb2N1bWVudC54bWxFzkEKwyAQBdCrSA7QCV10IVboEUpPYNQmAWccRoPN7RvTRTfvM3z4jGk6ZL9hpKo+mKjodh+WWlkDFL9EdOWSOdLRvbOgq8cpM7QsgSX7WMpKMya4juMN0K00WNP0lMPekzvSqfZVt7ArTo4oino+VHHIKRroZVdO+fQ3AP/n7BdQSwECFAMUAAAACABZe3FddCScU7sAAAA+AQAAEwAAAAAAAAAAAAAAgAEAAAAAW0NvbnRlbnRfVHlwZXNdLnhtbFBLAQIUAxQAAAAIAFl7cV1hey9DiQAAAPIAAAALAAAAAAAAAAAAAACAAewAAABfcmVscy8ucmVsc1BLAQIUAxQAAAAIAFl7cV19AY7jgQAAAKkAAAARAAAAAAAAAAAAAACAAZ4BAAB3b3JkL2RvY3VtZW50LnhtbFBLBQYAAAAAAwADALkAAABOAgAAAAA=")!
         case "/api/send":
+            if let sendError { throw sendError }
             if ProcessInfo.processInfo.arguments.contains("--stale-draft") { throw MailError.server("The draft changed after you reviewed it. Reopen it and review again.") }
+            if ProcessInfo.processInfo.arguments.contains("--stale-send-replaced"), body?["uid"] as? Int == 20 {
+                draftLinkUID = 21
+                throw MailError.reviewExpired
+            }
+            if let uid = body?["uid"] as? Int { sentUIDs.append(uid) }
             sent = true; result = ["ok": true, "draft_removed": true]
         case "/api/scheduled": result = scheduled
         case "/api/schedule":

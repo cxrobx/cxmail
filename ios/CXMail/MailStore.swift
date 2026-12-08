@@ -112,6 +112,8 @@ final class MailStore {
     /// The review a draft link opened. If that revision turns out to be gone, the
     /// Drafts-tab banner isn't visible from other tabs, so the link says why it closed.
     private(set) var linkedReview: MessageRef?
+    /// Logical draft_id from a handoff link so ReviewView can follow revisions immediately.
+    private(set) var linkedDraftId: String?
     var review: MessageRef?
     var unavailableDraft: MessageRef?
     var chatPresented = false
@@ -218,11 +220,14 @@ final class MailStore {
             }
             pendingDraftLink = nil
             // Use the root-owned review sheet; list refreshes cannot replace this reference.
-            review = ref; linkedReview = ref
+            review = ref; linkedReview = ref; linkedDraftId = id
         } catch {
             guard token == draftLinkGeneration, !Task.isCancelled else { return }
             draftLinkError = friendly(error)
         }
+    }
+    func clearLinkedReview() {
+        if review == nil { linkedReview = nil; linkedDraftId = nil }
     }
     func load(more: Bool = false) async {
         if more && (loading || loadingMore || !hasMore) { return }
@@ -548,17 +553,63 @@ final class MailStore {
         do { try cache.save(snapshot, name: "mail-v2.json") }
         catch { notice = "Mail is available now, but this phone couldn’t save an offline copy." }
     }
-    func refreshAfterMissingDraft(_ ref: MessageRef) async {
+    /// Checks whether the logical draft (`draftId`) now points to a newer IMAP revision
+    /// via the read-only SQLite `/api/draft-link` lookup. Transient failures return `.current`.
+    func checkLatestRevision(for ref: MessageRef, draftId: String?) async -> DraftRevisionCheck {
+        guard let draftId, !draftId.isEmpty else { return .current }
+        do {
+            let latest: MessageRef = try await api.get("/api/draft-link", query: [.init(name: "id", value: draftId)])
+            return latest == ref ? .current : .updated(latest)
+        } catch {
+            return .current
+        }
+    }
+    /// Sends a reviewed draft only if its `draft_id` still points to the reviewed UID.
+    /// If a newer revision exists before or during send, returns `.superseded(latest)` so
+    /// the caller refreshes and asks the user to review the new version instead of sending stale bytes.
+    func sendReviewedDraft(_ preview: DraftPreview, draftId: String?) async throws -> GuardedSendOutcome {
+        let resolvedId = preview.draftId ?? draftId
+        if let resolvedId, !resolvedId.isEmpty {
+            do {
+                let latest: MessageRef = try await api.get("/api/draft-link", query: [.init(name: "id", value: resolvedId)])
+                if latest != preview.ref { return .superseded(latest) }
+            } catch {
+                if Self.isCancellation(error) { throw error }
+                // Index lag (404) or transient lookup error falls through to /api/send, which
+                // still enforces exact UID + digest + server-side draft_id verification.
+            }
+        }
+        var body = preview.ref.payload
+        body["digest"] = preview.digest
+        if let resolvedId, !resolvedId.isEmpty { body["draft_id"] = resolvedId }
+        do {
+            let result: SendResult = try await api.post("/api/send", body: body)
+            return .sent(result)
+        } catch MailError.draftUnavailable {
+            if case .updated(let latest) = await checkLatestRevision(for: preview.ref, draftId: resolvedId) {
+                return .superseded(latest)
+            }
+            return .missing
+        } catch MailError.reviewExpired {
+            if case .updated(let latest) = await checkLatestRevision(for: preview.ref, draftId: resolvedId) {
+                return .superseded(latest)
+            }
+            throw MailError.reviewExpired
+        }
+    }
+    func refreshAfterMissingDraft(_ ref: MessageRef, presented: MessageRef? = nil) async {
         // The mini confirmed this exact server revision is gone. Invalidate
         // that revision in every saved list, keeping unrelated drafts and locally typed replies.
         removeCachedDraft(ref)
         await load()
+        let matches = { (candidate: MessageRef?) in candidate == ref || (presented != nil && candidate == presented) }
         // A different selection made during refresh belongs to the user.
-        if selected == ref { selected = nil }
-        if review == ref { review = nil }
+        if matches(selected) { selected = nil }
+        if matches(review) { review = nil }
         unavailableDraft = ref
-        if linkedReview == ref {
+        if matches(linkedReview) {
             linkedReview = nil
+            linkedDraftId = nil
             notice = Self.linkedDraftGoneNotice
         }
     }
@@ -578,4 +629,15 @@ final class MailStore {
         if error is URLError { return "Can’t reach the mini. Check Tailscale and that CXMail is running. Saved mail is still available." }
         return error.localizedDescription
     }
+}
+
+enum DraftRevisionCheck: Equatable {
+    case current
+    case updated(MessageRef)
+}
+
+enum GuardedSendOutcome: Equatable {
+    case sent(SendResult)
+    case superseded(MessageRef)
+    case missing
 }

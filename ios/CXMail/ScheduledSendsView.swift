@@ -64,12 +64,19 @@ struct ScheduleSendView: View {
         guard !saving && !attempted else { return }
         saving = true; attempted = true; error = nil
         defer { saving = false }
+        if case .updated = await store.checkLatestRevision(for: preview.ref, draftId: preview.draftId) {
+            self.error = "This draft was updated. Close Schedule send and review the new version before scheduling."
+            return
+        }
         do {
             var body = preview.ref.payload
             body["digest"] = preview.digest
             body["send_at"] = ISO8601DateFormatter().string(from: date)
+            if let draftId = preview.draftId, !draftId.isEmpty { body["draft_id"] = draftId }
             let _: ScheduledSend = try await store.api.post("/api/schedule", body: body)
             onScheduled()
+        } catch MailError.reviewExpired {
+            self.error = "This draft was updated. Close Schedule send and review the new version before scheduling."
         } catch {
             self.error = store.friendly(error) + " Check Scheduled before trying again."
         }
