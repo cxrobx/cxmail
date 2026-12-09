@@ -51,6 +51,7 @@ entry there, then add its one line here.
 - **#67** Send never writes a `Bcc:` header (mail-send writes the builder verbatim): Bcc goes in the envelope only via `smtp::envelope_rcpts`; drafts keep theirs.
 - **#69** Every full-message fetch stores through `body_store`; a body row is a cache hit only with `attachment_metadata_checked` (the image policy judges nothing less); phone body misses and actions (flag/archive/move/trash) go through `body_fetch::shared()` (one held session per account), never a fresh login per call. A held session must drain every response; only a BAD falls back to COPY, and nothing after a COPY is retried.
 - **#70** Any binary that refreshes Gmail must be built under `secret run -k CXMAIL_GOOGLE_CLIENT_ID -k CXMAIL_GOOGLE_CLIENT_SECRET`; the phone's send helper (`CXMAIL_SEND_BIN`) goes in only through `remote/install-send-helper.sh`, which `/ship` step 4c runs.
+- **#71** Phone draft edits carry the prose as `edit_html`/`body_html`, re-sanitized and restyled on the mini; `edit_text` alone flattens formatting on save.
 - **#64** In-app chat security is `--tools` + `--permission-mode manual` + `--strict-mcp-config`; `--allowedTools` is additive; CXTasks writes always ask.
 
 ## Database

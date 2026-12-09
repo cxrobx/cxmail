@@ -1941,6 +1941,8 @@ class Handler(BaseHTTPRequestHandler):
                 photos = _decode_images(data.get("photos"), MAX_DRAFT_PHOTOS, MAX_PHOTO_BYTES)
                 files = _decode_files(data.get("files"), MAX_DRAFT_PHOTOS - len(photos))
                 payload = {key: data.get(key) for key in ("to", "cc", "bcc", "subject", "body")}
+                if isinstance(data.get("body_html"), str):
+                    payload["body_html"] = data["body_html"]
                 if photos or files:
                     # Validated here, re-validated by the edit binary, appended after existing parts.
                     payload["files"] = [

@@ -1430,6 +1430,22 @@ Pattern: `crates/cxmail-email/src/email/{body_store,body_fetch,image_policy}.rs`
 - `remote/install-send-helper.sh` is the only install path for the phone helper: it refuses a binary whose build-info is not `google_oauth: true` or whose signature differs from the current helper's, keeps a rollback copy and swaps with `mv` (`remote/test_install_send_helper.py`).
 - `/ship` step 4c runs that script after every app swap, so the helper never falls behind the app; step 2 keeps its `strings` check for the loose MCP.
 
+### 71. A phone draft edit must carry the prose as markup, or saving flattens it
+
+**Symptom:** On iOS, Review → Edit draft opened a formatted draft (bullets, bold) as plain text, with each bullet turned into a leading space. Saving any change then stored the prose as one `<p>` with `<br>`s: the bullets, bold and inline font styles were gone from the email itself (2026-12-09).
+
+**Why:** The preview's only editable form was `edit_text` (`html_to_plain_text`, built for snippets, maps `<li>` to a space), and `replace_draft_prose` rebuilt the HTML part from that text.
+
+**Guards:**
+- The preview also sends `edit_html` (`parser::editable_draft_html`: the prose part sanitized to `p br div strong b em i u a[href] ul ol li h1-h3`); it is `None` when the prose holds images, rules or `<pre>`, which keep the plain editor.
+- A formatted edit posts `body_html`; `replace_draft_prose` re-sanitizes it (`sanitize_draft_prose_html`) and re-applies `apply_inline_font_styles` before writing. The mini never trusts the phone's markup.
+- Unchanged prose is decided by comparing the sanitized `body_html` with `editable_draft_html`; the phone hands back the exact markup it received until the person types, so the stored bytes are kept.
+- Older phone builds without `body_html` keep the plain-text path unchanged.
+
+Pinned by `parser::tests::mobile_draft_edit_keeps_formatting`, `prose_with_images_keeps_the_plain_text_editor`, `remote/test_server.py::test_edit_draft_passes_formatted_prose_to_the_edit_binary`, iOS `testFormattedDraftOpensWithBulletsAndBold` / `testRichTextRoundTripsLinksNumberedListsAndBlankLines`, and the UI test `testEditFormattedDraftKeepsFormatting` (its fixture refuses a save whose markup lost the list or bold).
+
+Pattern: `crates/cxmail-email/src/email/parser.rs` (`editable_draft_html`, `replace_draft_prose`), `ios/CXMail/RichText.swift`, `ios/CXMail/RichTextEditor.swift`.
+
 ## Lifecycle Management
 
 - **SUPERSEDED**: When a gotcha is resolved, mark it: `## #N: [Title] ~~SUPERSEDED~~`

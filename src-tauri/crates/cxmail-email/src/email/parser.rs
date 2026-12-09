@@ -518,14 +518,70 @@ pub fn editable_draft_tail(parsed: &ParsedMessage) -> Option<&str> {
     (!tail.trim().is_empty()).then_some(tail)
 }
 
+/// Prose markup a phone may edit and write back: block structure, emphasis and
+/// links. Everything else (attributes, styles, spans, fonts) is dropped; the
+/// inline font styles are re-applied when the edit is saved.
+pub fn sanitize_draft_prose_html(html: &str) -> String {
+    let tags: HashSet<&str> = [
+        "p", "br", "div", "strong", "b", "em", "i", "u", "a", "ul", "ol", "li", "h1", "h2", "h3",
+    ]
+    .into_iter()
+    .collect();
+    let attributes: HashMap<&str, HashSet<&str>> = [("a", ["href"].into_iter().collect())].into_iter().collect();
+    let schemes: HashSet<&str> = ["http", "https", "mailto", "tel"].into_iter().collect();
+    let html = html.to_string();
+    std::panic::catch_unwind(move || {
+        ammonia::Builder::new()
+            .tags(tags)
+            .tag_attributes(attributes)
+            .generic_attributes(HashSet::new())
+            .url_schemes(schemes)
+            .link_rel(None)
+            .clean(&html)
+            .to_string()
+    })
+    .unwrap_or_default()
+    .trim()
+    .to_string()
+}
+
+/// The editable prose of an HTML draft as simple markup, so a phone can edit it
+/// without losing bullets, bold or links. `None` for a plain-text draft, or
+/// when the prose holds content that markup can't carry (images, rules,
+/// preformatted text): those keep the plain-text editor.
+pub fn editable_draft_html(parsed: &ParsedMessage) -> Option<String> {
+    static UNCARRIED: OnceLock<Regex> = OnceLock::new();
+    let uncarried = UNCARRIED.get_or_init(|| {
+        Regex::new(r"(?i)<(?:img|pre|hr|video|audio|svg|picture|iframe|object|embed|form|input)\b")
+            .expect("uncarried prose expression")
+    });
+    let (prose, _) = draft_html_parts(parsed.html_body.as_deref()?);
+    if uncarried.is_match(prose) {
+        return None;
+    }
+    let clean = sanitize_draft_prose_html(prose);
+    (!clean.is_empty()).then_some(clean)
+}
+
 /// Rewrite the body leaves only. File parts, their MIME boundaries and their
 /// encoded bytes remain in the original message.
 pub fn replace_draft_prose(
     raw: &[u8],
     parsed: &ParsedMessage,
     text: &str,
+    html: Option<&str>,
 ) -> Result<Vec<u8>, &'static str> {
     let unsupported = "The draft body format could not be edited safely.";
+    let edited_html = match html {
+        Some(markup) => {
+            let clean = sanitize_draft_prose_html(markup);
+            if clean.is_empty() && !text.trim().is_empty() {
+                return Err(unsupported);
+            }
+            Some(crate::email::inline_styles::apply_inline_font_styles(&clean))
+        }
+        None => None,
+    };
     let message = mail_parser::MessageParser::default().parse(raw).ok_or(unsupported)?;
     let mut parts: Vec<_> = message.html_body.iter().chain(&message.text_body).copied().collect();
     parts.sort_unstable();
@@ -543,8 +599,11 @@ pub fn replace_draft_prose(
         let (kind, body) = match part.body {
             mail_parser::PartType::Html(_) => {
                 let (_, remainder) = draft_html_parts(original);
-                let escaped = text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
-                ("text/html", format!("<p>{}</p>{remainder}", escaped.replace('\n', "<br>")))
+                let prose = edited_html.clone().unwrap_or_else(|| {
+                    let escaped = text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+                    format!("<p>{}</p>", escaped.replace('\n', "<br>"))
+                });
+                ("text/html", format!("{prose}{remainder}"))
             }
             mail_parser::PartType::Text(_) => {
                 let prose = editable_draft_text(parsed);
@@ -1069,7 +1128,7 @@ mod tests {
         let tail = super::editable_draft_tail(&parsed).unwrap();
         assert!(tail.starts_with("<div class=\"email-signature\">"));
         assert!(tail.contains("Original quote"));
-        let edited = super::replace_draft_prose(raw.as_bytes(), &parsed, "Updated & <clear>").unwrap();
+        let edited = super::replace_draft_prose(raw.as_bytes(), &parsed, "Updated & <clear>", None).unwrap();
         let mut wire = b"From: me@example.com\r\nTo: ann@example.org\r\nMIME-Version: 1.0\r\n".to_vec();
         wire.extend(edited);
         let reopened = super::parse_message_without_attachment_text(&wire);
@@ -1078,6 +1137,49 @@ mod tests {
         assert!(html.contains("<table>") && html.contains("My signature") && html.contains("Original quote"), "{html}");
         assert!(reopened.plain_text.unwrap().contains("Updated & <clear>"));
         assert_eq!(super::reviewed_draft_attachment(&wire, 0, 1024).unwrap(), [0, 1, 2, 3]);
+    }
+
+    /// The iPhone review screen's "Edit draft" used to receive only flattened
+    /// text and save it back as one paragraph, so bullets, bold and the inline
+    /// font styles were lost. The markup round trip keeps them and still
+    /// carries the signature, while scripts, styles and foreign links go.
+    #[test]
+    fn mobile_draft_edit_keeps_formatting() {
+        let raw = concat!(
+            "From: me@example.com\r\nTo: ann@example.org\r\nContent-Type: multipart/alternative; boundary=a\r\n\r\n",
+            "--a\r\nContent-Type: text/plain\r\n\r\nHi Jordan,\r\n* Skip the audit\r\n",
+            "--a\r\nContent-Type: text/html\r\n\r\n",
+            "<p style=\"font-family:Arial\">Hi Jordan,</p><ul style=\"padding-left:24px\">",
+            "<li style=\"color:#222\"><strong>Skip the audit.</strong> Paid twice.</li></ul>",
+            "<div class=\"email-signature\"><table><tr><td>My signature</td></tr></table></div>\r\n--a--\r\n",
+        );
+        let parsed = super::parse_message_without_attachment_text(raw.as_bytes());
+        let markup = super::editable_draft_html(&parsed).unwrap();
+        assert_eq!(markup, "<p>Hi Jordan,</p><ul><li><strong>Skip the audit.</strong> Paid twice.</li></ul>");
+
+        let edited_markup = "<p>Hi Jordan,</p><ul><li><strong>Skip the audit.</strong> Paid twice.</li>\
+            <li><em>Clarify</em> the fee <a href=\"https://plan.example\" onclick=\"x()\">here</a></li></ul>\
+            <script>alert(1)</script><p style=\"color:red\">Thanks</p>";
+        let edited = super::replace_draft_prose(raw.as_bytes(), &parsed,
+            "Hi Jordan,\n• Skip the audit. Paid twice.\n• Clarify the fee here\nThanks", Some(edited_markup)).unwrap();
+        let mut wire = b"From: me@example.com\r\nTo: ann@example.org\r\nMIME-Version: 1.0\r\n".to_vec();
+        wire.extend(edited);
+        let reopened = super::parse_message_without_attachment_text(&wire);
+        let html = reopened.html_body.clone().unwrap();
+        assert!(html.contains("<ul style=\"font-family:Arial") && html.contains("<strong>Skip the audit.</strong>"), "{html}");
+        assert!(html.contains("<em>Clarify</em>") && html.contains("href=\"https://plan.example\""), "{html}");
+        assert!(!html.contains("onclick") && !html.contains("alert") && !html.contains("color:red"), "{html}");
+        assert!(html.contains("My signature"), "{html}");
+        assert!(reopened.plain_text.as_deref().unwrap().contains("• Clarify the fee here"));
+        // Reopened, the markup is what the phone sees next time.
+        assert!(super::editable_draft_html(&reopened).unwrap().contains("<li><em>Clarify</em>"));
+    }
+
+    #[test]
+    fn prose_with_images_keeps_the_plain_text_editor() {
+        let raw = "From: me@example.com\r\nContent-Type: text/html\r\n\r\n<p>See <img src=\"cid:x\"> this</p>\r\n";
+        let parsed = super::parse_message_without_attachment_text(raw.as_bytes());
+        assert_eq!(super::editable_draft_html(&parsed), None);
     }
 
     fn top_mime(raw: &[u8]) -> Vec<u8> {
@@ -1116,7 +1218,7 @@ mod tests {
         let parsed = super::parse_message_without_attachment_text(&wire);
         assert_eq!(super::editable_draft_text(&parsed), "Hello");
         assert!(super::editable_draft_tail(&parsed).unwrap().contains("My signature"));
-        let edited = super::replace_draft_prose(&wire, &parsed, "Updated").unwrap();
+        let edited = super::replace_draft_prose(&wire, &parsed, "Updated", None).unwrap();
         let reopened = wire_reparse(edited);
         assert!(reopened.0.contains("Updated") && reopened.0.contains("My signature"));
         assert_eq!(reopened.1, ["plan.pdf", "Quote v2.jpg"]);

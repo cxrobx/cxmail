@@ -46,6 +46,8 @@ pub struct DraftPreview {
     pub sanitized_html: Option<String>,
     pub plain_text: Option<String>,
     pub edit_text: String,
+    /// The same prose as simple markup (bold, lists, links), when it can carry it.
+    pub edit_html: Option<String>,
     pub edit_tail_html: Option<String>,
     /// Attachment names shown before the person taps Send.
     pub attachments: Vec<String>,
@@ -311,6 +313,7 @@ pub async fn preview_draft(
         sanitized_html: p.sanitized_html.clone(),
         plain_text: p.plain_text.clone(),
         edit_text: parser::editable_draft_text(p),
+        edit_html: parser::editable_draft_html(p),
         edit_tail_html: parser::editable_draft_tail(p).map(str::to_owned),
         attachments: parser::draft_attachment_names(&f.raw),
         sendable: blocked.is_none(),
@@ -404,6 +407,10 @@ pub struct DraftEdit {
     bcc: Vec<String>,
     subject: String,
     body: String,
+    /// The edited prose as markup from a formatting-aware editor. Sanitized
+    /// before it is written; `body` stays the plain-text alternative.
+    #[serde(default)]
+    body_html: Option<String>,
     /// Files added on the phone, appended after the draft's existing parts.
     #[serde(default)]
     files: Vec<NewDraftFile>,
@@ -464,6 +471,7 @@ impl DraftEdit {
         if invalid || self.to.is_empty() || self.subject.len() > 998
             || self.subject.chars().any(char::is_control) || self.body.len() > 256 * 1024
             || self.body.contains('\0')
+            || self.body_html.as_ref().is_some_and(|h| h.len() > 512 * 1024 || h.contains('\0'))
         {
             return Err(AppError::General("Check the draft recipients, subject and body.".into()));
         }
@@ -484,13 +492,20 @@ fn build_edited_draft(
     new_id: &str,
 ) -> Result<Vec<u8>, AppError> {
     use mail_builder::{headers::raw::Raw, mime::MimePart, MessageBuilder};
-    let mime = if edit.body == parser::editable_draft_text(&f.parsed) {
+    // A formatting-aware editor hands back the markup it was given when the
+    // prose was not touched; that keeps the stored bytes exactly.
+    let unchanged = match &edit.body_html {
+        Some(html) => parser::editable_draft_html(&f.parsed)
+            .is_some_and(|original| parser::sanitize_draft_prose_html(html) == original),
+        None => edit.body == parser::editable_draft_text(&f.parsed),
+    };
+    let mime = if unchanged {
         let (mut headers, body) = parser::reviewed_draft_mime(&f.raw)
             .map_err(|e| AppError::Parse(e.into()))?;
         headers.extend_from_slice(body);
         headers
     } else {
-        parser::replace_draft_prose(&f.raw, &f.parsed, &edit.body)
+        parser::replace_draft_prose(&f.raw, &f.parsed, &edit.body, edit.body_html.as_deref())
             .map_err(|e| AppError::Parse(e.into()))?
     };
     let mime = parser::append_draft_files(

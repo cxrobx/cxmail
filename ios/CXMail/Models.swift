@@ -123,6 +123,8 @@ struct DraftPreview: Decodable {
     var subject: String
     var plainText: String?
     var editText: String?
+    /// The same prose as simple markup (bold, lists, links), when it can carry it.
+    var editHtml: String?
     var attachments: [String]
     var sendable: Bool
     var blockedReason: String?
@@ -183,9 +185,10 @@ struct DraftBaseline: Codable, Equatable {
     var bcc: String
     var subject: String
     var body: String
+    var bodyHtml: String? = nil
 
-    init(to: String, cc: String, bcc: String, subject: String, body: String) {
-        self.to = to; self.cc = cc; self.bcc = bcc; self.subject = subject; self.body = body
+    init(to: String, cc: String, bcc: String, subject: String, body: String, bodyHtml: String? = nil) {
+        self.to = to; self.cc = cc; self.bcc = bcc; self.subject = subject; self.body = body; self.bodyHtml = bodyHtml
     }
 
     init(preview: DraftPreview) {
@@ -194,6 +197,7 @@ struct DraftBaseline: Codable, Equatable {
         self.bcc = preview.bcc.map(\.email).joined(separator: ", ")
         self.subject = preview.subject
         self.body = preview.editText ?? ""
+        self.bodyHtml = preview.editHtml
     }
 }
 
@@ -225,6 +229,9 @@ struct LocalDraft: Codable, Equatable, Identifiable {
     /// since the draft is re-saved on every keystroke).
     var photos: [UUID]?
     var files: [DraftFile]?
+    /// A saved draft's formatted body, edited in place of `body` (which then holds
+    /// its plain-text alternative). Nil for a plain-text draft or a new message.
+    var bodyHtml: String?
     var hasContent: Bool { !to.isEmpty || !subject.isEmpty || !body.isEmpty || !(photos ?? []).isEmpty || !(files ?? []).isEmpty }
     static func addresses(_ raw: String) -> [String] {
         raw.split(whereSeparator: { $0 == "," || $0 == ";" || $0.isWhitespace }).map(String.init)
@@ -240,7 +247,8 @@ struct LocalDraft: Codable, Equatable, Identifiable {
             && Self.normalizedAddresses(cc) == Set(preview.cc.map { $0.email.lowercased() })
             && Self.normalizedAddresses(bcc ?? "") == Set(preview.bcc.map { $0.email.lowercased() })
             && Self.normalizedText(subject) == Self.normalizedText(preview.subject)
-            && Self.normalizedText(body) == Self.normalizedText(preview.editText ?? "")
+            && (preview.editHtml.map { bodyHtml == $0 }
+                ?? (Self.normalizedText(body) == Self.normalizedText(preview.editText ?? "")))
     }
     /// True when the person edited recipients, subject, or body relative to the opened revision.
     var hasLocalTextEdits: Bool {
@@ -250,6 +258,7 @@ struct LocalDraft: Codable, Equatable, Identifiable {
             || Self.normalizedAddresses(bcc ?? "") != Self.normalizedAddresses(baseline.bcc)
             || subject != baseline.subject
             || body != baseline.body
+            || bodyHtml != baseline.bodyHtml
     }
     var valid: Bool {
         let recipients = Self.addresses(to)

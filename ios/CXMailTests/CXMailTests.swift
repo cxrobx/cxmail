@@ -1,5 +1,6 @@
 import XCTest
 import UserNotifications
+import UIKit
 @testable import CXMail
 
 final class FailingProtocol: URLProtocol {
@@ -672,6 +673,48 @@ final class CXMailTests: XCTestCase {
         let sentOutcome = try await store.sendReviewedDraft(preview, draftId: preview.draftId)
         XCTAssertEqual(sentOutcome, .sent(SendResult(ok: true, draftRemoved: true, note: nil)))
         XCTAssertEqual(Fixtures.sentUIDs, [20])
+    }
+
+    /// The review screen's "Edit draft" showed a formatted draft as flattened text,
+    /// with each bullet turned into a leading space and the bold gone.
+    func testFormattedDraftOpensWithBulletsAndBold() {
+        let html = "<p>Hi Jordan,</p><p>My recommendations, your call:</p><ul>"
+            + "<li><strong>Skip &quot;audit&quot;.</strong> You&#39;d pay twice.</li>"
+            + "<li><strong>Clarify the fee,</strong> since it&rsquo;s included.</li></ul>"
+        let text = RichText.attributed(from: html)
+        XCTAssertEqual(text.string, "Hi Jordan,\nMy recommendations, your call:\n• Skip \"audit\". You'd pay twice.\n• Clarify the fee, since it’s included.")
+        let bold = (text.string as NSString).range(of: "Skip \"audit\".")
+        let font = text.attribute(.font, at: bold.location, effectiveRange: nil) as? UIFont
+        XCTAssertTrue(font?.fontDescriptor.symbolicTraits.contains(.traitBold) == true)
+        let plain = (text.string as NSString).range(of: "You'd")
+        let regular = text.attribute(.font, at: plain.location, effectiveRange: nil) as? UIFont
+        XCTAssertFalse(regular?.fontDescriptor.symbolicTraits.contains(.traitBold) == true)
+        XCTAssertEqual(RichText.html(from: text),
+            "<p>Hi Jordan,</p><p>My recommendations, your call:</p><ul>"
+            + "<li><strong>Skip &quot;audit&quot;.</strong> You'd pay twice.</li>"
+            + "<li><strong>Clarify the fee,</strong> since it’s included.</li></ul>")
+    }
+
+    func testRichTextRoundTripsLinksNumberedListsAndBlankLines() {
+        let html = "<p>See <a href=\"https://example.org/a?b=1&amp;c=2\"><em>the plan</em></a></p>"
+            + "<p><br></p><ol><li>First</li><li><u>Second</u></li></ol><h2>Next</h2><p>Line<br>break</p>"
+        let text = RichText.attributed(from: html)
+        XCTAssertEqual(text.string, "See the plan\n\n1. First\n2. Second\nNext\nLine\nbreak")
+        XCTAssertEqual(RichText.html(from: text),
+            "<p>See <a href=\"https://example.org/a?b=1&amp;c=2\"><em>the plan</em></a></p><p><br></p>"
+            + "<ol><li>First</li><li><u>Second</u></li></ol><h2>Next</h2><p>Line</p><p>break</p>")
+    }
+
+    func testFormattedDraftEditDetection() {
+        let html = "<ul><li><strong>One</strong></li></ul>"
+        let baseline = DraftBaseline(to: "a@example.org", cc: "", bcc: "", subject: "S", body: " One", bodyHtml: html)
+        var draft = LocalDraft(account: "work", to: "a@example.org", subject: "S", body: " One",
+                               revision: DraftRevision(ref: .init(account: "work", folder: "Drafts", uid: 1), digest: "d",
+                                                       from: "me@example.com", attachments: [], baseline: baseline),
+                               bodyHtml: html)
+        XCTAssertFalse(draft.hasLocalTextEdits)
+        draft.bodyHtml = RichText.html(from: RichText.attributed(from: "<ul><li>One</li></ul>"))
+        XCTAssertTrue(draft.hasLocalTextEdits)
     }
 
     func testLocalDraftEditDetectionProtectsUnsavedChanges() async throws {

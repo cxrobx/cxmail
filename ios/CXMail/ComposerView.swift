@@ -64,6 +64,7 @@ struct ComposerView: View {
     @State private var contextHeight: CGFloat = 1
     @State private var attachment: DraftAttachment?
     @State private var photos: [ComposePhoto]
+    @State private var richText = RichTextController()
     /// The body is a UIKit text view (so it accepts pasted images); it reports focus here.
     @State private var bodyFocused = false
     /// A newer revision of this draft saved elsewhere, waiting on the text choice.
@@ -277,12 +278,27 @@ struct ComposerView: View {
 
     private var writingArea: some View {
         VStack(alignment: .leading, spacing: 0) {
-            PastingTextView(text: $draft.body, isFocused: $bodyFocused, placeholder: "Write your message…",
-                            minLines: 3, identifier: "composeBody") { images in
-                if let problem = PhotoEncoder.add(images: images, to: &photos, limit: 10, maxPixel: PhotoEncoder.mailPixels) { error = problem }
+            if let markup = draft.bodyHtml {
+                RichTextEditor(html: Binding(get: { markup }, set: { draft.bodyHtml = $0 }), text: $draft.body,
+                               isFocused: $bodyFocused, controller: richText, placeholder: "Write your message…",
+                               identifier: "composeBody") { images in
+                    if let problem = PhotoEncoder.add(images: images, to: &photos, limit: 10, maxPixel: PhotoEncoder.mailPixels) { error = problem }
+                }
+            } else {
+                PastingTextView(text: $draft.body, isFocused: $bodyFocused, placeholder: "Write your message…",
+                                minLines: 3, identifier: "composeBody") { images in
+                    if let problem = PhotoEncoder.add(images: images, to: &photos, limit: 10, maxPixel: PhotoEncoder.mailPixels) { error = problem }
+                }
             }
             // Between the text and the signature, so it stays in view while typing.
-            photoControls.padding(.leading, -12)
+            HStack(spacing: 0) {
+                photoControls
+                if draft.bodyHtml != nil {
+                    Divider().frame(height: 24).padding(.horizontal, 4)
+                    RichTextControls(controller: richText)
+                }
+            }
+            .padding(.leading, -12)
             if !photos.isEmpty { PhotoStrip(photos: $photos).padding(.bottom, 8) }
             if let html = displayedContext?.html, !html.isEmpty {
                 EmailHTMLView(html: html, height: $contextHeight, inComposer: true)
@@ -478,6 +494,7 @@ struct ComposerView: View {
             next.bcc = p.bcc.map(\.email).joined(separator: ", ")
             next.subject = p.subject
             next.body = p.editText ?? ""
+            next.bodyHtml = p.editHtml
             showCopies = !next.cc.isEmpty || !(next.bcc ?? "").isEmpty
         }
         store.moveEdit(from: old.ref, to: next)
@@ -621,7 +638,8 @@ struct ReviewView: View {
                                                     from: preview.from.email, attachments: preview.attachments,
                                                     draftId: preview.draftId ?? activeDraftId,
                                                     baseline: DraftBaseline(preview: preview)),
-                                    bcc: preview.bcc.map(\.email).joined(separator: ", ")
+                                    bcc: preview.bcc.map(\.email).joined(separator: ", "),
+                                    bodyHtml: preview.editHtml
                                 ))
                             }
                             .disabled(reviewExpired || loading || refreshing || sending || attempted)

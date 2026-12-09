@@ -16,6 +16,7 @@ import UIKit
     static var notify = Set<Int>()
     static var saved = false
     static var editedSubject: String?
+    static let formattedDraftHTML = "<p>Thanks, Tuesday works.</p><ul><li><strong>Room:</strong> the studio</li><li>Bring the plan</li></ul>"
     static var sent = false
     static var sentUIDs: [Int] = []
     static var sendError: Error? = nil
@@ -240,7 +241,12 @@ import UIKit
             let isNewerText = (args.contains("--newer-revision") || args.contains("--composer-live-update")) && uid >= 21
             let subject = isLiveReplaced ? "Updated subject from Mac" : (uid == 21 ? (editedSubject ?? "Re: A good place to pick this up") : "Re: A good place to pick this up")
             let digest = (isLiveReplaced || (args.contains("--composer-live-update") && uid >= 21)) ? String(repeating: "b", count: 64) : String(repeating: "a", count: 64)
-            result = ["account_id": "work", "folder": "Drafts", "uid": uid, "from": ["name": "Chris", "email": "me@example.com"], "to": [["email": "jordan@example.org"]], "cc": [], "bcc": [["email": "copy@example.org"]], "subject": subject, "plain_text": isNewerText ? newerRevisionText : "Thanks, Tuesday works.", "edit_text": isNewerText ? newerRevisionText : "Thanks, Tuesday works.", "draft_id": "0c5c3b0e-1d2f-4a3b-9c4d-5e6f7a8b9c0d", "attachments": args.contains("--draft-attachment-fixture") ? ["Study-planner.docx"] : [], "sendable": true, "digest": digest]
+            var preview: [String: Any] = ["account_id": "work", "folder": "Drafts", "uid": uid, "from": ["name": "Chris", "email": "me@example.com"], "to": [["email": "jordan@example.org"]], "cc": [], "bcc": [["email": "copy@example.org"]], "subject": subject, "plain_text": isNewerText ? newerRevisionText : "Thanks, Tuesday works.", "edit_text": isNewerText ? newerRevisionText : "Thanks, Tuesday works.", "draft_id": "0c5c3b0e-1d2f-4a3b-9c4d-5e6f7a8b9c0d", "attachments": args.contains("--draft-attachment-fixture") ? ["Study-planner.docx"] : [], "sendable": true, "digest": digest]
+            if args.contains("--formatted-draft") {
+                preview["edit_text"] = " Thanks, Tuesday works.  Room: the studio  Bring the plan"
+                preview["edit_html"] = formattedDraftHTML
+            }
+            result = preview
         case "/api/draft-edit":
             let args = ProcessInfo.processInfo.arguments
             if args.contains("--newer-revision") {
@@ -273,6 +279,15 @@ import UIKit
             guard body?["uid"] as? Int == 20, body?["digest"] as? String == String(repeating: "a", count: 64),
                   body?["bcc"] as? [String] == ["copy@example.org"]
             else { throw MailError.reviewExpired }
+            if args.contains("--formatted-draft") {
+                // The edited body must come back as markup with the list and bold intact.
+                let html = body?["body_html"] as? String ?? ""
+                guard html.contains("<ul><li><strong>Room:</strong> the studio</li>"),
+                      html.contains("<li>Bring the plan</li>"), html.contains("<li>Snacks</li>"),
+                      html.hasPrefix("<p>Thanks, Tuesday works.</p><ul>"), html.hasSuffix("</ul>"),
+                      (body?["body"] as? String ?? "").contains("• Snacks")
+                else { throw MailError.server("Formatting was lost: \(html)") }
+            }
             editedSubject = body?["subject"] as? String
             lastDraftPhotos = try validPhotos(body?["photos"])
             if args.contains("--paste-photo") && lastDraftPhotos != 1 {

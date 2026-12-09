@@ -542,6 +542,7 @@ final class MailStore {
             body["folder"] = revision.ref.folder
             body["uid"] = revision.ref.uid
             body["digest"] = revision.digest
+            if let html = draft.bodyHtml { body["body_html"] = html }
             result = try await api.post("/api/draft-edit", body: body)
         } else {
             result = try await api.post("/api/draft", body: body)

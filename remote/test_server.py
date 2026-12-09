@@ -987,6 +987,17 @@ class Api(unittest.TestCase):
             self.assertEqual(code, 409)
             self.assertEqual(json.loads(raw)["code"], "review_expired")
 
+    def test_edit_draft_passes_formatted_prose_to_the_edit_binary(self):
+        ref = {"account": "a1", "folder": "[Gmail]/Drafts", "uid": 3}
+        fields = {"to": ["ann@example.org"], "cc": [], "bcc": [], "subject": "Revised", "body": "\u2022 One"}
+        edit = dict(ref, digest=DIGEST, body_html="<ul><li><strong>One</strong></li></ul>", **fields)
+        with patch.object(server, "run_send_bin", return_value={"uid": 4, "old_removed": True}) as save:
+            self.j("/api/draft-edit", body=edit)
+            self.j("/api/draft-edit", body=dict(edit, body_html=["not", "markup"]))
+        self.assertEqual(save.call_args_list[0].kwargs["payload"],
+                         dict(fields, body_html="<ul><li><strong>One</strong></li></ul>"))
+        self.assertNotIn("body_html", save.call_args_list[1].kwargs["payload"])
+
     def test_edit_draft_passes_new_photos_and_files_to_the_edit_binary(self):
         ref = {"account": "a1", "folder": "[Gmail]/Drafts", "uid": 3}
         fields = {"to": ["ann@example.org"], "cc": [], "bcc": [], "subject": "Revised", "body": "With files"}

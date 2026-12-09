@@ -393,6 +393,36 @@ final class CXMailUITests: XCTestCase {
         XCTAssertTrue(app.webViews.staticTexts["Hi Chris,"].waitForExistence(timeout: 15))
     }
 
+    /// Editing a formatted draft from review keeps its bullets and bold, and a new
+    /// bullet typed on the phone is saved as a list item (the fixture refuses the
+    /// save if the markup comes back flattened).
+    func testEditFormattedDraftKeepsFormatting() {
+        launch(["--formatted-draft"])
+        tapDraftsTab()
+        let draft = app.buttons["message-20"]
+        XCTAssertTrue(draft.waitForExistence(timeout: 10)); draft.tap()
+        let edit = app.buttons["editReviewedDraft"]
+        XCTAssertTrue(edit.waitForExistence(timeout: 10)); edit.tap()
+        let body = app.textViews["composeBody"]
+        XCTAssertTrue(body.waitForExistence(timeout: 10))
+        let shown = body.value as? String ?? ""
+        XCTAssertTrue(shown.contains("• Room: the studio\n• Bring the plan"), shown)
+        XCTAssertFalse(shown.hasPrefix(" "), shown)
+        XCTAssertTrue(app.buttons["formatBold"].exists && app.buttons["formatList"].exists)
+        capture("Editing a formatted draft")
+        body.tap()
+        // Caret to the end of a bullet, then Return continues the list.
+        body.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.95)).tap()
+        body.typeText("\nSnacks")
+        let typed = body.value as? String ?? ""
+        XCTAssertTrue(typed.contains("\n• Snacks\n") || typed.hasSuffix("\n• Snacks"), typed)
+        XCTAssertTrue(typed.contains("• Room: the studio") && typed.contains("• Bring the plan"), typed)
+        capture("Formatted draft with a new bullet")
+        app.buttons["reviewCompose"].tap()
+        XCTAssertTrue(app.buttons["sendReviewedDraft"].waitForExistence(timeout: 15))
+        XCTAssertFalse(app.staticTexts["composeError"].exists)
+    }
+
     func testPastePhotoIntoSavedDraft() {
         launch(["--draft-attachment-fixture", "--paste-photo"])
         tapDraftsTab()
