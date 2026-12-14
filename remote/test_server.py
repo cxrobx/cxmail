@@ -449,6 +449,29 @@ class Api(unittest.TestCase):
             self.assertEqual(self.req("/api/answer-mail", dict(query=query, account="missing"))[0], 200)
             helper.assert_called_with("answer-mail", payload=dict(query=query, account_ids=[]))
 
+    def test_proposed_reply_generates_text_for_one_known_message(self):
+        ref = dict(account="a1", folder="INBOX", uid=10)
+        with patch.object(server, "run_send_bin", return_value={"body": "Hi Sam,\n\nSounds good."}) as helper:
+            self.assertEqual(self.req("/api/proposed-reply", ref, login=None)[0], 403)
+            self.assertEqual(self.req("/api/proposed-reply", dict(ref, uid="10"))[0], 400)
+            self.assertEqual(self.req("/api/proposed-reply", dict(ref, folder=""))[0], 400)
+            self.assertEqual(self.req("/api/proposed-reply", dict(ref, uid=999))[0], 404)
+            helper.assert_not_called()
+            status, _, body = self.req("/api/proposed-reply", ref)
+            self.assertEqual(status, 200)
+            self.assertEqual(json.loads(body), {"body": "Hi Sam,\n\nSounds good."})
+            helper.assert_called_once_with("proposed-reply", payload=ref)
+        html_reply = {"body": "<p>Hi Sam,</p>\n<p>Tom &amp; I can<br>do Friday.</p>"}
+        with patch.object(server, "run_send_bin", return_value=html_reply):
+            self.assertEqual(json.loads(self.req("/api/proposed-reply", ref)[2]),
+                             {"body": "Hi Sam,\n\nTom & I can\n\ndo Friday."})
+        with patch.object(server, "run_send_bin", return_value={"body": "  "}):
+            self.assertEqual(self.req("/api/proposed-reply", ref)[0], 502)
+        with patch.object(server, "run_send_bin", side_effect=server.SendError("CXMail keeps this message away from the AI model.")):
+            status, _, body = self.req("/api/proposed-reply", ref)
+            self.assertEqual(status, 502)
+            self.assertIn(b"away from the AI model", body)
+
     def test_search_preview_is_message_text_even_when_recipient_metadata_matched(self):
         # This is the actual shared FTS schema/behavior: -1 picks the matching
         # recipients column, whose stored form is JSON. It is search evidence,

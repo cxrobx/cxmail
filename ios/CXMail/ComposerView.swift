@@ -11,6 +11,54 @@ private enum DraftPolling {
     }
 }
 
+/// Progress and outcome of a Proposed Reply above the body. A ready proposal
+/// only shows here when the person already typed: it then waits to be used.
+private struct ProposedReplyBanner: View {
+    let state: ProposedReplyState
+    let bodyIsEmpty: Bool
+    let use: () -> Void
+    let dismiss: () -> Void
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 10) {
+            switch state {
+            case .writing:
+                ProgressView().accessibilityHidden(true)
+                Text("Writing a proposed reply in your voice…")
+                    .font(.subheadline.weight(.medium))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            case .ready:
+                Image(systemName: "wand.and.sparkles").foregroundStyle(Color.accentColor).accessibilityHidden(true)
+                Text(bodyIsEmpty ? "Proposed reply is ready." : "Proposed reply is ready. Use it in place of your text?")
+                    .font(.subheadline.weight(.medium))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Button("Use it", action: use).font(.subheadline.weight(.semibold))
+                    .frame(minHeight: 44).accessibilityIdentifier("useProposedReply")
+            case .failed(_, let message):
+                Image(systemName: "exclamationmark.circle").foregroundStyle(.orange).accessibilityHidden(true)
+                Text("Couldn’t write a proposed reply. \(message)")
+                    .font(.subheadline.weight(.medium))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            Button(action: dismiss) {
+                Image(systemName: "xmark")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Dismiss proposed reply")
+        }
+        .padding(.horizontal, 12).padding(.vertical, 4)
+        .background(Color.accentColor.opacity(0.12), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("proposedReplyBanner")
+    }
+}
+
 private struct DraftUpdateBanner: View {
     let message: String
     let requiresReview: Bool
@@ -97,6 +145,13 @@ struct ComposerView: View {
                         .padding(.horizontal, 16).padding(.vertical, 12)
                     }
                     headers
+                    if let proposal = store.proposedReply, proposal.draftID == draft.id {
+                        ProposedReplyBanner(state: proposal, bodyIsEmpty: draft.body.isEmpty) {
+                            if case .ready(_, let text) = proposal { draft.body = text }
+                            store.proposedReply = nil
+                        } dismiss: { store.proposedReply = nil }
+                        .padding(.horizontal, 16).padding(.vertical, 12)
+                    }
                     writingArea
                     attachments
                     if let error {
@@ -157,6 +212,13 @@ struct ComposerView: View {
                 }
             }
 
+            .onChange(of: store.proposedReply, initial: true) { _, value in
+                // The proposal fills an untouched body; typed text is never replaced unasked.
+                guard case .ready(let id, let text)? = value, id == draft.id, draft.body.isEmpty else { return }
+                draft.body = text
+                store.proposedReply = nil
+            }
+            .onDisappear { if store.proposedReply?.draftID == draft.id { store.proposedReply = nil } }
             .onChange(of: draft) { _, value in
                 // A saved or discarded composer has been cleared; a late change
                 // notification must not reopen it or resurrect its recovered copy.

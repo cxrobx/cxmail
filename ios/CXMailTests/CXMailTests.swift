@@ -129,6 +129,29 @@ final class CXMailTests: XCTestCase {
                                                 ref: ref, sessionActionEnabled: true), .read(ref))
     }
 
+    func testReplyActionsAreAlwaysOfferedAndRouteOnlyForMailAlerts() {
+        let ref = MessageRef(account: "work", folder: "INBOX", uid: 12)
+        let category = PushNotifications.mailCategory
+        XCTAssertEqual(PushNotifications.mailActions(sessionAction: false).map(\.title), ["Reply", "Proposed Reply"])
+        XCTAssertEqual(PushNotifications.mailActions(sessionAction: true).map(\.title),
+                       ["Reply", "Proposed Reply", "Open in Session"])
+        XCTAssertTrue(PushNotifications.mailActions(sessionAction: true).allSatisfy {
+            $0.options.contains(.foreground) && $0.options.contains(.authenticationRequired) })
+        // Reply actions do not depend on the Open in Session opt-in.
+        XCTAssertEqual(PushNotifications.action(identifier: PushNotifications.replyIdentifier, category: category,
+                                                ref: ref, sessionActionEnabled: false), .reply(ref))
+        XCTAssertEqual(PushNotifications.action(identifier: PushNotifications.proposedReplyIdentifier, category: category,
+                                                ref: ref, sessionActionEnabled: false), .proposedReply(ref))
+        XCTAssertNil(PushNotifications.action(identifier: PushNotifications.replyIdentifier, category: "",
+                                              ref: ref, sessionActionEnabled: true))
+        XCTAssertNil(PushNotifications.action(identifier: PushNotifications.proposedReplyIdentifier, category: "other",
+                                              ref: ref, sessionActionEnabled: true))
+    }
+
+    func testProposedReplyCallsUseTheHelperTimeout() {
+        XCTAssertEqual(APIClient.timeout(for: "/api/proposed-reply"), 150)
+    }
+
     func testDraftLinksAcceptOnlyExactTrustedNavigation() {
         XCTAssertEqual(DraftLink.parse(URL(string: "cxmail://draft/\(linkID)")!), linkID)
         XCTAssertEqual(DraftLink.parse(URL(string: "https://links.example.com/draft/\(linkID)")!, host: "links.example.com"), linkID)

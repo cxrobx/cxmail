@@ -15,6 +15,8 @@ struct NotificationAccount: Decodable, Identifiable {
 
 enum MailNotificationAction: Equatable {
     case read(MessageRef)
+    case reply(MessageRef)
+    case proposedReply(MessageRef)
     case openSession(MessageRef)
 }
 
@@ -23,6 +25,8 @@ final class PushNotifications: NSObject, UNUserNotificationCenterDelegate {
     static let shared = PushNotifications()
     nonisolated static let mailCategory = "CXMAIL_SMART_MAIL"
     nonisolated static let openSessionIdentifier = "CXMAIL_OPEN_SESSION"
+    nonisolated static let replyIdentifier = "CXMAIL_REPLY"
+    nonisolated static let proposedReplyIdentifier = "CXMAIL_PROPOSED_REPLY"
     var status = "Notifications are off"
     var settings: NotificationSettings?
     private(set) var accounts: [NotificationAccount] = []
@@ -52,16 +56,29 @@ final class PushNotifications: NSObject, UNUserNotificationCenterDelegate {
         registerCategories()
     }
 
-    func registerCategories() {
-        let center = UNUserNotificationCenter.current()
-        guard offersSessionAction else {
-            center.setNotificationCategories([])
-            return
+    /// The press-and-hold actions on a mail alert. Reply and Proposed Reply are
+    /// always offered; Open in Session follows its setting.
+    nonisolated static func mailActions(sessionAction: Bool) -> [UNNotificationAction] {
+        var actions = [
+            UNNotificationAction(identifier: replyIdentifier, title: "Reply",
+                options: [.foreground, .authenticationRequired],
+                icon: UNNotificationActionIcon(systemImageName: "arrowshape.turn.up.left")),
+            UNNotificationAction(identifier: proposedReplyIdentifier, title: "Proposed Reply",
+                options: [.foreground, .authenticationRequired],
+                icon: UNNotificationActionIcon(systemImageName: "wand.and.sparkles")),
+        ]
+        if sessionAction {
+            actions.append(UNNotificationAction(identifier: openSessionIdentifier, title: "Open in Session",
+                options: [.foreground, .authenticationRequired],
+                icon: UNNotificationActionIcon(systemImageName: "arrow.up.forward.app")))
         }
-        let action = UNNotificationAction(identifier: Self.openSessionIdentifier,
-            title: "Open in Session", options: [.foreground, .authenticationRequired])
-        center.setNotificationCategories([
-            UNNotificationCategory(identifier: Self.mailCategory, actions: [action], intentIdentifiers: [], options: [])
+        return actions
+    }
+
+    func registerCategories() {
+        UNUserNotificationCenter.current().setNotificationCategories([
+            UNNotificationCategory(identifier: Self.mailCategory, actions: Self.mailActions(sessionAction: offersSessionAction),
+                                   intentIdentifiers: [], options: [])
         ])
     }
 
@@ -192,6 +209,10 @@ final class PushNotifications: NSObject, UNUserNotificationCenterDelegate {
         switch identifier {
         case UNNotificationDefaultActionIdentifier:
             return .read(ref)
+        case replyIdentifier where category == mailCategory:
+            return .reply(ref)
+        case proposedReplyIdentifier where category == mailCategory:
+            return .proposedReply(ref)
         case openSessionIdentifier where category == mailCategory && sessionActionEnabled:
             return .openSession(ref)
         default:
@@ -268,7 +289,7 @@ struct NotificationSettingsSection: View {
             }.disabled(sender.isEmpty)
             if let error = push.error { Text(error).foregroundStyle(.red) }
         } header: { Text("Smart notifications") } footer: {
-            Text("Alerts show the sender, subject, and a short preview. Lock Screen previews follow your iOS notification settings. Alerts cover trusted senders and mail Luna identifies as important.")
+            Text("Alerts show the sender, subject, and a short preview. Lock Screen previews follow your iOS notification settings. Alerts cover trusted senders and mail Luna identifies as important. Press and hold an alert to Reply, or to get a Proposed Reply written in your voice.")
         }
         if !push.accounts.isEmpty {
             Section {

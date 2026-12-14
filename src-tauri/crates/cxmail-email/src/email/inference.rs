@@ -702,15 +702,33 @@ fn openai_compatible_body(
     max_tokens: u32,
     temperature: f32,
 ) -> serde_json::Value {
+    let reasoning = provider == ProviderKind::Openai && openai_uses_fixed_sampling(model);
+    // A reasoning model spends `max_completion_tokens` on its hidden reasoning
+    // too, so a 500-token reply budget came back as no text at all. The
+    // headroom is a ceiling, not a charge: only tokens used are billed.
+    let max_tokens = if reasoning { max_tokens + OPENAI_REASONING_HEADROOM } else { max_tokens };
     openai_compatible_body_with(
         provider,
         model,
         system_prompt,
         user_prompt,
         max_tokens,
-        Some(temperature),
+        (!reasoning).then_some(temperature),
         None,
     )
+}
+
+/// Extra completion tokens a reasoning model may think with on top of the
+/// caller's answer budget.
+const OPENAI_REASONING_HEADROOM: u32 = 8_000;
+
+/// OpenAI's reasoning models (gpt-5 onward, o-series) accept only the default
+/// temperature and answer anything else with `400 Unsupported value:
+/// 'temperature'`, which failed every prose helper on the default gpt-6-luna.
+/// Only the gpt-4 and gpt-3.5 generations still take it.
+fn openai_uses_fixed_sampling(model: &str) -> bool {
+    let m = model.trim();
+    !(m.starts_with("gpt-4") || m.starts_with("gpt-3.5"))
 }
 
 /// Valid `reasoning_effort` values.
@@ -978,10 +996,25 @@ mod tests {
         );
         assert_eq!(compatible["max_tokens"], 100);
         assert!(compatible.get("max_completion_tokens").is_none());
-        assert_eq!(openai["max_completion_tokens"], 100);
+        assert_eq!(openai["max_completion_tokens"], 100 + OPENAI_REASONING_HEADROOM);
         // Thinking off for local models; never sent to OpenAI unasked.
         assert_eq!(compatible["reasoning_effort"], "none");
         assert!(openai.get("reasoning_effort").is_none());
+    }
+
+    #[test]
+    fn openai_reasoning_models_get_no_temperature_and_older_ones_keep_it() {
+        for model in ["gpt-6-luna", "gpt-6.2-sol", "o4-mini"] {
+            let body = openai_compatible_body(ProviderKind::Openai, model, "s", "u", 100, 0.7);
+            assert!(body.get("temperature").is_none(), "{model}");
+            assert_eq!(body["max_completion_tokens"], 100 + OPENAI_REASONING_HEADROOM, "{model}");
+        }
+        let older = openai_compatible_body(ProviderKind::Openai, "gpt-4.1", "s", "u", 100, 0.7);
+        assert!((older["temperature"].as_f64().unwrap() - 0.7).abs() < 0.000_001);
+        assert_eq!(older["max_completion_tokens"], 100);
+        // Local servers keep sampling control whatever the model is called.
+        let local = openai_compatible_body(ProviderKind::Compatible, "gpt-oss", "s", "u", 100, 0.7);
+        assert!(local.get("temperature").is_some());
     }
 
     #[test]

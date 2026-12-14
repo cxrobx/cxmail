@@ -29,7 +29,7 @@ pub use cxmail_mcp::remote_campaigns as mcp_remote_campaigns;
 pub use cxmail_mcp::send_proposals as mcp_send_proposals;
 /// CXMail Remote's chat bridge (`cxmail-mcp remote chat`).
 pub use commands::chat::{run_remote_chat, ChatSeed};
-pub use commands::intelligence::answer_mail;
+pub use commands::intelligence::{answer_mail, proposed_reply};
 
 use std::collections::HashMap;
 use std::fs;

@@ -63,6 +63,12 @@ struct RootView: View {
             if store.api.fixture, let index = args.firstIndex(of: "--draft-link"), args.indices.contains(index + 1), let url = URL(string: args[index + 1]) {
                 store.receiveDraftLink(url)
             }
+            // UI tests stand in for pressing and holding a mail alert.
+            if store.api.fixture {
+                let ref = MessageRef(account: "work", folder: "INBOX", uid: 10)
+                if args.contains("--notification-reply") { PushNotifications.shared.pendingAction = .reply(ref) }
+                if args.contains("--notification-proposed-reply") { PushNotifications.shared.pendingAction = .proposedReply(ref) }
+            }
             // Deep-link a fixture launch without the system "Open in" prompt.
             if store.api.fixture, let index = args.firstIndex(of: "--open-url"), args.indices.contains(index + 1),
                let url = URL(string: args[index + 1]) { openURL(url) }
@@ -73,12 +79,7 @@ struct RootView: View {
         .task { await proposals.refreshBadge() }
         .onChange(of: phase) { _, value in if value == .active { Task { await proposals.refreshBadge() } } }
         .onChange(of: PushNotifications.shared.pendingAction, initial: true) { _, action in
-            guard let action else { return }
-            PushNotifications.shared.pendingAction = nil
-            switch action {
-            case .read(let ref): store.selected = ref
-            case .openSession(let ref): store.requestSession(for: ref)
-            }
+            if let action { perform(action) }
         }
         .task(id: store.listKey) {
             if store.tab == .search { try? await Task.sleep(for: .milliseconds(300)); if Task.isCancelled { return } }
@@ -150,6 +151,17 @@ struct RootView: View {
         }
         pendingPlan = nil
         planLink = link
+    }
+
+    /// A tapped alert or one of its press-and-hold actions.
+    private func perform(_ action: MailNotificationAction) {
+        PushNotifications.shared.pendingAction = nil
+        switch action {
+        case .read(let ref): store.selected = ref
+        case .reply(let ref): Task { await store.replyFromNotification(ref, proposed: false) }
+        case .proposedReply(let ref): Task { await store.replyFromNotification(ref, proposed: true) }
+        case .openSession(let ref): store.requestSession(for: ref)
+        }
     }
 
     private func openURL(_ url: URL) {

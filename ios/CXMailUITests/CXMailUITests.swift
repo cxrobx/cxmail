@@ -35,6 +35,29 @@ final class CXMailUITests: XCTestCase {
         XCTAssertTrue(app.alerts.staticTexts["Opened a Claude thread in T3 on the mini."].waitForExistence(timeout: 8))
     }
 
+    func testNotificationProposedReplyFillsTheReplyComposer() {
+        XCUIDevice.shared.orientation = .portrait
+        launch(["--notification-proposed-reply"])
+        let body = app.textViews["composeBody"]
+        XCTAssertTrue(body.waitForExistence(timeout: 10), "Proposed Reply opens the reply composer")
+        XCTAssertTrue(app.navigationBars["Reply"].exists)
+        let filled = NSPredicate(format: "value CONTAINS %@", "Thursday works for me")
+        expectation(for: filled, evaluatedWith: body)
+        waitForExpectations(timeout: 10)
+        XCTAssertFalse(app.descendants(matching: .any)["proposedReplyBanner"].exists, "A filled reply leaves no banner")
+        capture("Proposed reply in the composer")
+    }
+
+    func testNotificationReplyOpensAnEmptyReplyComposer() {
+        XCUIDevice.shared.orientation = .portrait
+        launch(["--notification-reply"])
+        let body = app.textViews["composeBody"]
+        XCTAssertTrue(body.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.navigationBars["Reply"].exists)
+        XCTAssertFalse((body.value as? String ?? "").contains("Thursday works for me"))
+        XCTAssertFalse(app.descendants(matching: .any)["proposedReplyBanner"].exists)
+    }
+
     func testInboxContextMenuNotifyMeToggles() {
         XCUIDevice.shared.orientation = .portrait
         launch()

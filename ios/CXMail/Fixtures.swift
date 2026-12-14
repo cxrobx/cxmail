@@ -371,6 +371,11 @@ import UIKit
                 throw MailError.server("Expected exactly one pasted photo with this message.")
             }
         case "/api/chat/interrupt": revision = 3
+        case "/api/proposed-reply":
+            guard body?["account"] is String, body?["folder"] is String, body?["uid"] is Int else {
+                throw MailError.server("The proposed reply request did not name a message.")
+            }
+            result = ["body": "Hi Maya,\n\nThursday works for me. [Confirm the time.]"]
         case "/api/claude-thread":
             if ProcessInfo.processInfo.arguments.contains("--session-fixture") {
                 guard body?["account"] as? String == "work", body?["folder"] as? String == "INBOX",

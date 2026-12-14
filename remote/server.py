@@ -975,6 +975,19 @@ class SendError(Exception):
     pass
 
 
+_REPLY_BREAK = re.compile(r"<\s*br\s*/?\s*>|<\s*/\s*(p|div|li|h[1-6])\s*>", re.I)
+
+
+def reply_text(body):
+    """The AI reply as plain paragraphs for the phone's reply composer, which
+    edits text: voice examples are HTML, so the model often answers in <p>s."""
+    import html as htmllib
+    text = _REPLY_BREAK.sub("\n\n", body)
+    text = htmllib.unescape(re.sub(r"<[^>]*>", "", text)).replace("\r\n", "\n")
+    text = "\n".join(line.strip() for line in text.split("\n"))
+    return re.sub(r"\n{3,}", "\n\n", text).strip()
+
+
 def draft_is_gone(error):
     # Match the signed helper's specific authoritative IMAP existence failure.
     # Account/folder errors, timeouts and digest mismatches must never hide mail.
@@ -1925,6 +1938,24 @@ class Handler(BaseHTTPRequestHandler):
                     return self._send(200, run_send_bin("answer-mail", payload={"query": query, "account_ids": scope}))
                 except SendError:
                     return self._err(502, "Ask Mail couldn’t answer. Try again or check Mail intelligence on the Mac.")
+            if url.path == "/api/proposed-reply":
+                # The notification's Proposed Reply: in-voice text for the reply
+                # composer. Generates only; nothing is saved or sent here.
+                account, folder, uid = data.get("account"), data.get("folder"), data.get("uid")
+                if (not isinstance(account, str) or not account or not isinstance(folder, str) or not folder
+                        or type(uid) is not int or not 1 <= uid <= 4294967295):
+                    return self._err(400, "account, folder and uid are required")
+                with db() as c:
+                    if not get_message(c, account, folder, uid):
+                        return self._err(404, "message not found")
+                try:
+                    out = run_send_bin("proposed-reply", payload={"account": account, "folder": folder, "uid": uid})
+                except SendError as e:
+                    return self._err(502, str(e))
+                body = out.get("body") if isinstance(out, dict) else None
+                if not isinstance(body, str) or not body.strip():
+                    return self._err(502, "The AI model returned an empty reply. Try again.")
+                return self._send(200, {"body": reply_text(body)})
             if url.path == "/api/action":
                 m = {
                     "account": str(data.get("account", "")),

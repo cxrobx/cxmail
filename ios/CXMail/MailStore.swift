@@ -102,6 +102,8 @@ final class MailStore {
     private var openingSessions = Set<MessageRef>()
     var pending = Set<String>()
     var composer: LocalDraft?
+    /// The Proposed Reply being written for the composer with this draft id.
+    var proposedReply: ProposedReplyState?
     var recoveredDraft: LocalDraft?
     var recoveredEdits: [String: LocalDraft] = [:]
     var draftLinkRequest = 0
@@ -463,6 +465,27 @@ final class MailStore {
         if let url = error as? URLError, url.code == .cancelled { return true }
         return false
     }
+    /// Reply or Proposed Reply from a notification's press-and-hold menu. Both
+    /// open the normal reply composer; Proposed Reply then asks the mini for an
+    /// in-voice draft and hands it to that composer, which the person edits and
+    /// reviews before anything is sent.
+    func replyFromNotification(_ ref: MessageRef, proposed: Bool) async {
+        let message: MailMessage
+        do { message = try await self.message(ref) } catch { self.error = friendly(error); return }
+        newDraft(reply: message)
+        // A recovered draft or another open composer wins; never write into it.
+        guard proposed, let draft = composer, draft.reply == ref, draft.body.isEmpty else { return }
+        proposedReply = .writing(draft.id)
+        do {
+            let result: ProposedReplyResponse = try await api.post("/api/proposed-reply", body: ref.payload)
+            guard proposedReply == .writing(draft.id) else { return }
+            proposedReply = .ready(draft.id, result.body)
+        } catch {
+            guard proposedReply == .writing(draft.id) else { return }
+            proposedReply = .failed(draft.id, friendly(error))
+        }
+    }
+
     func newDraft(reply: MailMessage? = nil, all: Bool = false) {
         guard composer == nil else { return }
         if let recoveredDraft { composer = recoveredDraft; return }
@@ -642,3 +665,14 @@ enum GuardedSendOutcome: Equatable {
     case superseded(MessageRef)
     case missing
 }
+
+enum ProposedReplyState: Equatable {
+    case writing(UUID)
+    case ready(UUID, String)
+    case failed(UUID, String)
+    var draftID: UUID {
+        switch self { case .writing(let id), .ready(let id, _), .failed(let id, _): id }
+    }
+}
+
+struct ProposedReplyResponse: Decodable { let body: String }
