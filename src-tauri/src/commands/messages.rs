@@ -980,6 +980,42 @@ pub async fn mark_as_read(
     Ok(())
 }
 
+/// Mark INBOX messages read once the account has replied in their thread
+/// (`db::reply_read` holds the rule and its guards). Server first, then the
+/// local row: a local-only mark would be undone by the next flag
+/// reconciliation. Leaves the session SELECTed on INBOX.
+async fn mark_replied_threads_read(
+    state: &AppState,
+    account: &db::accounts::Account,
+    sent_folder: &str,
+    session: &mut imap::ImapSession,
+) -> Result<(), AppError> {
+    let plan = {
+        let conn = state.db.safe_lock();
+        db::reply_read::plan(&conn, &account.id, sent_folder)?
+    };
+
+    let mut marked = Vec::with_capacity(plan.inbox_uids.len());
+    if !plan.inbox_uids.is_empty() {
+        imap::select_folder(session, "INBOX").await?;
+        for uid in &plan.inbox_uids {
+            match imap::store_flags(session, *uid, true, "\\Seen").await {
+                Ok(()) => marked.push(*uid),
+                Err(e) => log::warn!("mark-replied-read: {} INBOX uid {uid}: {e}", account.email),
+            }
+        }
+        log::info!(
+            "mark-replied-read: {} marked {}/{} answered INBOX messages read",
+            account.email,
+            marked.len(),
+            plan.inbox_uids.len()
+        );
+    }
+
+    let conn = state.db.safe_lock();
+    db::reply_read::commit(&conn, &account.id, &plan, &marked)
+}
+
 #[tauri::command]
 pub async fn mark_as_unread(
     state: State<'_, AppState>,
@@ -1264,6 +1300,16 @@ pub async fn sync_all_inboxes_inner(
                         "sync_all_inboxes: Sent sync for {} ({}) failed: {}",
                         account.email, sent_folder, e
                     ),
+                }
+
+                // Replied-to mail is read mail: mark INBOX messages answered by
+                // a newly synced Sent message as \Seen, on this same session.
+                // Best-effort like Drafts and Sent.
+                if let Err(e) = mark_replied_threads_read(state, account, &sent_folder, &mut session).await {
+                    log::warn!(
+                        "sync_all_inboxes: mark-replied-read for {} failed: {}",
+                        account.email, e
+                    );
                 }
 
                 let _ = imap::disconnect(session, &account.email).await;

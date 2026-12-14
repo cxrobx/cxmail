@@ -5,6 +5,7 @@ All notable changes to CXMail are documented here.
 ## Unreleased
 
 ### Changed
+- **Replying marks the thread read.** Once you reply in a thread, from CXMail on the Mac or phone or from Gmail web, the next sync marks the unread inbox messages that came before your reply as read, in Gmail too. Mail that arrives after your reply stays unread, a message you mark unread yourself stays unread, and mail you send yourself doesn't count as a reply.
 - **Stopped campaigns no longer read "Finished".** Desktop, Remote and iPhone list Stopped and Completed separately (the old Done/Finished group mixed them), and a stopped campaign that never sent anything reads "Stopped · never sent". Badges and what needs attention are unchanged.
 - **Finished chat turns fold.** Once Claude answers, its steps (tool calls, interim notes, approvals) collapse into one "Worked for 34s · searched mail, read 3 emails" row above the reply; tap to see each step.
 - **Claude chat on iPhone, rebuilt on T3 Code's layout.** Tool calls fold into one work-log line ("Searched mail, read 2 emails · 4s") that opens to each step; approvals sit above the composer and close the keyboard; a Working capsule and a scroll-to-end button float above a composer the transcript never runs under. Replies are unboxed with copy and time; your messages are neutral bubbles.

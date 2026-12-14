@@ -21,6 +21,7 @@ pub mod messages;
 pub mod needs_you;
 pub mod nudges;
 pub mod rules;
+pub mod reply_read;
 pub mod scheduled;
 pub mod schema;
 pub mod search;
