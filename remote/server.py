@@ -72,6 +72,9 @@ PHONE_SESSIONS = os.environ.get("CXMAIL_PHONE_SESSIONS", os.path.expanduser(
 # and the new tab is waiting in the CXMail Herdr space.
 HERDR_PHONE_LINK = "rex://"
 SEND_BIN = os.environ.get("CXMAIL_SEND_BIN", "/Applications/CXMail.app/Contents/MacOS/cxmail-mcp")
+# Optional binary for Proposed Reply alone. That subcommand only reads mail and
+# returns before any migration, so it can be newer than the send helper.
+REPLY_BIN = os.environ.get("CXMAIL_REPLY_BIN", "")
 SEARCH_BIN = os.environ.get("CXMAIL_SEARCH_BIN", SEND_BIN)
 SCHEDULE_PATH = os.environ.get('CXMAIL_SCHEDULE_DB', os.path.expanduser(
     '~/Library/Application Support/com.cxmail.remote/scheduled.sqlite'))
@@ -1018,7 +1021,8 @@ def log_send_timings(out):
 def _run_send_bin(args, payload):
     try:
         p = subprocess.run(
-            [SEND_BIN, "remote"] + [str(a) for a in args],
+            [REPLY_BIN if REPLY_BIN and args and args[0] == "proposed-reply" else SEND_BIN, "remote"]
+            + [str(a) for a in args],
             capture_output=True, text=True, timeout=120,
             **({"input": json.dumps(payload)} if payload is not None else {"stdin": subprocess.DEVNULL}),
             env=dict(os.environ, CXMAIL_MCP_IDLE_GRACE_SECS="0"),

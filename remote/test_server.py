@@ -472,6 +472,19 @@ class Api(unittest.TestCase):
             self.assertEqual(status, 502)
             self.assertIn(b"away from the AI model", body)
 
+    def test_proposed_reply_alone_may_run_from_its_own_binary(self):
+        done = subprocess.CompletedProcess([], 0, stdout='{"body": "Hi"}\n', stderr="")
+        with patch.object(server, "REPLY_BIN", "/opt/reply-bin"), patch.object(server, "SEND_BIN", "/opt/send-bin"), \
+                patch.object(server.subprocess, "run", return_value=done) as run:
+            server.run_send_bin("proposed-reply", payload={"uid": 1})
+            self.assertEqual(run.call_args[0][0][:2], ["/opt/reply-bin", "remote"])
+            server.run_send_bin("build-info")
+            self.assertEqual(run.call_args[0][0][:2], ["/opt/send-bin", "remote"])
+        with patch.object(server, "REPLY_BIN", ""), patch.object(server, "SEND_BIN", "/opt/send-bin"), \
+                patch.object(server.subprocess, "run", return_value=done) as run:
+            server.run_send_bin("proposed-reply", payload={"uid": 1})
+            self.assertEqual(run.call_args[0][0][0], "/opt/send-bin")
+
     def test_search_preview_is_message_text_even_when_recipient_metadata_matched(self):
         # This is the actual shared FTS schema/behavior: -1 picks the matching
         # recipients column, whose stored form is JSON. It is search evidence,
