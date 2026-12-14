@@ -32,6 +32,7 @@ import urllib.parse
 import urllib.request
 from collections import OrderedDict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import campaign_plan
 from scheduled import ScheduledQueue, ScheduleConflict
 from notifications import Notifications, thread_key
 
@@ -1804,6 +1805,15 @@ class Handler(BaseHTTPRequestHandler):
             if url.path == "/api/folders":
                 with db() as c:
                     return self._send(200, folders(c, q.get("account", "")))
+            if url.path == "/api/campaign-plan":
+                if url.params or url.fragment:
+                    return self._err(400, "Invalid campaign link.")
+                try:
+                    with db() as c:
+                        status, body = campaign_plan.review(c, url.query)
+                except (sqlite3.Error, OSError):
+                    return self._err(503, "Campaign data unavailable. Try again.")
+                return self._send(status, body)
             if url.path == "/api/campaigns":
                 status = self._campaign_status(q.get("status"))
                 try:

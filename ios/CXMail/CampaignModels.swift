@@ -320,6 +320,8 @@ enum CampaignRoute: Hashable {
     static func path(from url: URL) -> [CampaignRoute]? {
         guard url.scheme == "cxmail", url.host == "campaigns" else { return nil }
         let parts = url.pathComponents.filter { $0 != "/" }
+        let canonical = "cxmail://campaigns" + parts.map { "/" + $0 }.joined()
+        guard url.absoluteString == canonical else { return nil }
         guard let first = parts.first else { return [] }
         if first == "settings" { return parts.count == 1 ? [.settings] : nil }
         guard first.range(of: #"^[A-Za-z0-9_-]{1,128}$"#, options: .regularExpression) != nil else { return nil }

@@ -523,6 +523,17 @@ extension Fixtures {
         let id = q["id"] ?? body?["campaign_id"] as? String ?? ""
         func require() throws { if campaigns[id] == nil { throw MailError.server("campaign '\(id)' not found") } }
         switch path {
+        case "/api/campaign-plan":
+            guard body == nil, !id.hasSuffix("f") else { throw MailError.server("Refresh this plan on the Mac.") }
+            let rows: [[String: Any]] = ["alex", "sam", "casey"].enumerated().map { index, name in
+                ["id": index + 1, "email": "\(name)@studio.example", "variant": index == 2 ? "Tour" : "Invitation",
+                 "timezone": "America/Chicago", "subject": "Open studio for \(name)", "opener": "Visit the print studio on Friday.",
+                 "followup_subject": "Re: Open studio for \(name)", "followup": "Would Saturday work better?"]
+            }
+            return ["campaign_id": id, "name": id.hasSuffix("a") ? "Studio weekend" : "Workshop weekend",
+                    "sender_name": "Morgan", "sender_email": "hello@studio.example", "window_days": "1,2,3,4,5",
+                    "window_start_hour": 8, "window_end_hour": 18, "daily_cap": 10, "delay_days": 4,
+                    "start_date": "2027-01-05", "assignments": rows] as [String: Any]
         case "/api/campaigns":
             return ProcessInfo.processInfo.arguments.contains("--no-campaigns") ? [[String: Any]]() : campaignOrder.map(campaignSummary)
         case "/api/campaign": try require(); return campaignDetail(id)

@@ -151,6 +151,13 @@ Authenticated, CSRF-protected routes: `GET /api/scheduled`, `POST /api/schedule`
 `POST /api/scheduled/cancel` (`id`). GET needs tailnet identity; both POST routes
 also require the JSON/header guard. No scheduling or send tool is added to MCP.
 
+## Campaign proposals
+
+The authenticated `GET /api/campaign-plan?id=<id>` returns proposed plain text
+and current timing for pending recipients. The mini checks the local file and the
+read-only database in [campaign_plan.py](campaign_plan.py). It never invokes a
+send helper or writes a campaign. See [link setup](../docs/draft-links.md).
+
 ## Security
 
 - Bound to `127.0.0.1`; reachable only through Tailscale Serve.

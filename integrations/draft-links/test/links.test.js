@@ -9,10 +9,10 @@ const env = new Proxy({ LINK_APP_ID: "ABCDEFGHIJ.app.cxmail.remote" }, {
   }
 });
 const get = (path, method = "GET", config = env) => worker.fetch(new Request(`https://links.example.com${path}`, { method }), config);
-test("association advertises only draft links", async () => {
+test("association advertises only draft and campaign links", async () => {
   const r = await get("/.well-known/apple-app-site-association");
   assert.equal(r.status, 200);
-  assert.deepEqual(await r.json(), { applinks: { details: [{ appIDs: [env.LINK_APP_ID], components: [{ "/": "/draft/*" }] }] } });
+  assert.deepEqual(await r.json(), { applinks: { details: [{ appIDs: [env.LINK_APP_ID], components: [{ "/": "/draft/*" }, { "/": "/campaigns/*" }] }] } });
 });
 test("all UUIDs get the generic fallback; no existence oracle or network access", async () => {
   for (const draft of [id, "00000000-0000-0000-0000-000000000000"]) {
@@ -37,4 +37,28 @@ test("strict paths, methods and configuration", async () => {
   assert.equal((await get(`/draft/${id}`, "GET", {})).status, 404);
   const head = await get(`/draft/${id}`, "HEAD");
   assert.equal(head.status, 200); assert.equal(await head.text(), "");
+});
+
+test("campaign handoff is navigation only and never resolves a plan", async () => {
+  for (const campaign of ["cmp_" + "0".repeat(32), "cmp_" + "ab".repeat(16)]) {
+    const path = "/campaigns/" + campaign;
+    const r = await get(path);
+    assert.equal(r.status, 200);
+    const body = await r.text();
+    const target = `cxmail://campaigns/${campaign}/plan`;
+    assert.ok(body.includes(`href="${target}"`));
+    assert.ok(body.includes(`location.replace(${JSON.stringify(target)})`));
+    assert.doesNotMatch(body, /https?:|\/api\/|\.ts\.net|fetch\(|@/);
+    assert.equal(r.headers.get("Cache-Control"), "no-store");
+    assert.equal(r.headers.get("Referrer-Policy"), "no-referrer");
+    assert.ok(r.headers.get("Content-Security-Policy").includes("default-src 'none'"));
+    const head = await get(path, "HEAD");
+    assert.equal(head.status, 200);
+    assert.equal(await head.text(), "");
+    for (const suffix of ["/", "/approve", "/plan", "/resume", "?id=x", "?", "#x", "%2F", "a"])
+      assert.equal((await get(path + suffix)).status, 404);
+    for (const invalid of [path.toUpperCase(), path.slice(0,-1), path.replace("cmp_", "%63mp_"), "/api/campaign-plan", "/campaigns/settings"])
+      assert.equal((await get(invalid)).status, 404);
+    assert.equal((await get(path, "POST")).status, 404);
+  }
 });

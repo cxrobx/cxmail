@@ -1470,6 +1470,83 @@ class Api(unittest.TestCase):
             self.assertEqual(self.req("/api/send-proposals/reject", {"proposal_id": pid})[0], 200)
             self.assertEqual(calls[-1], ("send-proposal-reject", pid))
 
+    def test_campaign_plan_review_is_private_read_only_and_current(self):
+        cid = "cmp_" + "a" * 32
+        url = "/api/campaign-plan?id=" + cid
+        arm = dict(variant="Tour", timezone="America/Chicago", district="West",
+                   subject="A studio visit", opener="Come on Friday.", followup="Or Saturday?")
+        plan = dict(campaign_id=cid, sender_name="Morgan",
+                    assignments={"7": arm, "8": dict(arm, variant="Preview", subject="Re: A preview")})
+        with tempfile.TemporaryDirectory() as directory, patch.object(server.campaign_plan, "DIRECTORY", directory), \
+                patch.object(server, "run_send_bin", side_effect=AssertionError("No helper calls")):
+            path = os.path.join(directory, cid + ".json")
+            def write(value):
+                with open(path, "w") as f:
+                    json.dump(value, f)
+            self.assertEqual(self.req(url, login=None)[0], 403)
+            self.assertEqual(self.req(url, login="other@example.com")[0], 403)
+            self.assertEqual(self.req(url, {})[0], 404)
+            for bad in [url + "&id=" + cid, url + "&extra=1", url.upper().replace("/API/CAMPAIGN-PLAN", "/api/campaign-plan"),
+                        url[:-1], url + "%2F..", url.replace("cmp_", "%63mp_")]:
+                self.assertEqual(self.req(bad)[0], 400)
+            self.assertEqual(self.req(url)[0], 404)
+            os.symlink(FIXTURE, path)
+            self.assertEqual(self.req(url)[0], 422)
+            os.unlink(path)
+            with open(path, "wb") as f:
+                f.truncate(8_000_001)
+            self.assertEqual(self.req(url)[0], 422)
+            with open(path, "w") as f:
+                f.write('{"x":1,"x":2}')
+            self.assertEqual(self.req(url)[0], 422)
+            for bad in [dict(plan, campaign_id="other"), dict(plan, sender_name=""), dict(plan, assignments=[]),
+                        *[dict(plan, assignments={"7": dict(arm, **change), "8": plan["assignments"]["8"]})
+                          for change in [dict(timezone="Moon/Unknown"), dict(subject="a\nb"), dict(opener=None),
+                                         dict(followup="{{oops}}"), dict(extra="secret"), dict(variant="Original")]]]:
+                write(bad)
+                code, _, data = self.req(url)
+                self.assertEqual(code, 422)
+                self.assertNotIn(b"studio", data)
+                self.assertNotIn(directory.encode(), data)
+            with sqlite3.connect(FIXTURE) as c:
+                c.executescript("""
+                    CREATE TABLE campaigns(id, account_id, name, status, updated_at, daily_cap,
+                        start_date, window_days, window_start_hour, window_end_hour);
+                    CREATE TABLE campaign_steps(campaign_id, step_order, delay_days, delay_seconds_override);
+                    CREATE TABLE campaign_recipients(campaign_id, id, email, status, updated_at);
+                    CREATE TABLE campaign_sends(campaign_id, recipient_id, status);
+                """)
+                c.execute("INSERT INTO campaigns VALUES (?, 'a1', 'Studio', 'sending', '2020-01-01', 10, NULL, '1,2', 8, 18)", (cid,))
+                c.executemany("INSERT INTO campaign_steps VALUES (?, ?, ?, NULL)", [(cid, 1, 0), (cid, 2, 4)])
+                c.executemany("INSERT INTO campaign_recipients VALUES (?, ?, ?, ?, '2020-01-01')",
+                              [(cid, 7, "alex@studio.example", "pending"), (cid, 8, "sam@studio.example", "pending"),
+                               (cid, 9, "pat@studio.example", "done")])
+                c.commit()
+                write(plan)
+                code, headers, data = self.req(url)
+                self.assertEqual(code, 200)
+                self.assertEqual(headers["Cache-Control"], "no-store")
+                result = json.loads(data)
+                self.assertEqual(result["delay_days"], 4)
+                self.assertEqual(result["sender_name"], "Morgan")
+                self.assertEqual(result["assignments"], [
+                    dict(arm, id=7, email="alex@studio.example", followup_subject="Re: A studio visit"),
+                    dict(plan["assignments"]["8"], id=8, email="sam@studio.example", followup_subject="Re: A preview")])
+                write(dict(plan, assignments={"7": arm, "9": plan["assignments"]["8"]}))
+                self.assertEqual(self.req(url)[0], 409)
+                write(plan)
+                os.utime(path, (1, 1))
+                self.assertEqual(self.req(url)[0], 409)
+                write(plan)
+                c.execute("INSERT INTO campaign_sends VALUES (?, 7, 'sending')", (cid,))
+                c.commit()
+                self.assertEqual(self.req(url)[0], 409)
+                c.execute("DELETE FROM campaign_sends")
+                c.execute("CREATE TABLE campaign_experiments(campaign_id)")
+                c.execute("INSERT INTO campaign_experiments VALUES (?)", (cid,))
+                c.commit()
+                self.assertEqual(self.req(url)[0], 409)
+
     def test_campaigns_endpoints_enforce_auth_csrf_and_fingerprints(self):
         # Unauthenticated requests rejected
         self.assertEqual(self.req("/api/campaigns", login=None)[0], 403)

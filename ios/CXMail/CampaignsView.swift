@@ -245,6 +245,15 @@ struct CampaignDetailView: View {
                         Text("You’ll see rendered samples, every exclusion and the exact fingerprints before anything is sent.")
                     }
                 }
+                if !summary.isFinished, summary.tally.pending > 0 {
+                    Section {
+                        NavigationLink {
+                            CampaignPlanView(api: store.api, id: id)
+                        } label: {
+                            Label("Review proposed copy", systemImage: "doc.text.magnifyingglass")
+                        }
+                    }
+                }
                 startDate(summary)
                 progress(summary)
                 limits(summary)

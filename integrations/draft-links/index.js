@@ -1,6 +1,7 @@
 // Public navigation metadata only. No mail API, storage, credentials or fetches.
 const ID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
 const DRAFT = new RegExp(`^/draft/(${ID})$`);
+const CAMPAIGN = /^\/campaigns\/(cmp_[0-9a-f]{32})$/;
 export default {
   async fetch(request, env) {
     const headers = { "Cache-Control": "no-store", "Referrer-Policy": "no-referrer",
@@ -9,12 +10,20 @@ export default {
     const reply = (body, status, type) => new Response(request.method === "HEAD" ? null : body,
       { status, headers: { ...headers, "Content-Type": type } });
     const url = new URL(request.url);
-    if (!["GET", "HEAD"].includes(request.method) || url.search ||
+    if (!["GET", "HEAD"].includes(request.method) || url.protocol !== "https:" || url.port || /[?#]/.test(request.url) ||
         !/^[A-Z0-9]{10}\.[A-Za-z0-9.-]+$/.test(env.LINK_APP_ID ?? ""))
       return reply("Not found", 404, "text/plain");
     if (url.pathname === "/.well-known/apple-app-site-association")
       return reply(JSON.stringify({ applinks: { details: [{ appIDs: [env.LINK_APP_ID],
-        components: [{ "/": "/draft/*" }] }] } }), 200, "application/json");
+        components: [{ "/": "/draft/*" }, { "/": "/campaigns/*" }] }] } }), 200, "application/json");
+    const campaign = CAMPAIGN.exec(url.pathname);
+    if (campaign) {
+      const target = `cxmail://campaigns/${campaign[1]}/plan`;
+      return reply(`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Open in CXMail</title><body>
+        <h1>Review proposed copy</h1><p>Open CXMail on your iPhone with Tailscale connected. This page can’t display campaign details.</p>
+        <p><a href="${target}">Open in CXMail</a></p><p>If the prompt doesn’t appear, open this page in Safari and tap the link. Opening it won’t approve or send anything.</p>
+        <script>location.replace(${JSON.stringify(target)})</script></body></html>`, 200, "text/html; charset=utf-8");
+    }
     const match = DRAFT.exec(url.pathname);
     if (!match) return reply("Not found", 404, "text/plain");
     const target = `cxmail://draft/${match[1]}`;

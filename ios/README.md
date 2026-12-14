@@ -118,6 +118,12 @@ These companion schedules are separate from desktop compose-window schedules.
 
 ## Campaigns
 
+[Campaign links](../docs/draft-links.md) open the proposed copy in a separate
+read-only review. Choose a variant and recipient to read both subjects, messages
+and timing. You can also tap **Review proposed copy** from the campaign detail.
+The phone uses only the configured Tailscale server. It never substitutes live
+templates if the proposal is unavailable.
+
 The megaphone left of Settings in the mailbox bar opens Campaigns as a sheet
 (`cxmail://campaigns`, `/settings`, `/<id>`, `/<id>/approve|resume`). Its badge
 counts campaigns needing approval or re-approval and those paused by a stop rule,

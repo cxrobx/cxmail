@@ -22,6 +22,7 @@ def verify(base: str, app_id: str) -> None:
         "Origin": f"https://{host}/.well-known/apple-app-site-association",
         "Apple CDN": f"https://app-site-association.cdn-apple.com/a/v1/{host}",
     }
+    failures = []
     for label, url in endpoints.items():
         for encoding in ("identity", "gzip"):
             request = urllib.request.Request(url, headers={"Accept-Encoding": encoding,
@@ -35,16 +36,21 @@ def verify(base: str, app_id: str) -> None:
                         raise ValueError("association exceeds Apple's size limit")
                     if response.headers.get("Content-Encoding") == "gzip":
                         body = gzip.decompress(body)
+                    if len(body) > 131_072 or response.headers.get_content_type() != "application/json":
+                        raise ValueError("invalid size or content type")
                     details = json.loads(body)["applinks"]["details"]
-                    matched = any(app_id in item.get("appIDs", []) and
-                                  any(c.get("/") == "/draft/*" and not c.get("exclude")
-                                      for c in item.get("components", [])) for item in details)
-                    if not matched:
-                        raise ValueError("app identifier or /draft/* association does not match")
+                    expected = [{"appIDs": [app_id], "components": [
+                        {"/": "/draft/*"}, {"/": "/campaigns/*"}]}]
+                    if details != expected:
+                        raise ValueError("expected only draft and campaign links for the signed app")
                 print(f"{label} ({encoding}): valid")
             except urllib.error.HTTPError as error:
                 reason = error.headers.get("Apple-Failure-Reason", "association unavailable")
-                raise SystemExit(f"{label} ({encoding}): HTTP {error.code}: {reason}") from None
+                failures.append(f"{label} ({encoding}): HTTP {error.code}: {reason}")
+            except (ValueError, KeyError, TypeError, OSError) as error:
+                failures.append(f"{label} ({encoding}): {error}")
+    if failures:
+        raise SystemExit("\n".join(failures))
 
 
 if __name__ == "__main__":

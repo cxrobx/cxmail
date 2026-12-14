@@ -1,4 +1,4 @@
-# Draft links from agent sessions to CXMail
+# Draft and campaign links from agent sessions to CXMail
 
 After `compose_draft` or `edit_draft`, include the returned **Open in CXMail** HTTPS
 link in the session reply. The link names a stable draft UUID, not an IMAP UID.
@@ -13,10 +13,12 @@ Opening a link never sends or approves a send.
 The public metadata Worker in `integrations/draft-links` has no storage bindings,
 mail endpoint, credentials or outbound requests. Its only successful routes are:
 
-- `GET/HEAD /.well-known/apple-app-site-association`, associating `/draft/*`.
+- `GET/HEAD /.well-known/apple-app-site-association`, associating `/draft/*` and `/campaigns/*`.
 - `GET/HEAD /draft/<lowercase UUID>`, a generic fallback with a `cxmail://draft/…`
   button and app-open attempt. All syntactically valid IDs receive the same page;
   the public host never checks whether a draft exists.
+- `GET/HEAD /campaigns/<id>` for a lowercase campaign ID (cmp_ followed by 32 hex digits).
+  It offers the same generic handoff to `cxmail://campaigns/<id>/plan` for every valid ID.
 
 No email subject, recipient, body, trusted mini address or authentication material
 is included in the public page or link. UUIDs are identifiers, not capabilities:
@@ -26,6 +28,21 @@ table and checks active account, Drafts folder and matching UIDVALIDITY. It neve
 guesses by subject, invokes an MCP mutation or switches the phone's trusted server.
 The existing signed preview helper verifies the actual current draft before review.
 A later edit still invalidates the reviewed send digest.
+
+## Proposed campaign copy
+
+In T3 use `https://<configured-host>/campaigns/<id>` with the existing campaign ID.
+The phone opens a read-only review of the prepared proposal. A browser can ask
+for confirmation. If automatic opening is blocked, tap **Open in CXMail** in Safari.
+Keep Tailscale connected. The public page cannot look up the campaign or read mail.
+
+Only the configured mini resolves `GET /api/campaign-plan?id=<id>`, with the same
+login checks as drafts. It joins the prepared file to the current pending recipients
+and two-step schedule in a read-only snapshot. No live templates or approval actions
+appear in this review. An updated campaign, changed recipients, in-flight delivery,
+already staged experiment, or missing or invalid file requires a fresh check on the Mac.
+The phone reloads on foreground entry and pull to refresh. If a composer, chat,
+review or settings sheet is open, close it when ready and tap **Review proposed copy**.
 
 ## Deployment and configuration
 
