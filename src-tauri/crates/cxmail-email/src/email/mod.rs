@@ -30,6 +30,7 @@ pub mod oauth2;
 pub mod parser;
 pub mod providers;
 pub mod risk;
+pub mod risk_links;
 pub mod risk_model;
 pub mod scheduling;
 pub mod search_parse;
