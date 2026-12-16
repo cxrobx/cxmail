@@ -392,6 +392,7 @@ pub fn list_messages_for_group(
               JOIN keys k
                 ON k.account_id = m.account_id
                AND k.group_key = COALESCE(m.thread_root_id, m.message_id, 'uid:' || m.folder_name || ':' || m.uid)
+             WHERE m.id NOT IN (SELECT id FROM superseded_drafts)
              GROUP BY m.account_id, group_key
          ),
          ranked AS (
@@ -533,6 +534,7 @@ mod tests {
                 is_flagged INTEGER NOT NULL DEFAULT 0, is_pinned INTEGER NOT NULL DEFAULT 0,
                 has_attachments INTEGER NOT NULL DEFAULT 0, size_bytes INTEGER NOT NULL DEFAULT 0,
                 snippet TEXT, category TEXT, message_id TEXT, thread_root_id TEXT,
+                in_reply_to TEXT, reference_ids TEXT,
                 UNIQUE(account_id, folder_name, uid)
              );
              CREATE TABLE snoozed_messages (
@@ -561,6 +563,7 @@ mod tests {
                 ('acct-cxv', 'INBOX', 3, 'lunch?', 'friend@example.com');",
         )
         .unwrap();
+        crate::db::draft_cleanup::create_schema(&conn).unwrap();
         conn
     }
 

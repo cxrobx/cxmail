@@ -17,9 +17,9 @@ API, authentication and exact-draft send review. The web client remains supporte
 | Drafts tab, **send** | `cxmail-mcp remote preview-draft` shows every From/To/Cc/Bcc and attachment name and records a SHA-256 of the stored draft. `cxmail-mcp remote send-draft` refetches the draft and checks the digest before sending the original MIME body with its attachments and inline images. It then expunges that one draft UID. Send needs two taps. |
 | Native **Schedule send** | the same reviewed draft reference + digest, queued durably by this LaunchAgent; an atomic claim invokes the signed `send-draft` once when due. The phone can be closed. View outcomes or cancel pending sends from the clock in Drafts. |
 | Home Screen app | `apple-touch-icon` PNG, `viewport-fit=cover`, locked zoom, a floating glass tab bar (Inbox · Unread · Drafts · Sent · Search; New is the pencil top right) like Telly's, a pushed reader with a bottom action toolbar, edge-swipe back and pull to refresh (Safari's own gestures are gone in a standalone app) |
-| Long-press a message (right-click on a Mac) | Open in Claude (T3), Ask Claude in Chat, Reply, Reply all, Archive, Star, Mark read/unread, Move to…, Move to Trash (`delete_email` without `permanent`, so recoverable) |
-| **Open in Claude** | `t3 thread start` in the repo `resolve_project_repo` maps the sender to (the desktop's resolver), else the home project, with the desktop handoff's prompt. Uses `~/.t3/bin/t3` first: Homebrew's copy can lag the T3 server's database |
-| **Claude chat bubble** | `cxmail-mcp remote chat [<account> <folder> <uid>]`: the desktop chat panel's own launch (`chat::assemble_launch`), flags (gotcha #64) and permission gate (`chat::pump_stdout`), spoken as JSON lines. One chat at a time; the phone long-polls `/api/chat/events`. Its sessions live in `claude-chat-remote`, apart from the panel's. Stopped after an hour without a poll, and whenever this server goes away (EOF) |
+| Long-press a message (right-click on a Mac) | Open in Session, Ask in Chat, Reply, Reply all, Archive, Star, Mark read/unread, Move to…, Move to Trash (`delete_email` without `permanent`, so recoverable) |
+| **Open in Session** | `t3 thread start` in the repo `resolve_project_repo` maps the sender to (the desktop's resolver), else the home project, with the desktop handoff's prompt. Uses `~/.t3/bin/t3` first: Homebrew's copy can lag the T3 server's database |
+| **Chat bubble** | `cxmail-mcp remote chat [<account> <folder> <uid>]`: the desktop chat panel's own launch (`chat::assemble_launch`), flags (gotcha #64) and permission gate (`chat::pump_stdout`), spoken as JSON lines. One chat at a time; the phone long-polls `/api/chat/events`. Its sessions live in `claude-chat-remote`, apart from the panel's. Stopped after an hour without a poll, and whenever this server goes away (EOF) |
 
 It needs CXMail running on the same Mac (for sync), the `cxmail-mcp` HTTP LaunchAgent (for changes), and a CXMail build that has the `remote` subcommand (for sending; an older build answers "Ship the update on the Mac first").
 
@@ -32,6 +32,20 @@ remote/install.sh uninstall   # stop it and remove the Serve entry
 ```
 
 Standard-library Python only (`/usr/bin/python3`, 3.9): no venv, nothing to break. Log: `~/Library/Logs/cxmail-remote.log`.
+
+## Needs You feedback
+
+The Duo uses the mini's schema 77 and signed helper. `GET /api/needs-you`
+includes the reason and complete member references for each incoming request.
+`GET /api/needs-you/history` returns marks, suggested alert scopes and rule
+decisions. `POST /api/needs-you/feedback` accepts a mark, restore or rule
+decision under the normal authenticated JSON and CSRF checks. The helper
+receives JSON on stdin. The server's own mail connection stays read-only.
+
+The helper validates current group membership and rule eligibility in SQLite.
+An old group cannot silently absorb a new arrival. Refresh after an uncertain
+response and check history before making another change. Deploy the signed
+helper and restart the companion service before installing the Duo update.
 
 ## Sender authentication and image trust
 
@@ -114,6 +128,18 @@ A new review is required before sending. Cancel an active schedule before editin
 
 ## Draft freshness
 
+The native client requests `/api/drafts?include_superseded=1` for the current page
+and a separate list of superseded account, folder and UID references. The default
+response stays an array for older clients. A confirmed send also returns superseded
+references for its account when available. The mini derives these from schema 78,
+using a later sent reply in the same account and thread. A page boundary or an absent
+cache row says nothing about another draft's validity.
+
+For an open review, `/api/draft-link` accepts the exact reviewed reference alongside
+the logical ID. Unlinked drafts use `/api/draft-status` with the same reference.
+A superseded revision returns HTTP 410 with `draft_gone` so the phone can close
+that review. These checks use SQLite and leave IMAP copies recoverable.
+
 Draft list metadata comes from the mini's read-only cache. If the signed helper
 confirms a particular revision no longer exists on IMAP, preview/send returns
 HTTP 410 with `code: draft_gone`. The native app removes that exact reference
@@ -151,12 +177,52 @@ Authenticated, CSRF-protected routes: `GET /api/scheduled`, `POST /api/schedule`
 `POST /api/scheduled/cancel` (`id`). GET needs tailnet identity; both POST routes
 also require the JSON/header guard. No scheduling or send tool is added to MCP.
 
+The phone also reads `GET /api/outbox/desktop` for the mini's desktop queue.
+It includes To, subject, timing and status. Pending rows have a revision token.
+`POST /api/outbox/desktop/cancel` takes that token and ID through the same
+authenticated JSON guard. The signed `remote cancel-desktop-schedule` helper
+checks both in the cancellation transaction. This requires updating the
+companion, desktop app and signed helper together. No queue is copied.
+
+Delivery approvals for saved drafts on this Mac take a short exclusive file lock
+shared by the phone companion, desktop compose and proposal approval. The checks
+use the exact draft reference and, where available, its mailbox generation or
+reviewed digest. Heartbeats beside the queue databases indicate recent worker
+activity. A desktop on another Mac cannot inspect the mini's local queue.
+
 ## Campaign proposals
+
+The phone resolves `GET /api/campaign-change?id=<id>` on authenticated Remote.
+Applied experiments return a progress marker. Otherwise the signed helper
+renders the projected plan on a read-only connection. It computes the future
+steps fingerprint from the same serialized assignments used for storage. The
+phone checks the campaign ID, version, samples and approval fingerprints.
+
+The final confirmation sends `POST /api/campaigns/approve-changes` with only
+`campaign_id`, `review_sha256`, `steps_sha256` and `list_sha256`. The signed
+`remote campaign-approve --changes` helper rechecks the file and snapshot
+under one SQLite writer lock. It stages, checks both fingerprints using the
+ordinary approval rules and reads the file again before committing. A failed
+check rolls back both actions. A missing receipt requires a read of current
+status. An existing frozen review uses the ordinary approval endpoint.
 
 The authenticated `GET /api/campaign-plan?id=<id>` returns proposed plain text
 and current timing for pending recipients. The mini checks the local file and the
 read-only database in [campaign_plan.py](campaign_plan.py). It never invokes a
-send helper or writes a campaign. See [link setup](../docs/draft-links.md).
+send helper or writes a campaign. A paused experiment awaiting approval is read
+from the frozen assignment in SQLite. See [link setup](../docs/draft-links.md).
+
+Authenticated JSON `POST /api/campaigns/stage` accepts only `campaign_id` and
+`review_sha256`. Remote recomputes the review and passes these two fields on
+stdin to the separately signed `remote campaign-stage` command. No MCP tool is
+added. The helper checks the same version under BEGIN IMMEDIATE and uses the
+desktop staging transaction. Both implementations hash the ordered projections
+in [campaign_snapshot.sql](campaign_snapshot.sql) as compact UTF-8 JSON arrays.
+An unstaged version also covers the proposal bytes and modification time. The
+response identifies the paused campaign and its new version. An experiment's
+approval requires that preview version as well as both approval fingerprints.
+Ship the signed helper before restarting Remote. Check for active companion
+sends and chat first, and keep the schedule database and helper override intact.
 
 ## Security
 

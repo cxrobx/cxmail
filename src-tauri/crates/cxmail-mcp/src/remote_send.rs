@@ -191,6 +191,9 @@ async fn fetch_draft(
     folder: &str,
     uid: u32,
 ) -> Result<(Fetched, imap::ImapSession), AppError> {
+    db::draft_cleanup::ensure_current(
+        &rusqlite::Connection::open(db_path)?, account_id, folder, uid,
+    )?;
     fetch_draft_timed(db_path, account_id, folder, uid, &mut Stages::new()).await
 }
 
@@ -670,6 +673,13 @@ pub async fn send_draft(
         }
     };
     stages.mark("smtp_send");
+    if let Err(e) = rusqlite::Connection::open(db_path).and_then(|conn| {
+        db::draft_cleanup::record_reply(
+            &conn, account_id, email.references.as_deref(), email.in_reply_to.as_deref(),
+        )
+    }) {
+        log::warn!("Could not invalidate older drafts after remote send: {e}");
+    }
 
     // Retire the draft the way the draft-replace path does: flag one UID and
     // expunge only that UID (never a mailbox-wide EXPUNGE).

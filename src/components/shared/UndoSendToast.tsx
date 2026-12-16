@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { useUIStore } from "@/stores/uiStore";
+import { undoDelivery } from "@/lib/outbox";
 import { api } from "@/lib/tauri";
 import { listen } from "@tauri-apps/api/event";
 import { motion, AnimatePresence } from "framer-motion";
@@ -11,59 +12,33 @@ export default function UndoSendToast() {
   const { activeSend, setActiveSend } = useUIStore();
   const [progress, setProgress] = useState(100);
   const [failure, setFailure] = useState<{ subject: string; error: string } | null>(null);
-  const lastSubjectRef = useRef<string>("");
-  // Mirror of activeSend so the listener (registered once) can read the latest
-  // pending draft cleanup for whatever send just finished.
-  const activeSendRef = useRef(activeSend);
-
   useEffect(() => {
-    activeSendRef.current = activeSend;
-    if (activeSend?.subject) lastSubjectRef.current = activeSend.subject;
-  }, [activeSend]);
-
-  // Listen for backend send events
-  useEffect(() => {
-    const unlisteners: (() => void)[] = [];
-
-    const setup = async () => {
-      const u1 = await listen<string>("send-completed", (event) => {
-        const current = activeSendRef.current;
-        // Only run draft cleanup + log voice-learning edit if SMTP actually succeeded.
-        if (current && current.sendId === event.payload) {
-          if (current.draftCleanup) {
-            const { accountId, folder, uid } = current.draftCleanup;
-            api.messages
-              .delete(accountId, folder, [uid])
-              .then(() => {
-                window.dispatchEvent(new CustomEvent("cxmail:refresh-messages"));
-              })
-              .catch((e) => console.error("Failed to clean up sent draft:", e));
-          }
-          if (current.voiceLearning) {
-            const { accountId, aiDraft, sentBody, recipientEmail } = current.voiceLearning;
-            api.ai
-              .logReplyEdit(accountId, aiDraft, sentBody, recipientEmail)
-              .catch(() => {});
-          }
+    let disposed = false;
+    const take = (id: string) => disposed ? undefined : useUIStore.getState().takePendingSend(id);
+    const subscriptions = [
+      listen<string>("send-completed", ({ payload }) => {
+        const current = take(payload);
+        if (!current) return;
+        if (current.voiceLearning) {
+          const { accountId, aiDraft, sentBody, recipientEmail } = current.voiceLearning;
+          void api.ai.logReplyEdit(accountId, aiDraft, sentBody, recipientEmail).catch(() => {});
         }
-        setActiveSend(null);
-      });
-      const u2 = await listen<string>("send-cancelled", () => {
-        setActiveSend(null);
-      });
-      const u3 = await listen<SendFailedPayload>("send-failed", (event) => {
-        setActiveSend(null);
+      }),
+      listen<string>("send-cancelled", ({ payload }) => { take(payload); }),
+      listen<SendFailedPayload>("send-failed", ({ payload }) => {
+        if (disposed) return;
+        const current = take(payload.sendId);
         setFailure({
-          subject: lastSubjectRef.current || "(no subject)",
-          error: event.payload?.error ?? "Unknown SMTP error",
+          subject: current?.subject || "(no subject)",
+          error: payload.error || "Unknown SMTP error",
         });
-      });
-      unlisteners.push(u1, u2, u3);
+      }),
+    ];
+    return () => {
+      disposed = true;
+      for (const subscription of subscriptions) void subscription.then((stop) => stop());
     };
-
-    setup();
-    return () => unlisteners.forEach((u) => u());
-  }, [setActiveSend]);
+  }, []);
 
   // Progress countdown
   useEffect(() => {
@@ -92,13 +67,12 @@ export default function UndoSendToast() {
   }, [activeSend]);
 
   const handleCancel = async () => {
-    if (!activeSend) return;
+    if (!activeSend || Date.now() >= activeSend.startedAt + activeSend.delaySeconds * 1000) return;
     try {
-      await api.compose.cancelSend(activeSend.sendId);
+      await undoDelivery(activeSend.sendId);
     } catch (e) {
-      console.error("Failed to cancel send:", e);
+      useUIStore.getState().addToast({ type: "error", message: String(e) + " Check Outbox." });
     }
-    setActiveSend(null);
   };
 
   return (
@@ -126,12 +100,12 @@ export default function UndoSendToast() {
                 />
               </div>
             </div>
-            <button
+            {progress > 0 && <button
               onClick={handleCancel}
               className="shrink-0 rounded-md border border-[#555] px-3 py-1.5 text-sm font-medium text-content hover:bg-elevated"
             >
               Undo
-            </button>
+            </button>}
             <button
               onClick={() => setActiveSend(null)}
               className="shrink-0 rounded p-1 text-content-muted hover:text-content"
@@ -152,7 +126,7 @@ export default function UndoSendToast() {
         >
           <div className="flex items-start gap-3 rounded-lg border border-[#ff453a] bg-surface px-4 py-3 shadow-2xl max-w-[440px]">
             <div className="flex-1 min-w-0">
-              <div className="text-sm font-medium text-[#ff6961]">Send failed</div>
+              <div className="text-sm font-medium text-[#ff6961]">Check Outbox</div>
               <div className="mt-0.5 text-xs text-content-secondary truncate">
                 {failure.subject}
               </div>

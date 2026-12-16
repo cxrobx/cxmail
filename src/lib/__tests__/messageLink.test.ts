@@ -52,6 +52,8 @@ describe("parseMessageLink", () => {
       "cxmail://message/%E0%A4%A",
       `cxmail://message/${"a".repeat(1000)}%40b`,
       "cxmail://messages/a%40b",
+      // Needs You's single-Mac form, resolved by resolve_message_link instead.
+      `cxmail://message/12/${"a".repeat(64)}`,
     ]) {
       expect(parseMessageLink(bad), bad).toBeNull();
     }

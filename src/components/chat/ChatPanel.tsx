@@ -140,13 +140,13 @@ function ChatPane() {
 
   return (
     <aside
-      aria-label="Chat with Claude"
-      className="flex w-[380px] shrink-0 flex-col border-l border-border-subtle bg-base"
+      aria-label="Chat"
+      className="flex w-[380px] shrink-0 flex-col border-l border-border-subtle bg-base max-[900px]:absolute max-[900px]:inset-0 max-[900px]:z-20 max-[900px]:w-full max-[900px]:bg-base-solid"
     >
       {/* Header */}
       <div className="flex h-10 shrink-0 items-center gap-2 border-b border-border-subtle px-3">
         <Sparkles className="h-4 w-4 text-ai" />
-        <span className="text-sm font-medium text-content">Claude</span>
+        <span className="text-sm font-medium text-content">Chat</span>
         <span
           className={cn("h-1.5 w-1.5 rounded-full", alive ? "bg-success" : "bg-content-faint")}
           title={alive ? `Running${sessionModel ? ` · ${sessionModel}` : ""}` : "Not running"}
@@ -211,7 +211,7 @@ function ChatPane() {
         )}
         {starting && (
           <div className="flex items-center gap-2 text-xs text-content-muted">
-            <Loader2 className="h-3.5 w-3.5 animate-spin" /> Starting Claude…
+            <Loader2 className="h-3.5 w-3.5 animate-spin" /> Starting Chat…
           </div>
         )}
         {items.map((item) => (
@@ -285,7 +285,7 @@ function ChatPane() {
               void addImages(files);
             }}
             rows={1}
-            placeholder="Ask Claude about your mail…"
+            placeholder="Ask about your mail…"
             className="block min-h-[34px] min-w-0 flex-1 resize-none rounded-[9px] border border-border-subtle bg-input px-2.5 py-[7px] text-[13px] leading-[1.4] text-content outline-none [scrollbar-width:none] placeholder:text-content-faint focus:border-accent focus:ring-2 focus:ring-accent/20"
           />
           {busy ? (
@@ -403,14 +403,13 @@ function EmptyState({ readable, onPick }: { readable: number | null; onPick: (s:
     <div className="space-y-3 pt-6 text-center">
       <Sparkles className="mx-auto h-6 w-6 text-ai" />
       <p className="text-sm text-content-secondary">
-        Claude can search your mail, read your project folders, look at pictures you attach, write
-        drafts and file tasks. Anything that changes mail or files a task asks you first, and
-        nothing is ever sent.
+        Search mail, review project files and images, or draft a reply. Chat asks before
+        changing mail or creating tasks. It never sends mail.
       </p>
       {readable !== null && (
         <p className="text-xs text-content-muted">
           {readable === 0
-            ? "No project folders linked yet — Settings → Claude repos."
+            ? "Link project folders from the sidebar under Chat project folders."
             : `${readable} project folder${readable === 1 ? "" : "s"} readable.`}
         </p>
       )}

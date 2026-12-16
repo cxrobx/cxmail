@@ -173,7 +173,10 @@ pub fn classify_headers(
         // 1. Sender override, 2. heuristic classifier.
         let (mut category, mut source) =
             match db::categories::get_sender_category(conn, from_email) {
-                Ok(Some(cat)) => (cat, "user".to_string()),
+                // Keep a domain default distinct from a manual decision on
+                // this message. An approved, account-specific rule may then
+                // override that default and Undo can restore it.
+                Ok(Some(cat)) => (cat, "sender".to_string()),
                 _ => {
                     let input = crate::email::categorize::ClassificationInput {
                         from_email,
@@ -234,6 +237,14 @@ pub fn classify_headers(
         ) {
             log::error!("Failed to update category for message {}: {e}", h.uid);
         }
+    }
+    // Personal rules only touch local state after ordinary classification.
+    // A missing/old table cannot prevent mail from arriving.
+    if let Err(e) = db::rules::history::apply_new(
+        conn, account_id, folder,
+        headers.iter().map(|h| (h.uid, h.from_email.as_deref().unwrap_or(""))),
+    ) {
+        log::warn!("Could not apply personal rules to this batch: {e}");
     }
 }
 
@@ -333,8 +344,17 @@ pub fn prepare_reconciliation(
         Vec::new()
     };
 
-    let reconcile_existence = matches!(mode, SyncMode::Full);
-    let existence_uids = if reconcile_existence {
+    // Saving a revision replaces its UID. Other devices can retire drafts
+    // without producing any new headers, so check existence on every tick.
+    let is_drafts: bool = conn.query_row(
+        &format!("SELECT {}", db::folders::is_draft_sql("?1", "?2")),
+        rusqlite::params![account_id, folder],
+        |row| row.get(0),
+    )?;
+    let reconcile_existence = is_drafts || matches!(mode, SyncMode::Full);
+    let existence_uids = if is_drafts {
+        db::messages::get_uids_for_folder(conn, account_id, folder)?
+    } else if reconcile_existence {
         db::messages::get_recent_uids_for_folder(conn, account_id, folder, FULL_EXISTENCE_WINDOW)?
     } else {
         Vec::new()
@@ -677,10 +697,6 @@ mod tests {
         conn
     }
 
-    /// v60: a synced header carrying `X-CXMail-Draft-Id` links the drafts
-    /// row, and the pointer only ever moves forward within the generation —
-    /// the sync may report the old and the new revision in either order.
-    #[test]
     /// The invariant that stops the NULL-category leak coming back.
     ///
     /// Classification used to be a separate call the caller made after
@@ -724,6 +740,80 @@ mod tests {
         assert_eq!(categories[0].as_deref(), Some("promotions"));
     }
 
+    #[test]
+    fn reviewed_rule_runs_on_new_headers_and_undo_preserves_manual_moves() {
+        use crate::db::rules::history;
+        let mut c = Connection::open_in_memory().unwrap();
+        crate::db::schema::initialize(&c).unwrap();
+        c.execute(
+            "INSERT INTO accounts(id,email,provider,imap_host,smtp_host)
+             VALUES('acct','me@example.org','imap','imap.example.org','smtp.example.org')",
+            [],
+        ).unwrap();
+
+        c.execute(
+            "INSERT INTO folders (account_id,name,folder_type) VALUES ('acct','INBOX','inbox')",
+            [],
+        ).unwrap();
+
+        let recent = |uid| {
+            let mut h = header(uid, "Project details");
+            h.date = Some(chrono::Utc::now().to_rfc3339());
+            h
+        };
+        apply_header_batch(&c, "acct", "INBOX", &[recent(1), recent(2), recent(3)], 3, 7).unwrap();
+        for uid in 1..=3 {
+            history::record_move(&c, "acct", "INBOX", uid, "social").unwrap();
+        }
+        let draft = history::Draft {
+            pattern: history::overview(&c).unwrap().proposals.remove(0).pattern,
+            skip_starred: true,
+            skip_files: false,
+        };
+        let rule = history::activate(&mut c, &draft, None).unwrap();
+        apply_header_batch(&c, "acct", "INBOX", &[recent(4)], 4, 7).unwrap();
+        let source = |c: &Connection, uid: u32| c.query_row(
+            "SELECT category_source FROM messages WHERE uid=?1", [uid], |r| r.get::<_, String>(0),
+        ).unwrap();
+        assert_eq!(source(&c, 4), format!("personal:{rule}"));
+        assert_eq!(history::undo(&mut c, rule).unwrap(), 1);
+        assert_eq!(source(&c, 1), "user");
+        assert!(!source(&c, 4).starts_with("personal:"));
+    }
+
+    #[test]
+    fn background_sync_reconciles_removed_drafts_even_without_new_headers() {
+        let conn = Connection::open_in_memory().unwrap();
+        db::schema::initialize(&conn).unwrap();
+        conn.execute_batch(
+            "INSERT INTO accounts(id,email,provider,imap_host,smtp_host)
+             VALUES ('a','a@example.org','imap','imap.example.org','smtp.example.org');
+             INSERT INTO folders(account_id,name,folder_type) VALUES
+                ('a','Brouillons','drafts'), ('a','INBOX','inbox');",
+        ).unwrap();
+        for folder in ["INBOX", "Brouillons"] {
+            apply_header_batch(&conn, "a", folder, &[header(1, "old"), header(2, "current")], 2, 9).unwrap();
+            let plan = prepare_reconciliation(&conn, "a", folder, SyncMode::Limited).unwrap();
+            if folder == "INBOX" {
+                assert!(!plan.reconcile_existence);
+                continue;
+            }
+            assert_eq!(plan.existence_uids.len(), 2);
+            let fetched = FetchedReconciliation {
+                unseen_uids: None,
+                flags: vec![],
+                existing_on_server: HashSet::from([2]),
+            };
+            let (_, deleted) = apply_reconciliation(&conn, "a", folder, &plan, fetched).unwrap();
+            assert_eq!(deleted, 1);
+            assert_eq!(db::messages::get_uids_for_folder(&conn, "a", folder).unwrap(), [2]);
+        }
+    }
+
+    /// v60: a synced header carrying `X-CXMail-Draft-Id` links the drafts
+    /// row, and the pointer only ever moves forward within the generation —
+    /// the sync may report the old and the new revision in either order.
+    #[test]
     fn apply_header_batch_links_drafts_forward_only() {
         let conn = Connection::open_in_memory().unwrap();
         crate::db::schema::initialize(&conn).unwrap();

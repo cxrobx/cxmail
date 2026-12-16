@@ -326,7 +326,7 @@ pub(crate) fn metadata_predicates(
     f: &SearchFilters,
     start: usize,
 ) -> (Vec<String>, Vec<Box<dyn rusqlite::types::ToSql>>, usize) {
-    let mut conditions = Vec::new();
+    let mut conditions = vec!["m.id NOT IN (SELECT id FROM superseded_drafts)".to_string()];
     let mut params: Vec<Box<dyn rusqlite::types::ToSql>> = Vec::new();
     let mut idx = start;
     if f.exclude_bins {
@@ -535,6 +535,7 @@ mod tests {
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 account_id TEXT NOT NULL, folder_name TEXT NOT NULL, uid INTEGER NOT NULL,
                 subject TEXT, from_name TEXT, from_email TEXT, to_list TEXT, cc_list TEXT,
+                thread_root_id TEXT, in_reply_to TEXT, reference_ids TEXT,
                 date TEXT NOT NULL DEFAULT '', snippet TEXT,
                 is_read INTEGER NOT NULL DEFAULT 0, is_flagged INTEGER NOT NULL DEFAULT 0,
                 has_attachments INTEGER NOT NULL DEFAULT 0, size_bytes INTEGER DEFAULT 0,
@@ -566,6 +567,7 @@ mod tests {
                 id TEXT PRIMARY KEY, hidden_from_aggregates INTEGER NOT NULL DEFAULT 0);",
         )
         .unwrap();
+        crate::db::draft_cleanup::create_schema(&conn).unwrap();
         crate::db::schema::migrate_v40_fts5(&conn).unwrap();
         conn
     }

@@ -422,7 +422,7 @@ export const QuotedBlock = createAtomicBlock({
 // `div.cx-html-block` is what re-claims the block as atomic on reopen.
 //
 // Unlike the other two this block is editable, so a typo in a designed email is
-// a click-and-retype instead of a round-trip through Claude. Native
+// a click-and-retype instead of a round-trip through Chat. Native
 // contentEditable does the editing, which is precisely why the surrounding
 // inline styles survive a word swap untouched — structural changes (add a table
 // row, restyle a button) still belong to whoever authored the HTML.

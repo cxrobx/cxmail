@@ -32,7 +32,7 @@ struct RootView: View {
         .environment(campaigns)
         .environment(proposals)
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            if !store.deferredActions.isEmpty || store.mutationFeedback != nil {
+            if !store.deferredActions.isEmpty || store.mutationFeedback != nil || store.needsUndo != nil {
                 MailActionFeedback(store: store)
             }
         }
@@ -85,6 +85,16 @@ struct RootView: View {
             if store.tab == .search { try? await Task.sleep(for: .milliseconds(300)); if Task.isCancelled { return } }
             await store.load()
         }
+        .task(id: phase == .active && store.tab == .drafts) {
+            guard phase == .active, store.tab == .drafts else { return }
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(30)) } catch { return }
+                guard !Task.isCancelled, store.tab == .drafts else { return }
+                if !store.loading && store.review == nil && store.composer == nil && !store.rows.isEmpty {
+                    await store.load()
+                }
+            }
+        }
         .onChange(of: phase) { _, value in
             if value == .active { Task { await store.load(); await PushNotifications.shared.connect(store.api); await campaigns.refreshBadge() }; if store.chatPresented || store.chatDocked { chat.resume() } }
             else { chat.pause(); if let draft = store.composer { store.remember(draft) } }
@@ -93,17 +103,28 @@ struct RootView: View {
         .onChange(of: store.chatPresented) { _, showing in if showing { store.chatDocked = false } }
         .sheet(item: $planLink) { link in
             NavigationStack {
-                CampaignPlanView(api: store.api, id: link.campaignID)
+                CampaignPlanView(store: campaigns, id: link.campaignID)
                     .toolbar {
                         ToolbarItem(placement: .confirmationAction) {
-                            Button("Done") { planLink = nil }.accessibilityIdentifier("closePlan")
+                            Button("Done") { planLink = nil }.disabled(campaigns.mutating).accessibilityIdentifier("closePlan")
                         }
                     }
             }
             .id(link.id)
+            .interactiveDismissDisabled(campaigns.mutating)
             .preferredColorScheme(appearance.colorScheme)
         }
         .sheet(isPresented: $settings) { SettingsView(store: store) }
+        .sheet(isPresented: $store.showNeedsSettings) {
+            NavigationStack {
+                NeedsSettings(store: store)
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("Done") { store.showNeedsSettings = false }
+                        }
+                    }
+            }
+        }
         .sheet(isPresented: $proposals.presented, onDismiss: { Task { await proposals.refreshBadge() } }) {
             ScheduledSendsView(store: store).environment(proposals)
         }
@@ -165,6 +186,8 @@ struct RootView: View {
     }
 
     private func openURL(_ url: URL) {
+        guard !campaigns.mutating else { return }
+        store.showNeedsSettings = false
         if let link = CampaignPlanLink.parse(url) { openPlan(link); return }
         if DraftLink.parse(url) != nil {
             planLink = nil
@@ -394,21 +417,14 @@ struct MailboxView: View {
                         .padding(.vertical, 8)
                 }
             }
-            if let draft = store.recoveredDraft {
-                Section {
-                    Button { store.composer = draft } label: {
-                        Label { VStack(alignment: .leading) { Text("Continue your reply").font(.headline); Text(draft.subject.isEmpty ? "Saved on this iPhone" : draft.subject).font(.subheadline).foregroundStyle(.secondary) } } icon: { Image(systemName: "square.and.pencil") }
-                    }.accessibilityIdentifier("recoverDraft")
-                }
-            }
-            if tab == .drafts, !store.recoveredEdits.isEmpty {
-                Section("Draft edits on this iPhone") {
-                    ForEach(store.recoveredEdits.values.sorted { $0.subject < $1.subject }) { draft in
-                        Button { store.composer = draft } label: {
-                            Label(draft.subject.isEmpty ? "Continue draft edit" : draft.subject, systemImage: "square.and.pencil")
-                        }
+            if tab == .drafts, !store.visibleLocalDrafts.isEmpty {
+                Section("Drafts on this iPhone") {
+                    ForEach(store.visibleLocalDrafts) { draft in
+                        resumeRow(draft)
                     }
                 }
+            } else if tab == .inbox, let latest = store.visibleLocalDrafts.first(where: { $0.revision == nil }) {
+                Section { resumeRow(latest) }
             }
             if tab == .search && !(keyboardVisible && searchFocused.wrappedValue) {
                 Section { MailSearchFilters(store: store) }
@@ -429,16 +445,21 @@ struct MailboxView: View {
                         .listRowBackground(Color.clear)
                 } else {
                     ForEach(visibleRows) { message in
-                        Button {
-                            store.unavailableDraft = nil
-                            if tab == .drafts && !split { store.review = message.ref }
-                            else { store.selected = message.ref }
-                        } label: { MessageRow(message: message, sent: tab == .sent, accountLabel: accountLabel(for: message)) }
-                        .buttonStyle(.plain)
+                        HStack(alignment: .top, spacing: 0) {
+                            Button {
+                                store.unavailableDraft = nil
+                                if tab == .drafts && !split { store.review = message.ref }
+                                else { store.selected = message.ref }
+                            } label: { MessageRow(message: message, sent: tab == .sent, accountLabel: accountLabel(for: message)) }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("message-\(message.uid)")
+                            .contextMenu { MailActions(store: store, message: message) } preview: { MessagePreview(store: store, message: message) }
+                            if tab == .needsYou && message.needsLane == .needsResponse && message.needsMembers?.isEmpty == false {
+                                NeedsMenu(store: store, message: message)
+                            }
+                        }
                         .listRowBackground(store.selected == message.ref && split ? Color.accentColor.opacity(0.14) : Color.clear)
                         .listRowInsets(.init(top: 0, leading: 16, bottom: 0, trailing: 16))
-                        .accessibilityIdentifier("message-\(message.uid)")
-                        .contextMenu { MailActions(store: store, message: message) } preview: { MessagePreview(store: store, message: message) }
                         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                             if tab != .drafts {
                                 Button("Archive", systemImage: "archivebox") { Task { await store.action("archive", message) } }.tint(.accentColor)
@@ -553,15 +574,14 @@ struct MailboxView: View {
                 }.contentMargins(.horizontal, 8, for: .scrollContent)
             }
             if tab == .needsYou {
-                Menu {
+                HStack {
                     Picker("Queue", selection: $store.needsLane) {
                         ForEach(NeedsYouLane.allCases) { lane in Text(lane.title).tag(lane) }
                     }
-                } label: {
-                    Label(store.needsLane.title, systemImage: "line.3.horizontal.decrease.circle")
-                        .font(.subheadline.weight(.semibold)).frame(minHeight: 44)
+                    .pickerStyle(.segmented)
+                    .accessibilityIdentifier("needsYouLane")
                 }
-                .accessibilityIdentifier("needsYouLane")
+                .frame(minHeight: 44)
                 .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16)
             }
         }
@@ -593,6 +613,31 @@ struct MailboxView: View {
         .accessibilityValue(count > 0 ? "\(count) need\(count == 1 ? "s" : "") attention" : "")
         .accessibilityIdentifier("campaigns")
     }
+    private func resumeRow(_ draft: LocalDraft) -> some View {
+        let account = store.snapshot.accounts.first { $0.id == draft.account }
+        let name = account.map { MailAccountTabs.displayName(for: $0, in: store.snapshot.accounts, customNames: store.accountTabNames) }
+        let count = draft.localAttachmentIDs.count + (draft.revision?.attachments.count ?? 0)
+        let parts = [name ?? draft.account, draft.to, count == 0 ? "" : count == 1 ? "1 attachment" : "\(count) attachments"]
+        return Button {
+            guard store.composer == nil else { return }
+            store.composer = draft
+        } label: {
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(draft.subject.isEmpty ? "Untitled message" : draft.subject)
+                        .font(.headline).foregroundStyle(.primary).lineLimit(2)
+                    Text(parts.filter { !$0.isEmpty }.joined(separator: " · "))
+                        .font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
+                }
+                Spacer(minLength: 0)
+                Text("Resume").font(.subheadline.weight(.medium)).foregroundStyle(Color.accentColor)
+            }
+            .frame(minHeight: 44).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier(tab == .drafts ? "recoverDraft-\(draft.id)" : "recoverDraft")
+    }
+
     private func accountLabel(for message: MailMessage) -> String? {
         guard store.account.isEmpty,
               let account = store.snapshot.accounts.first(where: { $0.id == message.account }) else { return nil }

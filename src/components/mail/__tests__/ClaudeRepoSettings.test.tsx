@@ -1,5 +1,5 @@
 /**
- * The settings panel for "Open in Claude" repo mappings.
+ * The settings panel for "Open in Session" repo mappings.
  *
  * Two behaviours here are easy to get wrong in ways nothing else catches:
  * emptying a field must CLEAR the mapping rather than try to save `""` (which

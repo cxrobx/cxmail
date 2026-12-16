@@ -1,0 +1,812 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>CXMail · Needs You</title>
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      margin: 0;
+      font: 14px/1.5
+        var(
+          --font-sans,
+          -apple-system,
+          BlinkMacSystemFont,
+          "Helvetica Neue",
+          Arial,
+          sans-serif
+        );
+      color: var(--foreground, #272725);
+    }
+    button,
+    textarea {
+      font: inherit;
+      color: inherit;
+    }
+    button {
+      padding: 0;
+      border: 0;
+      background: none;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      border-radius: 7px;
+      transition: background 0.15s;
+    }
+    button:hover {
+      background: var(--wash);
+    }
+    button:focus-visible,
+    textarea:focus-visible {
+      outline: 2px solid var(--blue);
+      outline-offset: 2px;
+    }
+    svg {
+      width: 16px;
+      height: 16px;
+      fill: none;
+      stroke: currentColor;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+      stroke-width: 1.65;
+      flex-shrink: 0;
+    }
+    #app {
+      --paper: #fffefa;
+      --side: #f7f7f4;
+      --ink: #252729;
+      --dim: #626872;
+      --line: #e5e5e0;
+      --wash: #0000000a;
+      --blue: #235ac3;
+      --soft: #e5edfd;
+      --tint: #f5f8ff;
+      --amber: #a05218;
+      --glow: #fbe5af;
+      max-width: 1140px;
+      margin: auto;
+      color: var(--ink);
+      letter-spacing: -0.012em;
+    }
+    #app.dark {
+      --paper: #201f1d;
+      --side: #262522;
+      --ink: #f6f5f2;
+      --dim: #b2b2ad;
+      --line: #3d3c39;
+      --wash: #ffffff0d;
+      --blue: #a1c2ff;
+      --soft: #2c3c56;
+      --tint: #252a31;
+      --amber: #f2b177;
+      --glow: #714b20;
+    }
+    .window {
+      border: 1px solid var(--line);
+      border-radius: 14px;
+      overflow: hidden;
+      background: var(--paper);
+    }
+    header,
+    .who,
+    .line,
+    .bar,
+    footer {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    header {
+      height: 54px;
+      padding: 0 16px;
+      border-bottom: 1px solid var(--line);
+      gap: 10px;
+    }
+    .logo {
+      width: 25px;
+      height: 25px;
+      background: #275fc4;
+      color: #fff;
+      border-radius: 8px;
+      display: grid;
+      place-items: center;
+    }
+    .logo svg {
+      width: 18px;
+      height: 18px;
+    }
+    strong {
+      font-weight: 620;
+    }
+    header strong {
+      font-size: 15px;
+      letter-spacing: -0.03em;
+    }
+    .spacer {
+      flex: 1;
+    }
+    .tool {
+      height: 32px;
+      padding: 0 9px;
+      font-size: 12px;
+      color: var(--dim);
+      font-weight: 550;
+    }
+    #tabs {
+      display: flex;
+      gap: 3px;
+      background: var(--wash);
+      border-radius: 9px;
+      padding: 3px;
+      font-size: 12px;
+    }
+    #tabs button {
+      padding: 4px 10px;
+      color: var(--dim);
+      font-weight: 550;
+      border-radius: 6px;
+    }
+    #tabs [aria-pressed="true"] {
+      color: var(--ink);
+      background: var(--paper);
+      box-shadow: 0 1px 3px #0002;
+    }
+    #tabs small {
+      font-size: 11px;
+      color: var(--dim);
+      font-variant-numeric: tabular-nums;
+    }
+    main {
+      display: grid;
+      grid-template-columns: clamp(218px, 33%, 334px) 1fr;
+      min-height: 510px;
+    }
+    aside {
+      background: var(--side);
+      border-right: 1px solid var(--line);
+      padding: 0 8px 18px;
+    }
+    .group {
+      font-size: 11px;
+      font-weight: 600;
+      letter-spacing: 0.055em;
+      text-transform: uppercase;
+      color: var(--dim);
+      padding: 19px 11px 6px;
+    }
+    .row {
+      display: block;
+      text-align: left;
+      width: 100%;
+      padding: 13px 11px;
+      border-radius: 10px;
+      margin-bottom: 2px;
+    }
+    .row[aria-current="true"] {
+      background: var(--soft);
+    }
+    .line {
+      justify-content: space-between;
+      gap: 4px;
+    }
+    .line strong {
+      font-size: 13px;
+    }
+    .row .ask {
+      display: block;
+      font-size: 13px;
+      line-height: 1.4;
+      margin: 4px 0 7px;
+    }
+    .meta,
+    time {
+      font-size: 11.5px;
+      color: var(--dim);
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-weight: 480;
+    }
+    .meta svg {
+      width: 13px;
+      height: 13px;
+    }
+    .due {
+      color: var(--amber);
+    }
+    article {
+      padding: 23px clamp(21px, 4vw, 46px) 26px;
+      min-width: 0;
+    }
+    .inner {
+      max-width: 620px;
+      margin: auto;
+    }
+    h1 {
+      font-size: clamp(22px, 3vw, 29px);
+      line-height: 1.2;
+      letter-spacing: -0.04em;
+      margin: 12px 0 21px;
+      font-weight: 640;
+    }
+    .who {
+      gap: 10px;
+      font-size: 13px;
+    }
+    .who small {
+      display: block;
+      font-size: 12px;
+      color: var(--dim);
+    }
+    .avatar {
+      font-size: 12px;
+      font-weight: 650;
+      width: 36px;
+      height: 36px;
+      border-radius: 50%;
+      display: grid;
+      place-items: center;
+      color: #334036;
+    }
+    .letter {
+      line-height: 1.6;
+      font-size: 15px;
+      letter-spacing: -0.006em;
+      margin: 24px 0 25px;
+    }
+    p {
+      margin: 0 0 12px;
+    }
+    mark {
+      background: none;
+      color: inherit;
+      border-radius: 3px;
+    }
+    mark.on {
+      background: var(--glow);
+      box-shadow: 0 0 0 2px var(--glow);
+    }
+    .prompt {
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      background: var(--tint);
+      padding: 15px 16px;
+      font-size: 13px;
+      line-height: 1.5;
+    }
+    .prompt .bar {
+      margin-bottom: 8px;
+      color: var(--blue);
+      font-size: 12px;
+      font-weight: 600;
+    }
+    .proof {
+      margin-left: auto;
+      padding: 2px 4px;
+      font-weight: 500;
+    }
+    .proof svg {
+      width: 13px;
+    }
+    .choices {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 7px;
+      margin-top: 13px;
+    }
+    .choices button,
+    .keep {
+      border: 1px solid var(--line);
+      background: var(--paper);
+      font-size: 12px;
+      padding: 7px 11px;
+      font-weight: 550;
+      box-shadow: 0 1px 1px #00000007;
+    }
+    .choices button:hover,
+    .keep:hover {
+      border-color: var(--blue);
+      color: var(--blue);
+    }
+    button:disabled {
+      opacity: 0.5;
+      cursor: default;
+    }
+    button.primary {
+      background: #275fc4;
+      color: white;
+      border-color: #275fc4;
+    }
+    button.primary:hover {
+      background: #174fae;
+      color: white;
+    }
+    textarea {
+      display: block;
+      width: 100%;
+      min-height: 106px;
+      background: var(--paper);
+      border: 1px solid var(--line);
+      border-radius: 7px;
+      padding: 10px;
+      resize: vertical;
+      font-size: 14px;
+      line-height: 1.5;
+    }
+    footer {
+      font-size: 11.5px;
+      color: var(--dim);
+      padding: 11px 3px;
+      flex-wrap: wrap;
+    }
+    footer button {
+      color: var(--blue);
+      padding: 3px;
+      font-weight: 550;
+    }
+    footer svg {
+      width: 14px;
+      height: 14px;
+    }
+    .empty {
+      padding: 32px 10px;
+      color: var(--dim);
+      font-size: 13px;
+    }
+    #back {
+      display: none;
+    }
+    .status {
+      color: var(--blue);
+      font-size: 12px;
+    }
+    @media (min-width: 940px) {
+      .row {
+        padding: 16px;
+      }
+      .line strong,
+      .row .ask {
+        font-size: 14px;
+      }
+      .letter {
+        font-size: 16px;
+      }
+      .prompt {
+        font-size: 14px;
+        padding: 18px;
+      }
+      article {
+        padding-block: 35px;
+      }
+      main {
+        min-height: 570px;
+      }
+    }
+    @media (max-width: 660px) {
+      main {
+        display: block;
+        min-height: 0;
+      }
+      article {
+        padding: 14px 16px 20px;
+      }
+      aside,
+      .listing article,
+      header strong {
+        display: none;
+      }
+      .listing aside {
+        display: block;
+        border-right: 0;
+      }
+      #back {
+        display: inline-flex;
+        padding-left: 0;
+      }
+      header {
+        padding: 0 10px;
+        gap: 5px;
+      }
+      #tabs button {
+        padding: 5px 8px;
+      }
+      .letter {
+        font-size: 14px;
+        margin: 19px 0;
+      }
+      .tool {
+        padding: 0 6px;
+      }
+      .prompt {
+        padding: 12px;
+      }
+      h1 {
+        margin: 9px 0 16px;
+      }
+      .hint {
+        display: none;
+      }
+      .line strong,
+      .row .ask {
+        font-size: 14px;
+      }
+      .choices button {
+        min-height: 38px;
+      }
+    }
+    @media (max-width: 360px) {
+      .logo {
+        display: none;
+      }
+      .meta {
+        font-size: 11px;
+      }
+      #tabs button {
+        padding: 5px 6px;
+      }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      button {
+        transition: none;
+      }
+    }
+  </style>
+  <div id="app">
+    <div class="window">
+      <header>
+        <span class="logo" aria-hidden="true"
+          ><svg viewBox="0 0 24 24">
+            <path d="M3 7.5 12 14l9-6.5M3 5h18v14H3z" /></svg
+        ></span>
+        <strong>CXMail</strong>
+        <div class="spacer"></div>
+        <div id="tabs" role="group" aria-label="Conversation lists"></div>
+        <div class="spacer"></div>
+        <button class="tool" id="theme" aria-label="Switch theme"></button>
+      </header>
+      <main>
+        <aside aria-label="Conversations"></aside>
+        <article aria-label="Message and reply"></article>
+      </main>
+    </div>
+    <footer>
+      <span id="feedback" role="status"></span><button id="undo">Undo</button
+      ><span class="spacer"></span><span class="hint">J / K to navigate</span
+      ><button id="reset">Reset</button>
+    </footer>
+  </div>
+  <script>
+    const $ = (s) => document.querySelector(s);
+    const icons = {
+      sun: "M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5M16 12a4 4 0 1 1-8 0 4 4 0 1 1 8 0",
+      moon: "M21 14A9 9 0 0 1 10 3a9 9 0 1 0 11 11Z",
+      check: "m5 12 4 4 10-10",
+      clock: "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 7v5l3 2",
+      star: "M10 4q0 9 8 9-8 0-8 9 0-9-8-9 8 0 8-9ZM19 2v6m-3-3h6",
+      quote: "M4 13V9h6v6l-3 4m7-6V9h6v6l-3 4M4 13h6m4 0h6",
+      back: "m14 6-6 6 6 6",
+      pencil: "M4 20l1-5L17 3l4 4L9 19zM14 6l4 4",
+    };
+    const icon = (k) =>
+      '<svg aria-hidden="true" viewBox="0 0 24 24"><path d="' +
+      icons[k] +
+      '"/></svg>';
+    const mail = [
+      [
+        "Maya Chen",
+        "Winter collection proofs",
+        "Approve the cover for print",
+        "Today · 3 PM",
+        "9:41 AM",
+        "#e5d9ca",
+        "Can you approve the cover by 3 today?",
+        "The printer is holding our slot. We can still adjust the crop this morning. After that we’ll need to book a new date.",
+        "Maya needs a decision by 3 PM to keep the print slot.",
+        "Approve as is",
+        "Request a change",
+        "Hi Maya, the cover is approved as is. Please go ahead with the print run. Thanks for holding the slot!",
+        "Hi Maya, can we give the photo a bit more room at the top? I’d like to see the new crop before we go to print.",
+      ],
+      [
+        "Theo Brooks",
+        "Recording session",
+        "Choose a session time",
+        "Today · 5 PM",
+        "8:18 AM",
+        "#cce0db",
+        "Could you pick Tuesday at 10 or Wednesday at 2 by 5 today?",
+        "Both times are Eastern. I’ll book the room once I hear from you.",
+        "Two studio times are on hold. Your other calendars haven’t been checked.",
+        "Tue · 10 AM ET",
+        "Wed · 2 PM ET",
+        "Tuesday at 10 AM Eastern works for me, Theo. Can you book the room?",
+        "Let’s go with Wednesday at 2 PM Eastern. Thanks for booking the room, Theo.",
+      ],
+      [
+        "Lea Patel",
+        "Q1 budget",
+        "Decide on the February shoot",
+        "Tomorrow",
+        "Yesterday",
+        "#e0dbef",
+        "Can we move the shoot to February?",
+        "I can keep the crew together if we move it. Please let me know by tomorrow.",
+        "Lea can keep the crew together in February. The cost is still open.",
+        "Ask about cost",
+        "Keep January",
+        "Hi Lea, what would the change to February cost? Let’s check that before we lock it in.",
+        "Hi Lea, let’s keep the January date. Could you send over the updated crew list?",
+      ],
+      [
+        "Daniel Kim",
+        "Floor plans",
+        "Review the revised layout",
+        "No deadline",
+        "Mon",
+        "#d8e3f5",
+        "Can you take a look at the new layout?",
+        "I moved the reception desk closer to the entrance and left the rest alone.",
+        "Only the reception desk moved. Daniel hasn’t given a deadline.",
+        "Ask for dimensions",
+        "Arrange a call",
+        "Hi Daniel, how much space is there between the desk and the entrance now?",
+        "Hi Daniel, can we walk through the layout on a quick call?",
+      ],
+      [
+        "Priya Shah",
+        "Location agreement",
+        "Get the signed agreement",
+        "Waiting · 4 days",
+        "Thu",
+        "#e6d6df",
+        "Could you send the signed agreement when you get a chance?",
+        "We need it before we can confirm the location.",
+        "You asked for a signed copy four days ago. No reply in this thread.",
+        "Draft follow-up",
+        "Ask for timing",
+        "Hi Priya, checking in on the signed agreement. Is there anything you need from me to finish it?",
+        "Hi Priya, when do you think we’ll have a signed copy? We’re still holding the location.",
+      ],
+      [
+        "Sam Ellis",
+        "Studio access",
+        "Confirm the guest list",
+        "Waiting · 6 days",
+        "Tue",
+        "#dce2c6",
+        "Can you confirm who needs a pass?",
+        "I’ll leave the names at the front desk.",
+        "You asked Sam for names six days ago. No reply in this thread.",
+        "Draft follow-up",
+        "Offer help",
+        "Hi Sam, could you send me the names for the front desk when you have a minute?",
+        "Hi Sam, would it help if I sent you the names from the last session to check?",
+      ],
+    ];
+    let lane = 0,
+      id = 0,
+      done = [],
+      drafts = {},
+      proof = false,
+      editing = false;
+    const rows = (l) =>
+      mail
+        .map((_, i) => i)
+        .filter((i) => Number(i >= 4) === l && !done.includes(i));
+    function openItem(i) {
+      id = i;
+      proof = false;
+      editing = drafts[id] !== undefined;
+      $("#app").classList.remove("listing");
+      draw();
+    }
+    function setLane(l) {
+      lane = l;
+      openItem(rows(l)[0]);
+      $("#app").classList.add("listing");
+    }
+    function draw() {
+      $("#tabs").innerHTML = ["Needs You", "Waiting"]
+        .map(
+          (n, i) =>
+            '<button aria-pressed="' +
+            (i === lane) +
+            '" onclick="setLane(' +
+            i +
+            ')">' +
+            n +
+            " <small>" +
+            rows(i).length +
+            "</small></button>",
+        )
+        .join("");
+      let last = "";
+      $("aside").innerHTML =
+        rows(lane)
+          .map((i) => {
+            const [name, , ask, due, time] = mail[i],
+              group = lane ? "Follow up" : i < 2 ? "Due today" : "Up next";
+            const heading =
+              last === group ? "" : '<div class="group">' + group + "</div>";
+            last = group;
+            return (
+              heading +
+              '<button class="row" aria-current="' +
+              (id === i) +
+              '" onclick="openItem(' +
+              i +
+              ')"><span class="line"><strong>' +
+              name +
+              "</strong><time>" +
+              time +
+              '</time></span><span class="ask">' +
+              ask +
+              '</span><span class="meta ' +
+              (i < 2 ? "due" : "") +
+              '">' +
+              icon(drafts[i] !== undefined ? "pencil" : "clock") +
+              (drafts[i] !== undefined ? "Draft · " : "") +
+              due +
+              "</span></button>"
+            );
+          })
+          .join("") || '<div class="empty">All clear in this list.</div>';
+      $("#feedback").textContent = done.length
+        ? mail[done.at(-1)][0] + " marked done"
+        : "Prototype · Fictional mail · Nothing sends";
+      $("#undo").style.display = done.length ? "inline-flex" : "none";
+      const a = $("article");
+      if (id === undefined) {
+        a.innerHTML =
+          '<div class="empty">All clear here. <button class="tool" onclick="setLane(1-lane)">Switch lists</button></div>';
+        return;
+      }
+      const [
+        name,
+        subject,
+        ask,
+        due,
+        time,
+        color,
+        quote,
+        body,
+        brief,
+        yes,
+        no,
+      ] = mail[id];
+      const initials = lane
+        ? "CR"
+        : name
+            .split(" ")
+            .map((w) => w[0])
+            .join("");
+      a.innerHTML =
+        '<div class="inner"><div class="bar"><button class="tool" id="back" onclick="document.querySelector(\'#app\').classList.add(\'listing\')">' +
+        icon("back") +
+        'List</button><span class="meta">Studio</span><span class="spacer"></span><button class="tool" id="done">' +
+        icon("check") +
+        "Done</button></div>" +
+        "<h1>" +
+        subject +
+        '</h1><div class="who"><div class="avatar" style="background:' +
+        color +
+        '">' +
+        initials +
+        "</div><div><strong>" +
+        (lane ? "Chris" : name) +
+        "</strong><small>to " +
+        (lane ? name : "me") +
+        '</small></div><span class="spacer"></span><time>' +
+        time +
+        "</time></div>" +
+        '<div class="letter"><p>Hi ' +
+        (lane ? name.split(" ")[0] : "Chris") +
+        ',</p><p><mark class="' +
+        (proof ? "on" : "") +
+        '">' +
+        quote +
+        "</mark> " +
+        body +
+        "</p><p>Thanks,<br>" +
+        (lane ? "Chris" : name.split(" ")[0]) +
+        "</p></div>" +
+        '<section class="prompt"><div class="bar">' +
+        icon("star") +
+        (editing
+          ? "Draft to " + name
+          : lane
+            ? "Draft a follow-up"
+            : "Draft a reply") +
+        '<button class="proof" id="proof" aria-pressed="' +
+        proof +
+        '">' +
+        icon("quote") +
+        (proof ? "Hide source" : "Show source") +
+        "</button></div>" +
+        (editing
+          ? '<textarea aria-label="Edit suggested reply"></textarea><div class="choices"><button class="primary" id="keep">Keep draft</button><button id="discard">Discard draft</button></div>'
+          : brief +
+            '<div class="choices"><button class="primary" onclick="choose(11)">' +
+            yes +
+            '</button><button onclick="choose(12)">' +
+            no +
+            "</button></div>") +
+        "</section></div>";
+      $("#proof").onclick = () => {
+        proof = !proof;
+        $("mark").classList.toggle("on", proof);
+        $("#proof").setAttribute("aria-pressed", proof);
+        $("#proof").innerHTML =
+          icon("quote") + (proof ? "Hide source" : "Show source");
+      };
+      $("#done").onclick = () => {
+        const index = rows(lane).indexOf(id);
+        done.push(id);
+        openItem(rows(lane)[index] ?? rows(lane)[0]);
+      };
+      if (editing) {
+        const input = $("textarea");
+        input.value = drafts[id];
+        input.oninput = () => {
+          drafts[id] = input.value;
+          $("#keep").disabled = !input.value.trim();
+        };
+        $("#keep").disabled = !input.value.trim();
+        $("#keep").onclick = () => {
+          const next = rows(lane).find((i) => drafts[i] === undefined);
+          openItem(next ?? id);
+          if (next === undefined) $("#app").classList.add("listing");
+          $("#feedback").textContent = "Draft kept in this preview only";
+        };
+        $("#discard").onclick = () => {
+          delete drafts[id];
+          openItem(id);
+        };
+      }
+    }
+    function choose(index) {
+      drafts[id] = mail[id][index];
+      openItem(id);
+      $("textarea").focus();
+    }
+    $("#undo").onclick = () => {
+      const i = done.pop();
+      lane = Number(i >= 4);
+      openItem(i);
+    };
+    $("#reset").onclick = () => {
+      lane = 0;
+      done = [];
+      drafts = {};
+      openItem(0);
+    };
+    function theme(dark) {
+      $("#app").classList.toggle("dark", dark);
+      $("#theme").innerHTML = icon(dark ? "sun" : "moon");
+      $("#theme").setAttribute(
+        "aria-label",
+        dark ? "Use light theme" : "Use dark theme",
+      );
+    }
+    $("#theme").onclick = () => theme(!$("#app").classList.contains("dark"));
+    document.addEventListener("keydown", (e) => {
+      if (
+        e.target.matches("textarea,input") ||
+        e.altKey ||
+        e.ctrlKey ||
+        e.metaKey ||
+        !["j", "k"].includes(e.key)
+      )
+        return;
+      const list = rows(lane),
+        next = list[list.indexOf(id) + (e.key === "j" ? 1 : -1)];
+      if (next !== undefined) openItem(next);
+    });
+    theme(matchMedia("(prefers-color-scheme: dark)").matches);
+    draw();
+  </script>
+</html>

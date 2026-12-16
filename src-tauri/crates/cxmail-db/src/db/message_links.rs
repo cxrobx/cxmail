@@ -10,8 +10,8 @@
 //! Mail, or one message CC'd to two of the user's accounts). A hint never
 //! filters: a stale UID or a renamed folder still finds the message.
 //!
-//! One resolver for both callers that need it (the app's deep-link command,
-//! and tests pinning the shape): "one matcher per question".
+//! One resolver for both callers that need it (the app's deep-link command
+//! `resolve_message_id_link`, and tests pinning the shape): "one matcher per question".
 //!
 //! Lookups bind both stored spellings of the Message-ID, `IN (?1, ?2)`, never a
 //! function on the column, so `idx_messages_message_id` carries the query

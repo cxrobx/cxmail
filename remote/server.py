@@ -12,6 +12,8 @@ break. See remote/README.md for the LaunchAgent and Tailscale Serve setup.
 """
 
 import base64
+import contextlib
+import fcntl
 import binascii
 import json
 import datetime as dt
@@ -202,6 +204,29 @@ SUMMARY_COLS = (
     "m.thread_root_id, m.message_id"
 )
 
+def valid_needs_feedback(data):
+    """Only forward typed decisions. The signed helper rechecks group membership
+    and proposed scopes against the mini's current mailbox before writing."""
+    action = data.get("action")
+    if action == "restore":
+        return (set(data) == {"action", "id"} and isinstance(data["id"], str)
+                and re.fullmatch(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", data["id"]) is not None)
+    if action == "rule":
+        return (set(data) == {"action", "account_id", "sender", "subject", "decision"}
+                and data["decision"] in ("apply", "dismiss", "remove")
+                and all(isinstance(data[k], str) and data[k] for k in ("account_id", "sender", "subject")))
+    if action != "mark" or set(data) != {"action", "members", "kind"}:
+        return False
+    members = data["members"]
+    return (data["kind"] in ("not_important", "false_positive")
+            and isinstance(members, list) and bool(members)
+            and all(isinstance(m, dict) and set(m) == {"source_id", "account_id", "folder_name", "uid"}
+                    and type(m["uid"]) is int and 0 < m["uid"] <= 4294967295
+                    and type(m["source_id"]) is int and 0 < m["source_id"] < 2**63
+                    and isinstance(m["account_id"], str) and m["account_id"]
+                    and isinstance(m["folder_name"], str) and m["folder_name"] for m in members))
+
+
 def needs_you_rows(conn, queue, account):
     # Needs You is an aggregate queue and uses the desktop's hidden-account rule.
     visible = {a["id"] for a in accounts(conn) if not a["hidden"]}
@@ -222,6 +247,9 @@ def needs_you_rows(conn, queue, account):
             row.update(from_name=item["from_name"], from_email=item["from_email"])
         row.update(needs_lane=item["lane"], needs_action=item["action_type"],
                    needs_evidence=item["request"], needs_deadline=item["deadline"])
+        if item["lane"] == "needs_response":
+            row["needs_members"] = item.get("members", [])
+            row["needs_reason"] = item.get("reason")
         rows.append(row)
     return rows
 
@@ -461,11 +489,14 @@ def hybrid_search(conn, query, account=None, cursor=None, keyword=False, client=
     # cached metadata for account visibility or pending mutations.
     allowed = {a["id"] for a in accounts(conn) if a["id"] == account or (not account and not a["hidden"])}
     enabled = {r[0] for r in conn.execute("SELECT account_id FROM intelligence_accounts WHERE semantic_search=1")}
+    retired = {(r["account"], r["folder"], r["uid"]) for r in superseded_refs(conn, account)}
     rows = []
     for hit in hits[offset:offset + PAGE]:
         if hit.get("semantic_match") and hit.get("account_id") not in enabled:
             continue
         if hit.get("account_id") not in allowed:
+            continue
+        if (hit["account_id"], hit["folder_name"], hit["uid"]) in retired:
             continue
         row = conn.execute(
             "SELECT {}, substr(b.plain_text,1,1000) AS preview_body FROM messages m "
@@ -583,6 +614,28 @@ def received_attachments(conn, ref):
 DRAFT_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\Z")
 
 
+def has_draft_cleanup(conn):
+    # Remote is read-only and can start before the desktop migrates the DB.
+    return conn.execute("SELECT 1 FROM sqlite_master WHERE type='view' AND name='superseded_drafts'").fetchone() is not None
+
+
+def superseded_draft(conn, ref):
+    return has_draft_cleanup(conn) and conn.execute(
+        "SELECT 1 FROM superseded_drafts WHERE account_id=? AND folder_name=? AND uid=?", ref
+    ).fetchone() is not None
+
+
+def superseded_refs(conn, account):
+    """Explicit retirements for native caches. Never infer them from a short Drafts page."""
+    if not has_draft_cleanup(conn):
+        return []
+    return [dict(account=r[0], folder=r[1], uid=r[2]) for r in conn.execute(
+        "SELECT d.account_id,d.folder_name,d.uid FROM superseded_drafts d "
+        "JOIN accounts a ON a.id=d.account_id WHERE a.is_active=1 AND "
+        + ("d.account_id=?" if account else "NOT a.hidden_from_aggregates"),
+        (account,) if account else ())]
+
+
 def resolve_draft_link(conn, draft_id):
     """Stable logical identity, never a guessed subject or stale IMAP revision.
 
@@ -602,6 +655,8 @@ def resolve_draft_link(conn, draft_id):
         return None
     if row["synced_epoch"] != row["uidvalidity"] or not 0 < row["current_uid"] <= 4294967295:
         raise ValueError("Draft index is updating. Try this link again after CXMail syncs.")
+    if superseded_draft(conn, (row["account_id"], row["folder_name"], row["current_uid"])):
+        raise ValueError("A newer reply was sent in this conversation. Start a new reply from the thread.")
     return {"account": row["account_id"], "folder": row["folder_name"], "uid": row["current_uid"]}
 
 
@@ -623,6 +678,7 @@ def draft_cache_token(conn, ref):
 
 
 def list_drafts(conn, account):
+    active = "AND m.id NOT IN (SELECT id FROM superseded_drafts)" if has_draft_cleanup(conn) else ""
     accts = accounts(conn)
     ids = [a["id"] for a in accts if (a["id"] == account if account else not a["hidden"])]
     rows = []
@@ -634,7 +690,7 @@ def list_drafts(conn, account):
             row_summary(r)
             for r in conn.execute(
                 "SELECT {} FROM messages m WHERE m.account_id = ? AND m.folder_name = ? "
-                "ORDER BY m.date DESC LIMIT {}".format(SUMMARY_COLS, PAGE + MISSING_DRAFTS.count(aid, name)),
+                "{} ORDER BY m.date DESC LIMIT {}".format(SUMMARY_COLS, active, PAGE + MISSING_DRAFTS.count(aid, name)),
                 (aid, name),
             ).fetchall()
         ]
@@ -1049,6 +1105,89 @@ def _run_send_bin(args, payload):
     return log_send_timings(data) if args and args[0] == "send-draft" else data
 
 
+@contextlib.contextmanager
+def draft_delivery_guard(ref, digest):
+    """Serialize ownership decisions with the desktop proposal approver.
+
+    Never write through the mailbox connection. The OS releases this separate
+    local lock on crash. No agent command creates a phone schedule.
+    """
+    with open(DB_PATH + '.delivery-lock', 'a+b') as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise ScheduleConflict('Another delivery is being reviewed. Check Outbox before continuing.')
+        with db() as c:
+            # Guard new approvals here. Already approved schedules use the
+            # exact reviewed digest and keep their independent delivery.
+            if superseded_draft(c, ref):
+                raise ScheduleConflict("A newer reply was sent in this conversation. Start a new reply from the thread.")
+            match = c.execute("""
+                SELECT 1 FROM send_proposal_items i JOIN scheduled_emails s ON s.id=i.scheduled_email_id
+                 WHERE s.account_id=? AND i.folder=? AND i.uid=? AND i.draft_digest=?
+                   AND s.status IN ('pending','sending','sent','uncertain') LIMIT 1
+            """, (*ref, digest.lower())).fetchone()
+            epoch_row = c.execute("SELECT uidvalidity FROM sync_state WHERE account_id=? AND folder_name=?",
+                                  ref[:2]).fetchone()
+            epoch = epoch_row[0] if epoch_row else None
+            if not epoch:
+                pointer = c.execute("SELECT uidvalidity FROM drafts WHERE account_id=? AND folder_name=? AND current_uid=?",
+                                    ref).fetchone()
+                epoch = pointer[0] if pointer else None
+            if not match and epoch:
+                match = c.execute("""
+                    SELECT 1 FROM scheduled_emails
+                    WHERE account_id=? AND status IN ('held','pending','sending','sent','uncertain')
+                      AND CASE WHEN json_valid(email_json) THEN
+                          json_extract(email_json,'$.source_draft.folder')=?
+                          AND json_extract(email_json,'$.source_draft.uid')=?
+                          AND json_extract(email_json,'$.source_draft.uidvalidity')=?
+                      ELSE 0 END LIMIT 1
+                    """, (*ref, epoch)).fetchone()
+        if match:
+            raise ScheduleConflict('This exact draft already has a desktop delivery. Check Outbox and Sent first.')
+        yield epoch
+
+
+def desktop_outbox(c):
+    """Only To, subject, timing and state leave the mini. SQL projects away
+    body, Bcc and attachments before the JSON reaches the HTTP response."""
+    def revision(ident, account, when, raw):
+        h = hashlib.sha256()
+        for value in (str(ident), account, when, raw):
+            h.update(value.encode('utf-8'))
+            h.update(b'\0')
+        return h.hexdigest()
+
+    c.create_function('cxmail_revision', 4, revision)
+    # Read only one payload at a time. Delivery history is bounded independently
+    # of open work, so a burst of sends cannot hide an older uncertain item.
+    rows = c.execute("""
+        SELECT id, account_id, send_at, status,
+            CASE WHEN json_valid(email_json) THEN json_extract(email_json, '$.subject') END AS subject,
+            CASE WHEN json_valid(email_json) THEN json_extract(email_json, '$.to') END AS recipients,
+            CASE WHEN status='pending' THEN cxmail_revision(id,account_id,send_at,email_json) END AS revision
+          FROM scheduled_emails
+         WHERE status <> 'sent' OR id IN (
+             SELECT id FROM scheduled_emails WHERE status='sent' ORDER BY id DESC LIMIT 25
+         )
+         ORDER BY CASE status WHEN 'uncertain' THEN 0 WHEN 'failed' THEN 1
+                              WHEN 'pending' THEN 2 WHEN 'sent' THEN 4 ELSE 3 END,
+                  CASE WHEN status='sent' THEN -id ELSE julianday(send_at) END
+    """)
+    items = []
+    for r in rows:
+        items.append({'id': r['id'], 'account': r['account_id'], 'send_at': r['send_at'],
+                      'subject': r['subject'] or '(no subject)', 'status': r['status'],
+                      'revision': r['revision'],
+                      'recipients': ', '.join(a['email'] for a in addr_list(r['recipients']))})
+    try:
+        active = 0 <= time.time() - os.path.getmtime(DB_PATH + '.active') < 95
+    except OSError:
+        active = False
+    return {'active': active, 'rows': items}
+
+
 def schedules():
     global SCHEDULES
     with SCHEDULE_INIT_LOCK:
@@ -1063,11 +1202,11 @@ def schedules():
 
 
 def claude_prompt(msg, repo, prompt=""):
-    """The desktop's Open in Claude prompt (claude_handoff.rs::build_prompt),
+    """The desktop's Open in Session prompt (claude_handoff.rs::build_prompt),
     minus the scratch folder and pre-fetched attachments a T3 thread has no
     use for."""
     lines = [
-        "I'm in a CXMail-spawned Claude session scoped to one specific email, opened "
+        "I'm in a CXMail session scoped to one specific email, opened "
         "from CXMail Remote on my phone. Help me think through it: summarize, draft "
         "replies, whatever I ask.",
         "",
@@ -1100,7 +1239,7 @@ def claude_prompt(msg, repo, prompt=""):
 
 
 def resolve_repo(account, folder, uid):
-    """Same resolver as the desktop's Open in Claude, via the MCP."""
+    """Same resolver as the desktop's Open in Session, via the MCP."""
     try:
         out = MCP.call("resolve_project_repo", {"account_id": account, "folder": folder, "uid": uid})
         data = json.loads(out)
@@ -1259,7 +1398,7 @@ def start_herdr_session(msg, prompt=""):
 
 
 class Chat:
-    """One Claude chat at a time, like the desktop panel. The process is
+    """One chat at a time, like the desktop panel. The process is
     CXMail's own `cxmail-mcp remote chat` bridge: the desktop chat's launch,
     flags and permission gate, over JSON lines. This class only relays lines
     and holds the transcript's events for the phone to long-poll."""
@@ -1573,6 +1712,13 @@ class Handler(BaseHTTPRequestHandler):
     server_version = "cxmail-remote"
     sys_version = ""
 
+    def log_request(self, code="-", size="-"):
+        # Proposal URLs carry private campaign identifiers.
+        if self.path.startswith("/api/campaign"):
+            self.log_message("%s campaign request %s", self.command, code)
+        else:
+            super().log_request(code, size)
+
     def log_message(self, fmt, *args):
         sys.stderr.write("%s %s\n" % (self.log_date_time_string(), fmt % args))
 
@@ -1658,6 +1804,14 @@ class Handler(BaseHTTPRequestHandler):
                         return self._send(409,{"error":str(e),"code":"search_superseded"})
                     except SearchBusy as e:
                         return self._send(429,{"error":str(e),"code":"search_busy"})
+            if url.path == "/api/needs-you/history":
+                try:
+                    history = run_send_bin("needs-you-history")
+                except SendError:
+                    return self._err(502, "Couldn’t load feedback from the mini.")
+                if not isinstance(history, dict) or not all(isinstance(history.get(k), list) for k in ("marks", "patterns")):
+                    return self._err(502, "Unexpected feedback history from the mini.")
+                return self._send(200, history)
             if url.path == "/api/needs-you":
                 try:
                     queue = run_send_bin("needs-you")
@@ -1736,6 +1890,16 @@ class Handler(BaseHTTPRequestHandler):
                     "text/html",
                     {"Content-Security-Policy": body_csp(images), "X-CXMail-Images-Allowed": "1" if images else "0"},
                 )
+            if url.path in ("/api/draft-status", "/api/draft-preview", "/api/draft-body",
+                            "/api/draft-attachment") or (url.path == "/api/draft-link" and "uid" in q):
+                ref = self._ref(q)
+                with db() as c:
+                    if superseded_draft(c, ref):
+                        return self._superseded(ref)
+                if url.path == "/api/draft-status":
+                    # No IMAP fetch, even for a draft with no logical link. An
+                    # absent local row is inconclusive and must not evict it.
+                    return self._send(200, dict(account=ref[0], folder=ref[1], uid=ref[2]))
             if url.path == "/api/draft-link":
                 with db() as c:
                     location = resolve_draft_link(c, q.get("id", ""))
@@ -1745,7 +1909,14 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, location)
             if url.path == "/api/drafts":
                 with db() as c:
-                    return self._send(200, PENDING.apply(list_drafts(c, q.get("account"))))
+                    c.execute("BEGIN")
+                    rows = PENDING.apply(list_drafts(c, q.get("account")))
+                    if q.get("include_superseded") == "1":
+                        rows = dict(drafts=rows, superseded=superseded_refs(c, q.get("account")))
+                return self._send(200, rows)
+            if url.path == '/api/outbox/desktop':
+                with db() as c:
+                    return self._send(200, desktop_outbox(c))
             if url.path == '/api/scheduled':
                 return self._send(200, schedules().list())
             if url.path == "/api/draft-preview":
@@ -1822,6 +1993,27 @@ class Handler(BaseHTTPRequestHandler):
             if url.path == "/api/folders":
                 with db() as c:
                     return self._send(200, folders(c, q.get("account", "")))
+            if url.path == "/api/campaign-change":
+                if url.params or url.fragment:
+                    return self._err(400, "Invalid campaign link.")
+                try:
+                    with db() as c:
+                        status, plan = campaign_plan.review(c, url.query, changes=True)
+                    if status != 200 or plan.get("progress"):
+                        return self._send(status, plan)
+                    cid = plan["campaign_id"]
+                    review = {"campaign_id": cid, "review_sha256": plan["review_sha256"]}
+                    preview = (run_send_bin("campaign-preview", cid, 3) if plan["staged"]
+                               else run_send_bin("campaign-change-preview", payload=review))
+                    if not isinstance(preview, dict) or any(preview.get(k) != v for k, v in review.items()):
+                        return self._err(409, "Campaign changed. Reload to review the latest version.")
+                    return self._send(200, {"campaign_id": cid, "plan": plan, "preview": preview})
+                except (sqlite3.Error, OSError):
+                    return self._err(503, "Campaign data unavailable. Try again.")
+                except SendError as e:
+                    if str(e) == "stage_conflict":
+                        return self._err(409, "Campaign changed or too few variants remain. Refresh the proposal.")
+                    return self._err(503, "Couldn’t render the campaign. Try again.")
             if url.path == "/api/campaign-plan":
                 if url.params or url.fragment:
                     return self._err(400, "Invalid campaign link.")
@@ -1909,6 +2101,17 @@ class Handler(BaseHTTPRequestHandler):
             if not isinstance(data, dict):
                 raise ValueError("JSON object required")
             url = urllib.parse.urlparse(self.path)
+            if url.path == "/api/needs-you/feedback":
+                if not valid_needs_feedback(data):
+                    return self._err(400, "Invalid Needs You decision.")
+                try:
+                    result = run_send_bin("needs-you-feedback", payload=data)
+                except SendError:
+                    return self._err(409, "Couldn’t confirm the change. Refresh Needs You and try again.")
+                if (not isinstance(result, dict) or result.get("ok") is not True
+                        or (data["action"] == "mark" and not result.get("id"))):
+                    return self._err(502, "Unexpected feedback response from the mini.")
+                return self._send(200, result)
             if url.path == "/api/notifications/disable":
                 return self._send(200, notifications().disable(data))
             if url.path == "/api/notifications/device":
@@ -1995,6 +2198,8 @@ class Handler(BaseHTTPRequestHandler):
                         for i, (raw, ext) in enumerate(photos, 1)
                     ] + [{"name": name, "data": base64.b64encode(raw).decode("ascii")} for raw, name in files]
                 with db() as c:
+                    if superseded_draft(c, ref):
+                        return self._superseded(ref)
                     token = draft_cache_token(c, ref)
                 queue = schedules()
                 with queue.operation_lock:
@@ -2109,6 +2314,18 @@ class Handler(BaseHTTPRequestHandler):
                 except SendError as e:
                     return self._err(409, str(e))
                 return self._send(200, {"ok": True})
+            if url.path == '/api/outbox/desktop/cancel':
+                ident = data.get('id')
+                if isinstance(ident, bool) or not isinstance(ident, int) or not 0 < ident < (1 << 63):
+                    return self._err(400, 'A positive schedule ID is required.')
+                revision = self._sha256_hex(data.get('revision'), 'revision')
+                try:
+                    result = run_send_bin('cancel-desktop-schedule', ident, revision)
+                except SendError:
+                    raise ScheduleConflict('Cancellation was not confirmed. Refresh the desktop Outbox.')
+                if not isinstance(result, dict) or result.get('ok') is not True:
+                    raise ScheduleConflict('Could not verify cancellation. Refresh the desktop Outbox.')
+                return self._send(200, {'ok': True})
             if url.path == '/api/scheduled/cancel':
                 schedules().cancel(int(data.get('id')))
                 return self._send(200, {'ok': True})
@@ -2121,6 +2338,8 @@ class Handler(BaseHTTPRequestHandler):
                 if draft_id is not None and (not isinstance(draft_id, str) or not DRAFT_ID.fullmatch(draft_id)):
                     return self._err(400, "invalid draft_id")
                 with db() as c:
+                    if superseded_draft(c, ref):
+                        return self._superseded(ref)
                     if draft_id:
                         try:
                             latest = resolve_draft_link(c, draft_id)
@@ -2135,15 +2354,22 @@ class Handler(BaseHTTPRequestHandler):
                     token = draft_cache_token(c, ref)
                 try:
                     queue = schedules()
-                    if url.path == '/api/schedule':
-                        return self._send(200, queue.add(ref, digest, data.get('send_at')))
-                    with queue.operation_lock:
+                    with queue.operation_lock, draft_delivery_guard(ref, digest) as epoch:
+                        if url.path == '/api/schedule':
+                            return self._send(200, queue.add(ref, digest, data.get('send_at'), uidvalidity=epoch))
                         if queue.active(ref):
                             raise ScheduleConflict('This draft is scheduled. Cancel its schedule before sending now.')
                         out = run_send_bin("send-draft", ref[0], ref[1], ref[2], digest)
                         PENDING.note(ref, gone=True)
                 except SendError as e:
                     return self._draft_error(ref, token, e)
+                # SMTP succeeded. Cache maintenance cannot turn that acknowledgement
+                # into an apparent failure or invite a second send.
+                try:
+                    with db() as c:
+                        out["superseded"] = superseded_refs(c, ref[0])
+                except sqlite3.Error:
+                    pass  # A later Drafts refresh will pick up the same references.
                 return self._send(200, dict(out, ok=True))
             if url.path == "/api/send-proposals/approve":
                 # The digest the person saw; every item is re-read and a changed
@@ -2167,13 +2393,57 @@ class Handler(BaseHTTPRequestHandler):
                 except SendError as e:
                     return self._proposal_error(e)
                 return self._send(200, dict(out, ok=True))
+            if url.path in ("/api/campaigns/stage", "/api/campaigns/approve-changes"):
+                approve = url.path.endswith("/approve-changes")
+                if DEV:
+                    return self._err(403, "Campaign changes require authenticated Remote.")
+                fields = {"campaign_id", "review_sha256"}
+                if approve:
+                    for key in ("steps_sha256", "list_sha256"):
+                        self._sha256_hex(data.get(key), key)
+                        fields.add(key)
+                cid = self._campaign_id(data.get("campaign_id"))
+                version = self._sha256_hex(data.get("review_sha256"), "review_sha256")
+                if (not re.fullmatch(r"cmp_[0-9a-f]{32}", cid) or url.query or url.params or url.fragment
+                        or set(data) != fields):
+                    return self._err(400, "Invalid campaign change request.")
+                changed = {"code": "fingerprint_mismatch", "error": "Reload and review the proposal again."}
+                try:
+                    with db() as c:
+                        status, review = campaign_plan.review(c, "id=" + cid)
+                    if (status != 200 or review["staged"] or version != review["review_sha256"]
+                            or len({row["variant"] for row in review["assignments"]}) < 2):
+                        return self._send(409, changed)
+                except (sqlite3.Error, OSError):
+                    return self._err(503, "Could not check the campaign. Reload before proceeding.")
+                # Never take copy, recipient IDs, a path or a sender from the client.
+                try:
+                    if approve:
+                        out = run_send_bin("campaign-approve", "--changes", payload=data)
+                        keys = ("campaign_id", "steps_sha256", "list_sha256")
+                        if (isinstance(out, dict) and out.get("approver_surface") == "remote"
+                                and all(out.get(k) == data[k] for k in keys)):
+                            return self._send(200, {k: out[k] for k in keys})
+                        return self._err(502, "Approval outcome unknown. Check campaign status.")
+                    out = run_send_bin("campaign-stage", payload=data)
+                    if (isinstance(out, dict) and out.get("campaign_id") == cid and out.get("staged") is True
+                            and isinstance(out.get("review_sha256"), str)
+                            and re.fullmatch("[0-9a-f]{64}", out["review_sha256"])):
+                        return self._send(200, {k: out[k] for k in ("campaign_id", "staged", "review_sha256")})
+                except SendError as e:
+                    if str(e) == "stage_conflict":
+                        return self._send(409, changed)
+                return self._err(502, "Outcome unknown. Check Campaigns before proceeding.")
             if url.path in ("/api/campaigns/approve", "/api/campaigns/resume"):
                 cid = self._campaign_id(data.get("campaign_id"))
                 steps_sha = self._sha256_hex(data.get("steps_sha256"), "steps_sha256")
                 list_sha = self._sha256_hex(data.get("list_sha256"), "list_sha256")
                 subcmd = "campaign-approve" if url.path.endswith("/approve") else "campaign-resume"
                 try:
-                    out = run_send_bin(subcmd, cid, steps_sha, list_sha)
+                    extra = []
+                    if subcmd == "campaign-approve" and "review_sha256" in data:
+                        extra.append(self._sha256_hex(data["review_sha256"], "review_sha256"))
+                    out = run_send_bin(subcmd, cid, steps_sha, list_sha, *extra)
                 except SendError as e:
                     return self._campaign_error(e)
                 return self._send(200, dict(out, ok=True))
@@ -2305,6 +2575,12 @@ class Handler(BaseHTTPRequestHandler):
         if any(k in low for k in ("cannot approve", "cannot resume", "cannot pause", "cannot stop", "campaign sender", "postal address", "invalid", "blocker")):
             return self._err(400, msg)
         return self._err(502, msg)
+
+    def _superseded(self, ref):
+        # Retired by a sent reply, not an IMAP deletion. Never add this to
+        # MISSING_DRAFTS: membership is derived from the current mailbox.
+        PREVIEWS.discard(ref)
+        return self._send(410, {"code": "draft_gone", "error": "A newer reply was sent in this conversation."})
 
     def _draft_error(self, ref, token, error):
         if draft_is_gone(error):

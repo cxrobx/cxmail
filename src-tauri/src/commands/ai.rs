@@ -238,9 +238,10 @@ pub async fn ai_learn_from_edits(
     state: State<'_, AppState>,
     account_id: String,
 ) -> Result<LearnResult, AppError> {
-    let edits = {
+    let (edits, revision) = {
         let conn = state.db.safe_lock();
-        db::voice_edits::list_recent_edits(&conn, &account_id, 50)?
+        (db::voice_edits::list_recent_edits(&conn, &account_id, 50)?,
+         db::voice_profiles_recipient::revision(&conn,&account_id)?)
     };
     if edits.len() < 3 {
         return Err(AppError::AiService(format!(
@@ -254,9 +255,13 @@ pub async fn ai_learn_from_edits(
 
     let (extracted, activated) = {
         let conn = state.db.safe_lock();
+        ensure_current(&conn, &account_id, revision)?;
         let mut extracted = 0i64;
         let mut activated = 0i64;
         for ins in &insights {
+            if ins.source_edit_count < 2 || ins.source_edit_count > edits.len() as i64 {
+                continue;
+            }
             let dedupe_key: String = ins
                 .prompt_addition
                 .chars()
@@ -305,6 +310,11 @@ pub async fn ai_log_reply_edit(
         .map(|s| s.trim().to_lowercase())
         .filter(|s| !s.is_empty());
     let conn = state.db.safe_lock();
+    if let Some(recipient) = &recipient_norm {
+        if db::voice_profiles_recipient::preference(&conn,&account_id,recipient)?.0 {
+            return Ok(());
+        }
+    }
     db::voice_edits::insert_draft_edit(
         &conn,
         &account_id,
@@ -353,9 +363,8 @@ impl RecipientProfileStatus {
 
 const RECIPIENT_EXTRACT_TIMEOUT_SECS: u64 = 30;
 
-/// Return the cached recipient voice profile, or lazily extract one if missing/stale.
-/// Soft-fails: if extraction errors or times out, returns a cached/missing status
-/// rather than propagating — the UI falls back to the account-level profile.
+/// Local-only. Opening Writing Assist must never trigger sample collection,
+/// extraction or inference. Rebuilding has its own explicit command.
 #[tauri::command]
 pub async fn ai_get_recipient_profile(
     state: State<'_, AppState>,
@@ -363,104 +372,20 @@ pub async fn ai_get_recipient_profile(
     recipient_email: String,
 ) -> Result<RecipientProfileStatus, AppError> {
     let recipient = recipient_email.trim().to_lowercase();
-    if recipient.is_empty() {
-        return Ok(RecipientProfileStatus::missing());
-    }
-
-    // 1. Cache + staleness check (short DB scope)
-    let (cached, needs_refresh) = {
-        let conn = state.db.safe_lock();
-        let cached = db::voice_profiles_recipient::get(&conn, &account_id, &recipient)?;
-        let needs_refresh = email::voice::should_refresh_recipient(&conn, &account_id, &recipient)?;
-        (cached, needs_refresh)
-    };
-
-    if !needs_refresh {
-        if let Some(row) = cached {
-            return Ok(RecipientProfileStatus::from_cached(row, "fresh"));
-        }
-    }
-
-    // 2. Collect samples (short DB scope)
-    let learning_set = {
-        let conn = state.db.safe_lock();
-        email::voice::build_recipient_learning_set(&conn, &account_id, &recipient)?
-    };
-
-    if learning_set.samples.len() < email::voice::MIN_SAMPLES_REQUIRED {
-        return Ok(match cached {
-            Some(row) => RecipientProfileStatus::from_cached(row, "stale"),
-            None => RecipientProfileStatus::insufficient(learning_set.samples.len()),
-        });
-    }
-
-    // 3. Network call — no DB lock held, with timeout per plan
-    let client = get_client()?;
-    let previous_profile = cached.as_ref().map(|row| row.profile_json.as_str());
-    let outcome = match tokio::time::timeout(
-        std::time::Duration::from_secs(RECIPIENT_EXTRACT_TIMEOUT_SECS),
-        email::voice::extract_recipient_profile_from_learning_set(
-            &client,
-            &learning_set,
-            previous_profile,
-        ),
-    )
-    .await
-    {
-        Ok(Ok(o)) => o,
-        Ok(Err(error)) => {
-            log::warn!(
-                "recipient voice extraction failed for {}: {}",
-                recipient,
-                error
-            );
-            return Ok(match cached {
-                Some(row) => RecipientProfileStatus::from_cached(row, "stale"),
-                None => RecipientProfileStatus::missing(),
-            });
-        }
-        Err(_) => {
-            log::warn!(
-                "recipient voice extraction timed out for {} after {}s",
-                recipient,
-                RECIPIENT_EXTRACT_TIMEOUT_SECS
-            );
-            // Timeout or extraction error — surface cached if any, else missing
-            return Ok(match cached {
-                Some(row) => RecipientProfileStatus::from_cached(row, "stale"),
-                None => RecipientProfileStatus::missing(),
-            });
-        }
-    };
-
-    // 4. Persist + return fresh status
-    {
-        let conn = state.db.safe_lock();
-        db::voice_profiles_recipient::upsert(
-            &conn,
-            &account_id,
-            &recipient,
-            &outcome.profile_json,
-            &outcome.model_used,
-            outcome.sample_count,
-            &outcome.last_extracted_message_date,
-        )?;
-    }
-    let row = {
-        let conn = state.db.safe_lock();
-        db::voice_profiles_recipient::get(&conn, &account_id, &recipient)?
-    };
-    Ok(match row {
-        Some(r) => RecipientProfileStatus::from_cached(r, "fresh"),
+    let conn = state.db.safe_lock();
+    Ok(match db::voice_profiles_recipient::get(&conn, &account_id, &recipient)? {
+        Some(row) => RecipientProfileStatus::from_cached(row,"fresh"),
         None => RecipientProfileStatus::missing(),
     })
 }
 
-/// Force-refresh a recipient profile: re-extracts and overwrites the cached
-/// row. Unlike `ai_get_recipient_profile`, this skips the staleness check —
-/// but it does NOT pre-delete the cache. If the new extraction fails (timeout
-/// or insufficient samples now), the previous cached row stays put so the
-/// user doesn't lose what they had.
+fn ensure_current(conn:&rusqlite::Connection, account:&str, revision:i64) -> Result<(),AppError> {
+    if db::voice_profiles_recipient::revision(conn,account)? != revision {
+        return Err(AppError::General("Voice preferences changed. Review them before rebuilding.".into()));
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn ai_refresh_recipient_profile(
     state: State<'_, AppState>,
@@ -472,12 +397,16 @@ pub async fn ai_refresh_recipient_profile(
         return Ok(RecipientProfileStatus::missing());
     }
 
-    let (cached, learning_set) = {
+    let (cached, learning_set, revision) = {
         let conn = state.db.safe_lock();
+        if !cxmail_core::campaigns::is_valid_email(&recipient)
+            || db::voice_profiles_recipient::preference(&conn, &account_id, &recipient)?.0 {
+            return Err(AppError::General("Choose a valid contact who is included in voice learning.".into()));
+        }
         let cached = db::voice_profiles_recipient::get(&conn, &account_id, &recipient)?;
         let learning_set =
             email::voice::build_recipient_learning_set(&conn, &account_id, &recipient)?;
-        (cached, learning_set)
+        (cached, learning_set, db::voice_profiles_recipient::revision(&conn, &account_id)?)
     };
 
     if learning_set.samples.len() < email::voice::MIN_SAMPLES_REQUIRED {
@@ -501,23 +430,15 @@ pub async fn ai_refresh_recipient_profile(
     .await
     {
         Ok(Ok(o)) => o,
-        Ok(Err(error)) => {
-            log::warn!(
-                "forced recipient voice extraction failed for {}: {}",
-                recipient,
-                error
-            );
+        Ok(Err(_)) => {
+            log::warn!("Recipient voice extraction failed");
             return Ok(match cached {
                 Some(row) => RecipientProfileStatus::from_cached(row, "stale"),
                 None => RecipientProfileStatus::missing(),
             });
         }
         Err(_) => {
-            log::warn!(
-                "forced recipient voice extraction timed out for {} after {}s",
-                recipient,
-                RECIPIENT_EXTRACT_TIMEOUT_SECS
-            );
+            log::warn!("Recipient voice extraction timed out");
             return Ok(match cached {
                 Some(row) => RecipientProfileStatus::from_cached(row, "stale"),
                 None => RecipientProfileStatus::missing(),
@@ -527,6 +448,7 @@ pub async fn ai_refresh_recipient_profile(
 
     {
         let conn = state.db.safe_lock();
+        ensure_current(&conn, &account_id, revision)?;
         db::voice_profiles_recipient::upsert(
             &conn,
             &account_id,
@@ -735,9 +657,10 @@ pub async fn ai_extract_voice_profile(
     account_id: String,
 ) -> Result<VoiceProfileStatus, AppError> {
     // 1. Collect samples (short DB scope)
-    let samples = {
+    let (samples, revision) = {
         let conn = state.db.safe_lock();
-        email::voice::collect_sent_samples(&conn, &account_id)?
+        (email::voice::collect_sent_samples(&conn, &account_id)?,
+         db::voice_profiles_recipient::revision(&conn,&account_id)?)
     };
     if samples.len() < email::voice::MIN_SAMPLES_REQUIRED {
         return Err(AppError::AiService(format!(
@@ -753,6 +676,7 @@ pub async fn ai_extract_voice_profile(
 
     // 3. Persist + return fresh status
     let conn = state.db.safe_lock();
+    ensure_current(&conn, &account_id, revision)?;
     db::voice_profiles::upsert(
         &conn,
         &account_id,

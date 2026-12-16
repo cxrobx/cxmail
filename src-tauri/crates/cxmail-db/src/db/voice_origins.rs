@@ -14,6 +14,9 @@ pub fn record(
     subject: &str,
     ai_text: &str,
 ) -> Result<(), AppError> {
+    if super::voice_profiles_recipient::preference(conn, account_id, recipient_email)?.0 {
+        return Ok(());
+    }
     conn.execute(
         "INSERT INTO ai_draft_origins (draft_id, account_id, recipient_email, subject, ai_text)
          VALUES (?1, ?2, ?3, ?4, ?5)

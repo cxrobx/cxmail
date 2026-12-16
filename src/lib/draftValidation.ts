@@ -109,7 +109,7 @@ const PLACEHOLDER_PATTERNS: { re: RegExp; ambiguous: boolean }[] = [
 
 /** Words that mark a slot even in lowercase: "[insert date here]". */
 const SLOT_KEYWORDS = new Set([
-  "insert", "your", "name", "firstname", "lastname", "date", "company",
+  "confirm", "insert", "your", "name", "firstname", "lastname", "date", "company",
   "client", "amount", "price", "cost", "link", "url", "email", "phone",
   "address", "title", "placeholder", "todo", "tbd", "xxx",
 ]);

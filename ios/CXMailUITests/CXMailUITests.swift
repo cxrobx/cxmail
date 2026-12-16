@@ -11,6 +11,30 @@ final class CXMailUITests: XCTestCase {
     func capture(_ name: String) {
         let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot()); shot.name = name; shot.lifetime = .keepAlways; add(shot)
     }
+    func testNeedsFeedback() {
+        launch()
+        let tab = app.buttons["Needs You"].firstMatch
+        XCTAssertTrue(tab.waitForExistence(timeout: 8)); tab.tap()
+        let options = app.buttons["needsOptions-10"].firstMatch
+        XCTAssertTrue(options.waitForExistence(timeout: 8))
+        capture("Needs You on compact Duo")
+        options.tap()
+        app.buttons["False positive"].firstMatch.tap()
+        let undo = app.buttons["undoNeedsMark"]
+        XCTAssertTrue(undo.waitForExistence(timeout: 5)); undo.tap()
+        XCTAssertTrue(options.waitForExistence(timeout: 6)); options.tap()
+        app.buttons["Tune Needs You"].firstMatch.tap()
+        let suggestions = app.buttons["Suggestions"].firstMatch
+        XCTAssertTrue(suggestions.waitForExistence(timeout: 6)); suggestions.tap()
+        let apply = app.buttons["Apply rule"].firstMatch
+        XCTAssertTrue(apply.waitForExistence(timeout: 5))
+        capture("Review feedback suggestions")
+        apply.tap()
+        let remove = app.buttons["Remove"].firstMatch
+        XCTAssertTrue(remove.waitForExistence(timeout: 5)); remove.tap()
+        XCTAssertTrue(app.staticTexts["No rules yet."].waitForExistence(timeout: 6))
+    }
+
     func openMessage() {
         let message = app.buttons["message-10"]
         XCTAssertTrue(message.waitForExistence(timeout: 10)); message.tap()
@@ -32,7 +56,7 @@ final class CXMailUITests: XCTestCase {
         field.tap()
         field.typeText("Summarize next steps")
         dialog.buttons["Open Session"].tap()
-        XCTAssertTrue(app.alerts.staticTexts["Opened a Claude thread in T3 on the mini."].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.alerts.staticTexts["Opened a thread in T3 on the mini."].waitForExistence(timeout: 8))
     }
 
     func testNotificationProposedReplyFillsTheReplyComposer() {
@@ -193,9 +217,14 @@ final class CXMailUITests: XCTestCase {
         sessionAction.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
         capture("Session action enabled")
         XCTAssertEqual(sessionAction.value as? String, "1")
-        let sender=app.textFields["Trusted sender email"]
-        XCTAssertTrue(sender.exists)
-        for _ in 0..<2 { if sender.isHittable { break }; app.swipeUp() }
+        let sender = app.textFields["Trusted sender email"]
+        // Form can create this row lazily after expanding the session help.
+        for _ in 0..<3 {
+            if sender.exists && sender.isHittable { break }
+            app.swipeUp()
+        }
+        XCTAssertTrue(sender.waitForExistence(timeout: 5))
+        XCTAssertTrue(sender.isHittable)
         sender.tap(); sender.typeText("trusted@example.org")
         XCTAssertFalse(app.buttons["openChat"].exists, "Mailbox actions must not leak through the Settings sheet")
         XCTAssertFalse(app.buttons["compose"].exists)
@@ -669,7 +698,7 @@ final class CXMailUITests: XCTestCase {
         XCTAssertTrue(app.webViews.staticTexts["Hi Chris,"].waitForExistence(timeout: 15))
         XCTAssertTrue(app.buttons["sendReviewedDraft"].isEnabled)
     }
-    func testClaudePermissionAndStopControls() {
+    func testChatPermissionAndStopControls() {
         launch()
         XCTAssertTrue(app.buttons["openChat"].waitForExistence(timeout: 10)); app.buttons["openChat"].tap()
         let input = app.textViews["chatInput"]; XCTAssertTrue(input.waitForExistence(timeout: 10))
@@ -677,9 +706,9 @@ final class CXMailUITests: XCTestCase {
         app.buttons["chatSend"].tap()
         let deny = app.buttons["permissionDeny"]
         XCTAssertTrue(deny.waitForExistence(timeout: 10))
-        capture("Claude permission")
+        capture("Chat permission")
         deny.tap(); XCTAssertTrue(app.staticTexts["Denied"].waitForExistence(timeout: 5))
-        XCTAssertEqual(app.buttons["chatSend"].label, "Stop Claude")
+        XCTAssertEqual(app.buttons["chatSend"].label, "Stop response")
         app.buttons["chatSend"].tap()
         let stopped = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == 'Send message'"), object: app.buttons["chatSend"])
         XCTAssertEqual(XCTWaiter.wait(for: [stopped], timeout: 5), .completed)
@@ -1090,6 +1119,14 @@ final class CXMailUITests: XCTestCase {
         launch(["--duo-flat", "--show-reader"], reset: false)
         XCTAssertTrue(app.webViews.staticTexts["Hi Chris,"].waitForExistence(timeout: 15))
         XCTAssertEqual(app.buttons["message-11"].frame.width, preferredWidth, accuracy: 2, "Flat split preference persists across launches")
+        app.buttons["Needs You"].firstMatch.tap()
+        let options = app.buttons["needsOptions-10"].firstMatch
+        XCTAssertTrue(options.waitForExistence(timeout: 8))
+        XCTAssertTrue(options.isHittable)
+        capture("Needs You on open Duo")
+        options.tap()
+        app.buttons["Not important"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["undoNeedsMark"].waitForExistence(timeout: 5))
     }
     func testSplitPaneStatusInset() {
         // Constrain the same split tree on the Duo runtime too. The closed

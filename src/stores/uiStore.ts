@@ -448,11 +448,11 @@ function watchSystemTheme(): void {
 watchSystemTheme();
 
 interface ActiveSend {
+  recovery?: [string, import("@/types/email").OutgoingEmail];
   sendId: string;
   subject: string;
   startedAt: number;
   delaySeconds: number;
-  draftCleanup?: { accountId: string; folder: string; uid: number };
   /** Captured at send-click time. Logged on send-completed only — never on cancel/fail. */
   voiceLearning?: {
     accountId: string;
@@ -499,6 +499,9 @@ interface UIState {
   settingsOpen: boolean;
   undoSendDelaySeconds: number;
   activeSend: ActiveSend | null;
+  // Closing or replacing the visible toast must not lose a pending send.
+  pendingSends: Map<string, ActiveSend>;
+  takePendingSend: (sendId: string) => ActiveSend | undefined;
   showShortcutSheet: boolean;
   calendarFullScreen: boolean;
   /** Last account used as From on a sent/scheduled compose — the new-compose
@@ -554,6 +557,7 @@ export const useUIStore = create<UIState>()(
       settingsOpen: false,
       undoSendDelaySeconds: 5,
       activeSend: null,
+      pendingSends: new Map(),
       showShortcutSheet: false,
       calendarFullScreen: false,
       lastFromAccountId: null,
@@ -611,7 +615,26 @@ export const useUIStore = create<UIState>()(
       setOnyxUrl: (onyxUrl) => set({ onyxUrl: onyxUrl.trim() || ONYX_URL_DEFAULT }),
       setSettingsOpen: (settingsOpen) => set({ settingsOpen }),
       setUndoSendDelay: (undoSendDelaySeconds) => set({ undoSendDelaySeconds }),
-      setActiveSend: (activeSend) => set({ activeSend }),
+      setActiveSend: (activeSend) => set((state) => ({
+        activeSend,
+        pendingSends: activeSend
+          ? new Map(state.pendingSends).set(activeSend.sendId, activeSend)
+          : state.pendingSends,
+      })),
+      takePendingSend: (id) => {
+        let result: ActiveSend | undefined;
+        set((state) => {
+          result = state.pendingSends.get(id);
+          if (!result) return state;
+          const pendingSends = new Map(state.pendingSends);
+          pendingSends.delete(id);
+          return {
+            pendingSends,
+            activeSend: state.activeSend?.sendId === id ? null : state.activeSend,
+          };
+        });
+        return result;
+      },
       setLastFromAccountId: (lastFromAccountId) => set({ lastFromAccountId }),
       addRecentSearch: (query) =>
         set((state) => {
@@ -660,7 +683,7 @@ export const useUIStore = create<UIState>()(
         return s as UIState;
       },
       partialize: (state) => {
-        const { toasts, activeSend, settingsOpen, vaultLookSource, ...persisted } = state;
+        const { toasts, activeSend, pendingSends, settingsOpen, vaultLookSource, ...persisted } = state;
         return persisted;
       },
       // The default merge is a blind spread. Two persisted values become CSS or
@@ -671,6 +694,8 @@ export const useUIStore = create<UIState>()(
         return {
           ...current,
           ...p,
+          pendingSends: current.pendingSends,
+          activeSend: current.activeSend,
           vaultLook: parseVaultPalette(p.vaultLook),
           onyxUrl: typeof p.onyxUrl === "string" && p.onyxUrl.trim() ? p.onyxUrl : ONYX_URL_DEFAULT,
           // A palette read from storage is by definition not fresh from Onyx.

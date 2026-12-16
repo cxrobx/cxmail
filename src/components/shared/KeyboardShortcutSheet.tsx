@@ -1,3 +1,5 @@
+import { mailViews } from "@/lib/mailViews";
+import { useModalFocus } from "@/hooks/useModalFocus";
 import { useEffect, useRef } from "react";
 import { X } from "lucide-react";
 import Kbd from "@/components/shared/Kbd";
@@ -10,6 +12,8 @@ const shortcuts = [
   {
     group: "Navigation",
     items: [
+      { keys: ["⌘", "1"], description: "All Inboxes" },
+      ...mailViews.map((view, i) => ({ keys: ["⌘", String(i + 2)], description: view.label })),
       { keys: ["j"], description: "Next message" },
       { keys: ["k"], description: "Previous message" },
       { keys: ["Esc"], description: "Deselect message" },
@@ -43,6 +47,7 @@ const shortcuts = [
 export default function KeyboardShortcutSheet({ onClose }: KeyboardShortcutSheetProps) {
   const ref = useRef<HTMLDivElement>(null);
 
+  useModalFocus(ref, true);
   useEffect(() => {
     const handleKey = (e: KeyboardEvent) => {
       if (e.key === "Escape" || e.key === "?") {
@@ -56,12 +61,12 @@ export default function KeyboardShortcutSheet({ onClose }: KeyboardShortcutSheet
 
   return (
     <div
-      className="fixed inset-0 z-[100] flex items-start justify-center pt-[15%]"
+      className="fixed inset-0 z-[100] flex items-start justify-center pt-[10vh]"
       onClick={onClose}
     >
       <div
-        ref={ref}
-        className="w-[420px] overflow-hidden rounded-xl border border-border bg-base-solid shadow-2xl"
+        ref={ref} role="dialog" aria-modal="true" aria-label="Keyboard shortcuts" tabIndex={-1}
+        className="max-h-[75vh] w-[420px] overflow-auto rounded-xl border border-border bg-base-solid shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}

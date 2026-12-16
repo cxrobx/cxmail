@@ -26,6 +26,7 @@ export interface InlineComposeProps {
  * funnel (and anything else that wants to open a blank compose with fields
  * pre-populated). Maps directly onto ComposeModal's default* props. */
 export interface ComposePrefill {
+  recovery?: {accountId: string; email: import("@/types/email").OutgoingEmail};
   to?: string[];
   cc?: string[];
   bcc?: string[];
@@ -127,8 +128,8 @@ interface MailState {
   openComposeWith: (prefill: ComposePrefill) => void;
   setInlineCompose: (target: InlineComposeTarget, props: InlineComposeProps) => void;
   clearInlineCompose: () => void;
-  markMessageRead: (uid: number, accountId?: string | null) => void;
-  markMessageUnread: (uid: number, accountId?: string | null) => void;
+  markMessageRead: (uid: number, accountId?: string | null, folder?: string) => void;
+  markMessageUnread: (uid: number, accountId?: string | null, folder?: string) => void;
   pendingMessageActionKeys: Set<string>;
   setPendingMessageActions: (keys: Set<string>, pending: boolean) => void;
   toggleMessagePin: (uid: number, accountId?: string | null) => void;
@@ -406,8 +407,11 @@ export const useMailStore = create<MailState>((set, get) => ({
     set({ inlineComposeTarget, inlineComposeProps }),
   clearInlineCompose: () =>
     set({ inlineComposeTarget: null, inlineComposeProps: null }),
-  markMessageRead: (uid, accountId) =>
+  markMessageRead: (uid, accountId, folder) =>
     set((state) => ({
+      searchResults: state.searchResults.map(row =>
+        row.uid === uid && (!accountId || row.account_id === accountId) && (!folder || row.folder_name === folder)
+          ? { ...row, is_read: true } : row),
       // Opening a thread clears unread state for ALL its members from the
       // user's perspective: the representative becomes read, and any
       // unread older sibling is also cleared (its mark-read fan-out
@@ -415,18 +419,23 @@ export const useMailStore = create<MailState>((set, get) => ({
       // clearing thread_has_unread alongside is_read so the bold/dot
       // styling drops immediately.
       messages: state.messages.map((m) =>
-        m.uid === uid && (!accountId || m.account_id === accountId)
+        m.uid === uid && (!accountId || m.account_id === accountId) &&
+        (!folder || (m.folder_name ?? state.selectedFolder ?? "INBOX") === folder)
           ? { ...m, is_read: true, thread_has_unread: false }
           : m
       ),
     })),
-  markMessageUnread: (uid, accountId) =>
+  markMessageUnread: (uid, accountId, folder) =>
     set((state) => ({
+      searchResults: state.searchResults.map(row =>
+        row.uid === uid && (!accountId || row.account_id === accountId) && (!folder || row.folder_name === folder)
+          ? { ...row, is_read: false } : row),
       // Leave thread_has_unread alone — backend fan-out corrects sibling
       // state on next sync; flipping it here would lie about siblings we
       // didn't actually re-mark.
       messages: state.messages.map((m) =>
-        m.uid === uid && (!accountId || m.account_id === accountId)
+        m.uid === uid && (!accountId || m.account_id === accountId) &&
+        (!folder || (m.folder_name ?? state.selectedFolder ?? "INBOX") === folder)
           ? { ...m, is_read: false }
           : m
       ),

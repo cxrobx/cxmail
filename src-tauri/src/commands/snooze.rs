@@ -29,8 +29,14 @@ pub async fn snooze_message(
     uid: u32,
     wake_at: String,
 ) -> Result<(), AppError> {
-    let conn = state.db.safe_lock();
-    db::snoozed::insert(&conn, &account_id, &folder, uid, &wake_at)?;
+    if !chrono::DateTime::parse_from_rfc3339(&wake_at).is_ok_and(|t| t > chrono::Utc::now()) {
+        return Err(AppError::General("Choose a future snooze time.".into()));
+    }
+    let mut conn = state.db.safe_lock();
+    let tx = conn.transaction()?;
+    db::snoozed::insert(&tx, &account_id, &folder, uid, &wake_at)?;
+    db::rules::history::record_snooze(&tx, &account_id, &folder, uid)?;
+    tx.commit()?;
     Ok(())
 }
 
@@ -41,8 +47,11 @@ pub async fn unsnooze_message(
     folder: String,
     uid: u32,
 ) -> Result<(), AppError> {
-    let conn = state.db.safe_lock();
-    db::snoozed::delete_by_message(&conn, &account_id, &folder, uid)?;
+    let mut conn = state.db.safe_lock();
+    let tx = conn.transaction()?;
+    db::snoozed::delete_by_message(&tx, &account_id, &folder, uid)?;
+    db::rules::history::forget_snooze(&tx, &account_id, &folder, uid)?;
+    tx.commit()?;
     Ok(())
 }
 

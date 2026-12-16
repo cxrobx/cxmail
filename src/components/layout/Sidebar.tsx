@@ -1,3 +1,4 @@
+import PinnedViews from "./PinnedViews";
 import { useEffect, useState, useCallback, useRef } from "react";
 import { useAccountStore } from "@/stores/accountStore";
 import { useMailStore } from "@/stores/mailStore";
@@ -72,7 +73,6 @@ export default function Sidebar() {
   // Voice profile state (per account)
   const [voiceStatuses, setVoiceStatuses] = useState<Record<string, VoiceProfileStatus>>({});
   const [insightStatuses, setInsightStatuses] = useState<Record<string, InsightStatus>>({});
-  const [extractingVoiceId, setExtractingVoiceId] = useState<string | null>(null);
   const [learningEditsId, setLearningEditsId] = useState<string | null>(null);
   const [archetypesByAccount, setArchetypesByAccount] = useState<Record<string, Archetype[]>>({});
   const [clusteringId, setClusteringId] = useState<string | null>(null);
@@ -84,12 +84,14 @@ export default function Sidebar() {
   // backend's scheduled-send-processed tick (re-broadcast by AppLayout).
   const [scheduledCount, setScheduledCount] = useState(0);
   const [needsYouCount, setNeedsYouCount] = useState(0);
+  const [waitingCount, setWaitingCount] = useState(0);
   useEffect(() => {
     let alive = true;
     const refresh = () => {
-      api.schedule
-        .list()
-        .then((rows) => { if (alive) setScheduledCount(rows.length); })
+      const summary = api.schedule.summary
+        ? api.schedule.summary().then(([count]) => count)
+        : api.schedule.list().then(rows => rows.filter(row => row.status !== "sent").length);
+      summary.then(count => { if (alive) setScheduledCount(count); })
         .catch(() => {});
     };
     refresh();
@@ -101,17 +103,21 @@ export default function Sidebar() {
   }, []);
 
   useEffect(() => {
-    let alive = true;
+    let generation = 0;
     const refresh = () => {
+      const request = ++generation;
       api.needsYou.list()
-        .then((rows) => { if (alive) setNeedsYouCount(rows.length); })
+        .then((rows) => { if (request === generation) {
+          setNeedsYouCount(rows.filter(r => r.lane === "needs_response").length);
+          setWaitingCount(rows.filter(r => r.lane === "waiting").length);
+        } })
         .catch(() => {});
     };
     refresh();
     window.addEventListener("cxmail:needs-you-changed", refresh);
     window.addEventListener("cxmail:refresh-messages", refresh);
     return () => {
-      alive = false;
+      generation++;
       window.removeEventListener("cxmail:needs-you-changed", refresh);
       window.removeEventListener("cxmail:refresh-messages", refresh);
     };
@@ -164,24 +170,11 @@ export default function Sidebar() {
     }
   }, [accountContextMenu, voiceStatuses, insightStatuses, archetypesByAccount]);
 
-  const handleRebuildVoiceProfile = useCallback(async (accountId: string) => {
-    setExtractingVoiceId(accountId);
+  const handleRebuildVoiceProfile = (accountId: string) => {
     setAccountContextMenu(null);
-    addToast({ message: "Analyzing sent mail to build voice profile…", type: "info" });
-    try {
-      const status = await api.ai.extractVoiceProfile(accountId);
-      setVoiceStatuses((prev) => ({ ...prev, [accountId]: status }));
-      addToast({
-        message: `Voice profile built from ${status.sample_count} sent messages`,
-        type: "success",
-      });
-    } catch (e: unknown) {
-      const msg = e instanceof Error ? e.message : String(e);
-      addToast({ message: `Voice profile failed: ${msg}`, type: "error" });
-    } finally {
-      setExtractingVoiceId(null);
-    }
-  }, [addToast]);
+    useUIStore.getState().setSettingsOpen(true);
+    window.dispatchEvent(new CustomEvent("cxmail:voice-settings", {detail: accountId}));
+  };
 
   const handleClusterArchetypes = useCallback(
     async (accountId: string, recluster: boolean) => {
@@ -547,32 +540,7 @@ export default function Sidebar() {
 
   return (
     <div className="flex h-full flex-col bg-sidebar">
-      {/* Sync all button */}
-      <div className="flex items-center gap-1 px-3 py-2">
-        <button
-          onClick={handleSyncAll}
-          disabled={isSyncing}
-          className="flex flex-1 items-center justify-center gap-1.5 rounded-md bg-surface px-2 py-1.5 text-xs text-content-secondary hover:bg-elevated hover:text-content disabled:opacity-50"
-        >
-          <RefreshCw className={`h-3 w-3 ${isSyncing ? "animate-spin" : ""}`} />
-          {isSyncing ? "Syncing..." : "Sync All"}
-        </button>
-        <button
-          onClick={() => setShowingAddAccount(true)}
-          className="flex items-center justify-center rounded-md bg-surface p-1.5 text-content-secondary hover:bg-elevated hover:text-content"
-          title="Add account"
-        >
-          <Plus className="h-3.5 w-3.5" />
-        </button>
-        <button
-          onClick={() => setShowingClaudeRepos(true)}
-          className="flex items-center justify-center rounded-md bg-surface p-1.5 text-content-secondary hover:bg-elevated hover:text-content"
-          title="Open in Claude — repos"
-        >
-          <Terminal className="h-3.5 w-3.5" />
-        </button>
-      </div>
-
+      <div className="h-2 shrink-0" />
       {/* Unified Inbox */}
       {accounts.length > 0 && (
         <div className="px-2 pb-1">
@@ -603,9 +571,24 @@ export default function Sidebar() {
               ) : null;
             })()}
           </button>
+          <button
+            onClick={() => setSpecialView("needs_you")}
+            className={cn(
+              "sidebar-item flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm transition-colors",
+              specialView === "needs_you"
+                ? "bg-accent/15 text-accent"
+                : "text-content-secondary hover:bg-surface"
+            )}
+          >
+            <ListChecks className="h-4 w-4 shrink-0" />
+            <span className="flex-1">Needs You</span>
+            {waitingCount > 0 && <span title="Waiting for a reply" className="text-[11px] text-content-muted">{waitingCount} waiting</span>}
+            {needsYouCount > 0 && <span className="text-xs font-medium text-content-secondary">{needsYouCount}</span>}
+          </button>
         </div>
       )}
 
+      <PinnedViews />
       {/* Account sections + virtual folders */}
       <div className="flex-1 overflow-auto" ref={accountListRef}>
         {(() => {
@@ -802,19 +785,6 @@ export default function Sidebar() {
         {/* Virtual folders */}
         <div className="mt-1 border-t border-border px-2 pt-2 pb-2 space-y-0.5">
           <button
-            onClick={() => setSpecialView("needs_you")}
-            className={cn(
-              "sidebar-item flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm transition-colors",
-              specialView === "needs_you"
-                ? "bg-accent/15 text-accent"
-                : "text-content-secondary hover:bg-surface"
-            )}
-          >
-            <ListChecks className="h-4 w-4 shrink-0" />
-            <span className="flex-1">Needs You</span>
-            {needsYouCount > 0 && <span className="text-xs font-medium text-content-secondary">{needsYouCount}</span>}
-          </button>
-          <button
             onClick={() => setSpecialView("snoozed")}
             className={cn(
               "sidebar-item flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm transition-colors",
@@ -836,7 +806,7 @@ export default function Sidebar() {
             )}
           >
             <Send className="h-4 w-4 shrink-0" />
-            <span className="flex-1">Scheduled</span>
+            <span className="flex-1">Outbox</span>
             {scheduledCount > 0 && (
               <span className="ml-auto shrink-0 rounded-full bg-accent/20 px-1.5 py-0.5 text-[11px] font-medium leading-none text-accent">
                 {scheduledCount}
@@ -960,21 +930,15 @@ export default function Sidebar() {
           {(() => {
             const id = accountContextMenu.accountId;
             const status = voiceStatuses[id];
-            const isExtracting = extractingVoiceId === id;
             const label = status?.exists ? "Rebuild voice profile" : "Build voice profile";
             return (
               <>
                 <button
                   onClick={() => handleRebuildVoiceProfile(id)}
-                  disabled={isExtracting}
                   className="flex w-full flex-col items-start gap-0.5 px-3 py-1.5 text-sm text-content-secondary hover:bg-surface hover:text-content disabled:opacity-50"
                 >
                   <span className="flex items-center gap-2">
-                    {isExtracting ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    ) : (
-                      <Sparkles className="h-3.5 w-3.5" />
-                    )}
+                    <Sparkles className="h-3.5 w-3.5" />
                     {label}
                   </span>
                   {status?.exists && status.generated_at && (
@@ -1132,6 +1096,32 @@ export default function Sidebar() {
           </button>
         </div>
       )}
+      {/* Sync all button */}
+      <div className="flex items-center gap-1 px-3 py-2">
+        <button
+          onClick={handleSyncAll}
+          disabled={isSyncing}
+          className="flex flex-1 items-center justify-center gap-1.5 rounded-md bg-surface px-2 py-1.5 text-xs text-content-secondary hover:bg-elevated hover:text-content disabled:opacity-50"
+        >
+          <RefreshCw className={`h-3 w-3 ${isSyncing ? "animate-spin" : ""}`} />
+          {isSyncing ? "Syncing..." : "Sync All"}
+        </button>
+        <button
+          onClick={() => setShowingAddAccount(true)}
+          className="flex items-center justify-center rounded-md bg-surface p-1.5 text-content-secondary hover:bg-elevated hover:text-content"
+          title="Add account"
+        >
+          <Plus className="h-3.5 w-3.5" />
+        </button>
+        <button
+          onClick={() => setShowingClaudeRepos(true)}
+          className="flex items-center justify-center rounded-md bg-surface p-1.5 text-content-secondary hover:bg-elevated hover:text-content"
+          title="Chat project folders"
+        >
+          <Terminal className="h-3.5 w-3.5" />
+        </button>
+      </div>
+
     </div>
   );
 }

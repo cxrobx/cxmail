@@ -169,11 +169,11 @@ final class ChatStore {
                 detail: Self.pretty(["context": event["context"] ?? [:], "input": event["input"] ?? [:]]), context: summary.joined(separator: "\n"), requestID: request, rememberable: event["rememberable"] as? Bool ?? true))
         case "turn_done":
             finishStreaming(); busy = false; turnStarted = nil; finishTools()
-            if event["is_error"] as? Bool == true { error = "Claude ended this turn with an error. You can ask it to continue." }
+            if event["is_error"] as? Bool == true { error = "Chat ended this turn with an error. You can ask it to continue." }
         case "notice": items.append(.init(kind: .notice, text: text))
         case "exited":
             finishStreaming(); alive = false; busy = false; turnStarted = nil; finishTools(); expirePermissions()
-            if let code = event["code"] as? Int, code != 0 { error = "Claude stopped unexpectedly. Start a new chat to continue." }
+            if let code = event["code"] as? Int, code != 0 { error = "Chat stopped unexpectedly. Start a new chat to continue." }
         default: break
         }
     }

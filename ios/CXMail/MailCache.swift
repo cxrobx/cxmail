@@ -57,6 +57,30 @@ final class MailCache {
         guard let data = try? Data(contentsOf: directory.appendingPathComponent(name)) else { return nil }
         return try? JSONDecoder().decode(type, from: data)
     }
+    /// Recovery cannot treat an unreadable file as an empty collection. Doing
+    /// that would overwrite the only copy the next time the composer autosaves.
+    private func existing<T: Decodable>(_ name: String, as type: T.Type) throws -> T? {
+        let file = directory.appendingPathComponent(name)
+        do { return try JSONDecoder().decode(type, from: Data(contentsOf: file)) }
+        catch CocoaError.fileReadNoSuchFile { return nil }
+    }
+
+    static let shelf = "local-drafts.json"
+    func loadShelf() throws -> [LocalDraft] {
+        if let shelf = try existing(Self.shelf, as: [LocalDraft].self) { return shelf }
+        var entries: [LocalDraft] = []
+        if let reply = try existing("draft.json", as: LocalDraft.self) { entries.append(reply) }
+        if let edits = try existing("draft-edits.json", as: [String: LocalDraft].self) {
+            entries += edits.values.sorted { $0.subject < $1.subject }
+        }
+        if !entries.isEmpty {
+            try save(entries, name: Self.shelf)
+            remove("draft.json")
+            remove("draft-edits.json")
+        }
+        return entries
+    }
+
     func save<T: Encodable>(_ value: T, name: String) throws {
         let data = try JSONEncoder().encode(value)
         try data.write(to: directory.appendingPathComponent(name), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])

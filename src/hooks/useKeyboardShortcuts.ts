@@ -1,5 +1,7 @@
+import { mailViews } from "@/lib/mailViews";
 import { useEffect, useCallback } from "react";
-import { messageSelectionKey, useMailStore } from "@/stores/mailStore";
+import { navigableRows } from "./useVisibleRows";
+import { useMailStore } from "@/stores/mailStore";
 import { useUIStore } from "@/stores/uiStore";
 import { useChatStore } from "@/stores/chatStore";
 import { api } from "@/lib/tauri";
@@ -8,16 +10,18 @@ import { archiveMessage, deleteMessage } from "@/lib/messageActions";
 interface ShortcutHandlers {
   onCommandPalette: () => void;
   onShortcutSheet: () => void;
+  onToggleSidebar?: () => void;
+  blocked?: boolean;
+  chatOnly?: boolean;
 }
 
-export function useKeyboardShortcuts({ onCommandPalette, onShortcutSheet }: ShortcutHandlers) {
+export function useKeyboardShortcuts({ onCommandPalette, onShortcutSheet, onToggleSidebar, blocked, chatOnly }: ShortcutHandlers) {
   const {
     selectedAccountId,
     selectedFolder,
     selectedMessageUid,
     selectedMessageAccountId,
     selectedMessageFolder,
-    messages,
     setSelectedMessage,
     setComposing,
     toggleMessagePin,
@@ -27,18 +31,16 @@ export function useKeyboardShortcuts({ onCommandPalette, onShortcutSheet }: Shor
 
   const handleKeyDown = useCallback(
     (e: KeyboardEvent) => {
-      const selectedMessage = messages.find(
-        (message) =>
-          message.uid === selectedMessageUid
-          && (!selectedMessageAccountId || message.account_id === selectedMessageAccountId),
-      );
+      if (blocked || e.defaultPrevented || e.isComposing ||
+          document.querySelector('[aria-modal="true"],[role="menu"][data-state="open"],dialog[open]')) return;
+      if (chatOnly && !((e.metaKey || e.ctrlKey) && !e.shiftKey && e.key === "l")) return;
+      const store = useMailStore.getState();
       const actionAccountId = selectedMessageAccountId ?? selectedAccountId;
-      const actionFolder =
-        selectedMessageFolder ?? selectedFolder ?? (selectedMessageAccountId ? "INBOX" : null);
-
+      const actionFolder = selectedMessageFolder ?? selectedFolder ?? (selectedMessageAccountId ? "INBOX" : null);
       // Don't trigger in input/textarea/contenteditable
       const target = e.target as HTMLElement;
       const inEditable =
+        target.tagName === "SELECT" ||
         target.tagName === "INPUT" ||
         target.tagName === "TEXTAREA" ||
         target.isContentEditable;
@@ -67,11 +69,11 @@ export function useKeyboardShortcuts({ onCommandPalette, onShortcutSheet }: Shor
       // Cmd+\ — toggle sidebar
       if ((e.metaKey || e.ctrlKey) && e.key === "\\") {
         e.preventDefault();
-        toggleSidebar();
+        (onToggleSidebar ?? toggleSidebar)();
         return;
       }
 
-      // Cmd+L — toggle the Claude chat. Above the typing guard so it also
+      // Cmd+L — toggle Chat. Above the typing guard so it also
       // closes the panel from inside its own input.
       if ((e.metaKey || e.ctrlKey) && !e.shiftKey && e.key === "l") {
         e.preventDefault();
@@ -82,7 +84,17 @@ export function useKeyboardShortcuts({ onCommandPalette, onShortcutSheet }: Shor
       // Past here every binding is a message action. While typing, a held ⌘
       // must not reach them: ⌘S starred the selected message, ⌘M muted it and
       // jumped to the next, ⌘J changed the selection under a reply.
-      if (inEditable) return;
+      if (inEditable || store.isComposing || store.inlineComposeTarget || e.altKey) return;
+      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && /^[1-9]$/.test(e.key)) {
+        const entry = mailViews[Number(e.key)-2];
+        if (e.key === "1" || entry) {
+          e.preventDefault();
+          if (entry) store.setSpecialView(entry.view);
+          else store.setUnifiedInbox();
+        }
+        return;
+      }
+      if ((e.metaKey || e.ctrlKey) && e.key !== "e") return;
 
       // / — focus search (stable data attribute, not the placeholder text —
       // matching on placeholder broke silently when the copy changed)
@@ -102,26 +114,17 @@ export function useKeyboardShortcuts({ onCommandPalette, onShortcutSheet }: Shor
         return;
       }
 
+      const messages = navigableRows(store);
+      const selectedMessage = messages.find(row => row.uid === selectedMessageUid &&
+        (row.account_id ?? selectedAccountId) === actionAccountId &&
+        (row.folder_name ?? selectedFolder ?? "INBOX") === actionFolder);
       // j/k — navigate messages
       if (e.key === "j" || e.key === "k") {
         e.preventDefault();
-        const { pendingMessageActionKeys } = useMailStore.getState();
-        const navigable = messages.filter((message) => !pendingMessageActionKeys.has(
-          messageSelectionKey(message.account_id ?? selectedAccountId, message.uid, message.folder_name ?? selectedFolder),
-        ));
-        if (navigable.length === 0) return;
-        const currentIdx = navigable.findIndex(
-          (m) =>
-            m.uid === selectedMessageUid
-            && (!selectedMessageAccountId || m.account_id === selectedMessageAccountId),
-        );
-        if (e.key === "j") {
-          const next = Math.min(currentIdx + 1, navigable.length - 1);
-          setSelectedMessage(navigable[next].uid, navigable[next].account_id);
-        } else {
-          const prev = Math.max(currentIdx - 1, 0);
-          setSelectedMessage(navigable[prev].uid, navigable[prev].account_id);
-        }
+        if (!messages.length) return;
+        const index = selectedMessage ? messages.indexOf(selectedMessage) : -1;
+        const next = messages[Math.max(0, Math.min(messages.length - 1, index + (e.key === "j" ? 1 : -1)))];
+        setSelectedMessage(next.uid, next.account_id ?? selectedAccountId, next.folder_name ?? selectedFolder ?? "INBOX");
         return;
       }
 
@@ -150,7 +153,7 @@ export function useKeyboardShortcuts({ onCommandPalette, onShortcutSheet }: Shor
       // s — toggle star
       if (e.key === "s" && actionAccountId && actionFolder && selectedMessageUid) {
         e.preventDefault();
-        if (selectedMessage) {
+        if (selectedMessage?.is_flagged !== undefined) {
           api.messages
             .toggleStar(
               actionAccountId,
@@ -167,7 +170,7 @@ export function useKeyboardShortcuts({ onCommandPalette, onShortcutSheet }: Shor
       // (which returns first), and this guard keeps that contract explicit.
       if (e.key === "p" && !e.metaKey && !e.ctrlKey && actionAccountId && actionFolder && selectedMessageUid) {
         e.preventDefault();
-        if (selectedMessage) {
+        if (selectedMessage?.is_pinned !== undefined) {
           api.messages
             .togglePin(
               actionAccountId,
@@ -188,13 +191,9 @@ export function useKeyboardShortcuts({ onCommandPalette, onShortcutSheet }: Shor
           .toggleMute(actionAccountId, actionFolder, selectedMessageUid, true)
           .catch(console.error);
         toggleMessageMute(selectedMessageUid, actionAccountId);
-        const idx = messages.findIndex(
-          (m) =>
-            m.uid === selectedMessageUid
-            && (!selectedMessageAccountId || m.account_id === selectedMessageAccountId),
-        );
-        const next = messages[idx + 1] || messages[idx - 1];
-        setSelectedMessage(next?.uid ?? null, next?.account_id);
+        const idx = selectedMessage ? messages.indexOf(selectedMessage) : -1;
+        const next = messages[idx + 1] ?? messages[idx - 1];
+        setSelectedMessage(next?.uid ?? null, next?.account_id, next?.folder_name);
         return;
       }
 
@@ -217,13 +216,14 @@ export function useKeyboardShortcuts({ onCommandPalette, onShortcutSheet }: Shor
       selectedMessageUid,
       selectedMessageAccountId,
       selectedMessageFolder,
-      messages,
-      setSelectedMessage,
+        setSelectedMessage,
       setComposing,
       toggleSidebar,
       toggleMessagePin,
       toggleMessageMute,
-        onCommandPalette,
+      blocked, chatOnly,
+      onToggleSidebar,
+      onCommandPalette,
       onShortcutSheet,
     ]
   );

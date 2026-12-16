@@ -17,7 +17,7 @@ interface MessageListItemProps {
   message: MessageSummary;
   isSelected: boolean;
   isMultiSelected?: boolean;
-  /** Transient flash highlight (e.g. Claude just changed this row via MCP). */
+  /** Transient flash highlight (e.g. Chat just changed this row via MCP). */
   flash?: boolean;
   onClick: (e: React.MouseEvent) => void;
   accountId?: string | null;

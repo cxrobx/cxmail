@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor, fireEvent } from '@testing-library/react';
+import { act, render, screen, waitFor, fireEvent } from '@testing-library/react';
 import ReadingPane from '@/components/mail/ReadingPane';
 import { useMailStore } from '@/stores/mailStore';
 import { api } from '@/lib/tauri';
@@ -156,6 +156,14 @@ describe('an unsent draft inside a thread', () => {
     open();
     await waitFor(() => expect(api.messages.getThread).toHaveBeenCalled());
     expect(await screen.findByText('Draft')).toBeTruthy();
+  });
+
+  it('drops the last draft card on send even before Sent syncs', async () => {
+    open();
+    await screen.findByLabelText(/Continue editing draft/);
+    act(() => useMailStore.setState({ messages: [{ ...LIST_ROW, thread_draft_count: 0 }] }));
+    expect(screen.queryByLabelText(/Continue editing draft/)).toBeNull();
+    expect(api.messages.getThread).toHaveBeenCalledTimes(1);
   });
 
   /** …and a thread with neither siblings nor drafts must still not fire a

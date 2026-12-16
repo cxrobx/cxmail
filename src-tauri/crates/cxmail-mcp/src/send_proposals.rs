@@ -352,8 +352,9 @@ pub fn check_approvable(
 /// The decision, given each kept item's fresh fetch. The ONLY function that
 /// turns a proposal into `scheduled_emails` rows; its callers are the desktop
 /// IPC command and the Remote helper subcommand, both human surfaces.
-pub fn approve_with_drafts(
+fn approve_with_drafts(
     conn: &mut Connection,
+    companion: Option<&Connection>,
     id: &str,
     confirm_sha256: &str,
     reject_positions: &[i64],
@@ -431,7 +432,16 @@ pub fn approve_with_drafts(
                 continue;
             }
         };
-        let res = scheduling::schedule_outgoing(&tx, &p.account_id, email, &p.send_at)?;
+        let source = crate::outbox::proposal_source(&tx, &p.account_id, item)?;
+        if crate::outbox::already_owned(&tx, companion, &p.account_id, item, source.as_ref())? {
+            db::send_proposals::set_item_outcome(
+                &tx, id, item.position, "failed", None,
+                Some("This exact draft already has a delivery. Check Outbox and Sent."),
+            )?;
+            failed += 1;
+            continue;
+        }
+        let res = scheduling::schedule_outgoing(&tx, &p.account_id, email, &p.send_at, source.as_ref())?;
         db::send_proposals::set_item_outcome(&tx, id, item.position, "scheduled", Some(res.id), None)?;
         scheduled += 1;
     }
@@ -455,6 +465,7 @@ pub async fn approve(
         check_approvable(&conn, id, confirm_sha256, reject_positions)?
     };
     let kept: Vec<_> = p.items.iter().filter(|i| !reject_positions.contains(&i.position)).collect();
+    let _guard = crate::outbox::ownership_guard(db_path)?;
     let fetched = if kept.is_empty() {
         Vec::new()
     } else {
@@ -466,7 +477,8 @@ pub async fn approve(
             .collect()
     };
     let mut conn = open_db(db_path)?;
-    approve_with_drafts(&mut conn, id, confirm_sha256, reject_positions, fetched, surface)
+    let companion = crate::outbox::companion(db_path)?;
+    approve_with_drafts(&mut conn, companion.as_ref(), id, confirm_sha256, reject_positions, fetched, surface)
 }
 
 pub fn reject(db_path: &str, id: &str, surface: Surface) -> Result<Proposal, AppError> {
@@ -728,7 +740,7 @@ mod tests {
         let raws = raws();
         let p = proposed(&mut c, &raws);
         let fetched = raws.iter().enumerate().map(|(i, raw)| (i as i64, fd(raw))).collect();
-        let out = approve_with_drafts(&mut c, &p.id, &p.proposal_sha256, &[], fetched, Surface::Desktop).unwrap();
+        let out = approve_with_drafts(&mut c, None, &p.id, &p.proposal_sha256, &[], fetched, Surface::Desktop).unwrap();
         assert_eq!((out.scheduled, out.stale, out.rejected, out.failed), (3, 0, 0, 0));
         assert_eq!(out.proposal.status, "approved");
         assert_eq!(out.proposal.decided_by.as_deref(), Some("desktop"));
@@ -743,8 +755,48 @@ mod tests {
         assert!(out.proposal.items.iter().all(|i| i.scheduled_email_id.is_some()));
         // Single use.
         let again = raws.iter().enumerate().map(|(i, raw)| (i as i64, fd(raw))).collect();
-        assert!(approve_with_drafts(&mut c, &p.id, &p.proposal_sha256, &[], again, Surface::Remote).is_err());
+        assert!(approve_with_drafts(&mut c, None, &p.id, &p.proposal_sha256, &[], again, Surface::Remote).is_err());
         assert_eq!(scheduled_count(&c), 3);
+    }
+
+    #[test]
+    fn desktop_and_proposal_share_the_exact_draft_when_sync_lags() {
+        let mut c = conn();
+        let raws = raws();
+        let p = proposed(&mut c, &raws);
+        for item in &p.items {
+            db::drafts::link(&c, &format!("draft-{}",item.position), "a", &item.folder, 44, item.uid).unwrap();
+        }
+        let source = crate::outbox::proposal_source(&c, "a", &p.items[0]).unwrap().unwrap();
+        let saved = serde_json::json!({"source_draft":source}).to_string();
+        db::scheduled::hold(&c, "a", &saved, 10).unwrap();
+        let fetch = raws.iter().enumerate().map(|(i, raw)| (i as i64, fd(raw))).collect();
+        let out = approve_with_drafts(&mut c, None, &p.id, &p.proposal_sha256, &[], fetch, Surface::Desktop).unwrap();
+        assert_eq!((out.scheduled,out.failed),(2,1));
+        let item = &out.proposal.items[1];
+        let id = item.scheduled_email_id.unwrap();
+        c.execute("UPDATE scheduled_emails SET status='sent' WHERE id=?1", [id]).unwrap();
+        let mut draft = crate::outbox::proposal_source(&c, "a", item).unwrap().unwrap();
+        assert!(crate::outbox::validate_source(&c,None,"a",&mut draft).is_err());
+    }
+
+    #[test]
+    fn duplicate_proposals_do_not_copy_remote_or_desktop_schedules() {
+        let mut c = conn();
+        let raws = raws();
+        let p = proposed(&mut c, &raws);
+        let phone = Connection::open_in_memory().unwrap();
+        phone.execute_batch("CREATE TABLE sends(account,folder,uid,digest,status)").unwrap();
+        let item = &p.items[0];
+        phone.execute("INSERT INTO sends VALUES('a',?1,?2,?3,'pending')",
+            rusqlite::params![item.folder,item.uid,item.draft_digest]).unwrap();
+        let fetch = || raws.iter().enumerate().map(|(i, raw)| (i as i64, fd(raw))).collect();
+        let out = approve_with_drafts(&mut c, Some(&phone), &p.id, &p.proposal_sha256, &[], fetch(), Surface::Desktop).unwrap();
+        assert_eq!((out.scheduled,out.failed),(2,1));
+        let q = proposed(&mut c, &raws);
+        let again = approve_with_drafts(&mut c, Some(&phone), &q.id, &q.proposal_sha256, &[], fetch(), Surface::Remote).unwrap();
+        assert_eq!((again.scheduled,again.failed),(0,3));
+        assert_eq!(scheduled_count(&c),2);
     }
 
     #[test]
@@ -753,7 +805,7 @@ mod tests {
         let raws = raws();
         let p = proposed(&mut c, &raws);
         let fetched = raws.iter().enumerate().map(|(i, raw)| (i as i64, fd(raw))).collect();
-        approve_with_drafts(&mut c, &p.id, &p.proposal_sha256, &[], fetched, Surface::Remote).unwrap();
+        approve_with_drafts(&mut c, None, &p.id, &p.proposal_sha256, &[], fetched, Surface::Remote).unwrap();
         assert!(db::scheduled::list_due(&c).unwrap().is_empty(), "not due before send_at");
         c.execute("UPDATE scheduled_emails SET send_at = date('now') || 'T00:00:00.001Z'", []).unwrap();
         assert_eq!(db::scheduled::list_due(&c).unwrap().len(), 3);
@@ -770,7 +822,7 @@ mod tests {
             (1, fd(&edited)),
             // position 2 rejected by the person: not fetched at all
         ];
-        let out = approve_with_drafts(&mut c, &p.id, &p.proposal_sha256, &[2], fetched, Surface::Desktop).unwrap();
+        let out = approve_with_drafts(&mut c, None, &p.id, &p.proposal_sha256, &[2], fetched, Surface::Desktop).unwrap();
         assert_eq!((out.scheduled, out.stale, out.rejected), (1, 1, 1));
         let item = |pos: i64| out.proposal.items.iter().find(|i| i.position == pos).unwrap().clone();
         assert_eq!(item(1).status, "stale");
@@ -787,7 +839,7 @@ mod tests {
         let raws = raws();
         let p = proposed(&mut c, &raws[..1].to_vec());
         let out = approve_with_drafts(
-            &mut c, &p.id, &p.proposal_sha256, &[],
+            &mut c, None, &p.id, &p.proposal_sha256, &[],
             vec![(0, Err(AppError::NotFound("Draft UID 100 is gone".into())))],
             Surface::Desktop,
         )
@@ -802,15 +854,15 @@ mod tests {
         let raws = raws();
         let p = proposed(&mut c, &raws);
         let fetched = || raws.iter().enumerate().map(|(i, raw)| (i as i64, fd(raw))).collect();
-        assert!(approve_with_drafts(&mut c, &p.id, "deadbeef", &[], fetched(), Surface::Desktop).is_err());
-        assert!(approve_with_drafts(&mut c, &p.id, &p.proposal_sha256, &[9], fetched(), Surface::Desktop).is_err());
+        assert!(approve_with_drafts(&mut c, None, &p.id, "deadbeef", &[], fetched(), Surface::Desktop).is_err());
+        assert!(approve_with_drafts(&mut c, None, &p.id, &p.proposal_sha256, &[9], fetched(), Surface::Desktop).is_err());
         // Expire it with the gotcha #23 fixture shape (today's UTC date, past).
         c.execute(
             "UPDATE send_proposals SET expires_at = date('now') || 'T00:00:00.001Z' WHERE id = ?1",
             [&p.id],
         )
         .unwrap();
-        let err = approve_with_drafts(&mut c, &p.id, &p.proposal_sha256, &[], fetched(), Surface::Desktop)
+        let err = approve_with_drafts(&mut c, None, &p.id, &p.proposal_sha256, &[], fetched(), Surface::Desktop)
             .unwrap_err()
             .to_string();
         assert!(err.contains("expired"), "{err}");
@@ -825,7 +877,7 @@ mod tests {
         let p = proposed(&mut c, &raws);
         db::send_proposals::reject(&c, &p.id, "remote").unwrap();
         let fetched = raws.iter().enumerate().map(|(i, raw)| (i as i64, fd(raw))).collect();
-        assert!(approve_with_drafts(&mut c, &p.id, &p.proposal_sha256, &[], fetched, Surface::Desktop).is_err());
+        assert!(approve_with_drafts(&mut c, None, &p.id, &p.proposal_sha256, &[], fetched, Surface::Desktop).is_err());
         assert_eq!(scheduled_count(&c), 0);
     }
 

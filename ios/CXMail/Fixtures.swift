@@ -14,6 +14,8 @@ import UIKit
     static var starred = Set<Int>()
     static var read = Set<Int>()
     static var notify = Set<Int>()
+    static var needsMark: String?
+    static var needsRule = "suggested"
     static var saved = false
     static var editedSubject: String?
     static let formattedDraftHTML = "<p>Thanks, Tuesday works.</p><ul><li><strong>Room:</strong> the studio</li><li>Bring the plan</li></ul>"
@@ -51,7 +53,9 @@ import UIKit
         UIPasteboard.general.image = image
     }
     static var scheduled: [[String: Any]] = []
+    static var desktopSchedules: [[String: Any]] = []
     static var missingDrafts = Set<Int>()
+    static var supersededDrafts: [MessageRef] = []
     static var draftPreviewRequests = 0
     static func message(_ uid: Int = 10, detail: Bool = false) -> [String: Any] {
         var value: [String: Any] = ["account": "work", "folder": "INBOX", "uid": uid,
@@ -131,6 +135,29 @@ import UIKit
             if ProcessInfo.processInfo.arguments.contains("--offline") { throw URLError(.notConnectedToInternet) }
             if ProcessInfo.processInfo.arguments.contains("--empty") || q["account"] == "personal" || (q["q"] != nil && q["q"] != "project") { result = [[String: Any]]() }
             else { result = (10...17).map { message($0) }.filter { !archived.contains($0["uid"] as! Int) && (q["view"] != "unread" || !($0["read"] as! Bool)) && (q["view"] != "starred" || ($0["starred"] as! Bool)) } }
+        case "/api/needs-you/history":
+            let mark: [String: Any] = ["id": "fixture-mark", "account": "me@example.com",
+                "sender": "jordan@example.org", "sender_name": "Jordan Lee", "member_count": 2,
+                "subject": "A good place to pick this up", "marked_at": "2026-12-14T10:00:00.000Z", "kind": needsMark ?? "false_positive"]
+            let scope: [String: Any] = ["account_id": "work", "account": "me@example.com", "marks": 2,
+                "sender": "alerts@example.org", "subject": "Backup stopped unexpectedly", "state": needsRule]
+            result = ["marks": needsMark == nil ? [] : [mark], "patterns": [scope]]
+        case "/api/needs-you/feedback":
+            switch body?["action"] as? String {
+            case "mark":
+                guard let members = body?["members"] as? [[String: Any]], members.count == 2,
+                      members.first?["source_id"] as? Int64 == 80 else { throw MailError.unexpected }
+                needsMark = body?["kind"] as? String
+                result = ["ok": true, "id": "fixture-mark"]
+            case "restore":
+                guard body?["id"] as? String == "fixture-mark" else { throw MailError.unexpected }
+                needsMark = nil
+            case "rule":
+                guard body?["account_id"] as? String == "work" else { throw MailError.unexpected }
+                let decision = body?["decision"] as? String
+                needsRule = decision == "apply" ? "active" : decision == "dismiss" ? "dismissed" : "suggested"
+            default: throw MailError.unexpected
+            }
         case "/api/needs-you":
             if ProcessInfo.processInfo.arguments.contains("--offline") { throw URLError(.notConnectedToInternet) }
             var needsResponse = message(10)
@@ -138,10 +165,14 @@ import UIKit
             needsResponse["needs_action"] = "reply"
             needsResponse["needs_evidence"] = "Could you confirm a time this week?"
             needsResponse["needs_deadline"] = "2026-12-03"
+            needsResponse["needs_reason"] = "Direct question"
+            needsResponse["needs_members"] = [10, 12].map { uid -> [String: Any] in
+                ["account_id": "work", "folder_name": "INBOX", "uid": uid, "source_id": uid + 70]
+            }
             var waiting = message(11)
             waiting["needs_lane"] = "waiting"
             waiting["needs_action"] = "follow_up"
-            result = q["account"] == "personal" ? [] : [needsResponse, waiting]
+            result = q["account"] == "personal" ? [] : (needsMark == nil ? [needsResponse, waiting] : [waiting])
         case "/api/search":
             if q["cursor"] != nil && expireSearchCursor { expireSearchCursor = false; throw MailError.searchExpired }
             if q["mode"] != "keyword" && searchBusyCount > 0 { searchBusyCount -= 1; throw MailError.searchBusy }
@@ -185,8 +216,17 @@ import UIKit
                 "uncited": false
             ]
         case "/api/folders": result = [["name": "Archive", "label": "Archive", "type": "archive"], ["name": "Projects", "label": "Projects", "type": "other"]]
-        case "/api/draft-link":
+        case "/api/draft-status", "/api/draft-link":
             let args = ProcessInfo.processInfo.arguments
+            if let uid = Int(q["uid"] ?? "") {
+                let ref = MessageRef(account: q["account"] ?? "", folder: q["folder"] ?? "", uid: uid)
+                if args.contains("--reply-sent-elsewhere"), draftPreviewRequests > 0 {
+                    liveDraftPolls += 1
+                    if liveDraftPolls >= 5 { supersededDrafts = [ref] }
+                }
+                if supersededDrafts.contains(ref) { throw MailError.draftUnavailable }
+                if path == "/api/draft-status" { result = ref.payload; break }
+            }
             if draftLinkUnavailable || args.contains("--draft-link-unavailable") { throw URLError(.notConnectedToInternet) }
             var uid = draftLinkUID
             if args.contains("--newer-revision") {
@@ -211,7 +251,13 @@ import UIKit
                 var current = draft; current["uid"] = 21; current["subject"] = "A current draft to review"
                 drafts.append(current)
             }
-            result = sent ? [] : drafts.filter { !missingDrafts.contains($0["uid"] as! Int) }
+            let active = sent ? [] : drafts.filter {
+                let uid = $0["uid"] as! Int
+                return !missingDrafts.contains(uid) && !supersededDrafts.contains(MessageRef(account: "work", folder: "Drafts", uid: uid))
+            }
+            if q["include_superseded"] == "1" {
+                result = ["drafts": active, "superseded": supersededDrafts.map(\.payload)]
+            } else { result = active }
         case "/api/action":
             let uid = body?["uid"] as? Int ?? 0
             switch body?["action"] as? String {
@@ -325,7 +371,18 @@ import UIKit
                 throw MailError.reviewExpired
             }
             if let uid = body?["uid"] as? Int { sentUIDs.append(uid) }
-            sent = true; result = ["ok": true, "draft_removed": true]
+            sent = true
+            var response: [String: Any] = ["ok": true, "draft_removed": true]
+            if !supersededDrafts.isEmpty { response["superseded"] = supersededDrafts.map(\.payload) }
+            result = response
+        case "/api/outbox/desktop": result = ["active": true, "rows": desktopSchedules]
+        case "/api/outbox/desktop/cancel":
+            guard let id = body?["id"] as? Int, let revision = body?["revision"] as? String,
+                  let index = desktopSchedules.firstIndex(where: {
+                    $0["id"] as? Int == id && $0["revision"] as? String == revision && $0["status"] as? String == "pending"
+                  }) else { throw MailError.reviewExpired }
+            desktopSchedules.remove(at: index)
+            result = ["ok": true]
         case "/api/scheduled": result = scheduled
         case "/api/schedule":
             if ProcessInfo.processInfo.arguments.contains("--stale-draft") { throw MailError.server("The draft changed after you reviewed it. Reopen it and review again.") }
@@ -399,6 +456,10 @@ extension Fixtures {
     static var postalAddress: String? = ProcessInfo.processInfo.arguments.contains("--campaign-setup-incomplete")
         ? nil : "Bluebird Studio\n100 Example Avenue, Suite 4\nSpringfield, ST 00000"
     static var campaignApprovals = 0
+    static var stagedPlans = Set<String>()
+    static var appliedPlans = Set<String>()
+    static let proposalVersion = String(repeating: "d", count: 64)
+    static let stagedVersion = String(repeating: "e", count: 64)
     static var campaignChangedOnce = false
     static var campaignListRevision = 1
     static let stepsDigest = String(repeating: "3f", count: 32)
@@ -535,14 +596,66 @@ extension Fixtures {
                  "timezone": "America/Chicago", "subject": "Open studio for \(name)", "opener": "Visit the print studio on Friday.",
                  "followup_subject": "Re: Open studio for \(name)", "followup": "Would Saturday work better?"]
             }
-            return ["campaign_id": id, "name": id.hasSuffix("a") ? "Studio weekend" : "Workshop weekend",
+            let staged = stagedPlans.contains(id)
+            return ["campaign_id": id, "staged": staged, "review_sha256": staged ? stagedVersion : proposalVersion,
+                    "name": id.hasSuffix("a") ? "Studio weekend" : "Workshop weekend",
                     "sender_name": "Morgan", "sender_email": "hello@studio.example", "window_days": "1,2,3,4,5",
                     "window_start_hour": 8, "window_end_hour": 18, "daily_cap": 10, "delay_days": 4,
                     "start_date": "2027-01-05", "assignments": rows] as [String: Any]
+        case "/api/campaign-change":
+            if appliedPlans.contains(id) { return ["campaign_id": id, "progress": true] as [String: Any] }
+            var plan = try campaignResponse("/api/campaign-plan", q: q, body: nil) as! [String: Any]
+            plan["continuing"] = 2
+            plan["completed"] = 19
+            let samples: [[String: Any]] = ["alex", "casey"].map { name in
+                ["email": "\(name)@studio.example", "label": name == "alex" ? "Invitation" : "Tour",
+                 "steps": [["step_order": 1, "subject": "Open studio for \(name)", "body_plain": "Visit the print studio on Friday."],
+                           ["step_order": 2, "subject": "Re: Open studio for \(name)", "body_plain": "Would Saturday work better?", "threaded_reply": true]]]
+            }
+            let forecast: [String: Any] = ["remaining": 8, "before_expiry": 8, "sharing": 0,
+                                         "scheduled": 3, "grouped": 0, "next": "2027-01-05T13:00:00Z"]
+            let preview: [String: Any] = ["campaign_id": id, "sender_email": "hello@studio.example", "sender_display_name": "Morgan",
+                "review_sha256": plan["review_sha256"]!, "steps_sha256": stepsDigest, "list_sha256": listDigest,
+                "daily_cap": 10, "status": "paused", "needs_reapproval": true, "samples": samples,
+                "start_date": "2027-01-05", "window_days": "1,2,3,4,5", "window_start_hour": 8, "window_end_hour": 18,
+                "blockers": ProcessInfo.processInfo.arguments.contains("--blocked-change") ? ["Postal address required"] : [],
+                "forecast": forecast]
+            return ["campaign_id": id, "plan": plan, "preview": preview] as [String: Any]
+        case "/api/campaigns/approve-changes":
+            guard body?.count == 4, body?["review_sha256"] as? String == proposalVersion,
+                  body?["steps_sha256"] as? String == stepsDigest, body?["list_sha256"] as? String == listDigest,
+                  !appliedPlans.contains(id), !ProcessInfo.processInfo.arguments.contains("--stale-plan")
+            else { throw MailError.campaignChanged }
+            appliedPlans.insert(id)
+            campaignApprovals += 1
+            campaigns[id] = ["name": "Studio weekend", "status": "sending", "needs_reapproval": false,
+                             "counts": ["total_recipients": 24, "eligible": 24, "pending": 3, "sends_sent": 40, "replied": 1]]
+            if !campaignOrder.contains(id) { campaignOrder.insert(id, at: 0) }
+            if ProcessInfo.processInfo.arguments.contains("--approval-response-lost") { throw URLError(.timedOut) }
+            return ["campaign_id": id, "steps_sha256": stepsDigest, "list_sha256": listDigest]
         case "/api/campaigns":
             return ProcessInfo.processInfo.arguments.contains("--no-campaigns") ? [[String: Any]]() : campaignOrder.map(campaignSummary)
-        case "/api/campaign": try require(); return campaignDetail(id)
-        case "/api/campaign-preview": try require(); return campaignPreview(id)
+        case "/api/campaign":
+            try require()
+            var detail = campaignDetail(id)
+            if appliedPlans.contains(id) {
+                detail["performance"] = ["variants": ["Invitation": ["assigned": 2, "contacted": 1], "Tour": ["assigned": 1]],
+                    "assignments": ["3": "Invitation"], "forecast": ["remaining": 8, "before_expiry": 8, "sharing": 0, "scheduled": 3, "grouped": 0]] as [String: Any]
+            }
+            return detail
+        case "/api/campaign-preview":
+            try require()
+            var result = campaignPreview(id)
+            if stagedPlans.contains(id) {
+                result["review_sha256"] = stagedVersion
+                result["sender_email"] = "hello@studio.example"
+                result["sender_display_name"] = "Morgan"
+                result["samples"] = [["label": "Invitation", "email": "alex@studio.example", "steps": [
+                    ["step_order": 1, "subject": "Open studio for alex", "body_plain": "Visit the print studio on Friday."],
+                    ["step_order": 2, "subject": "Re: Open studio for alex", "body_plain": "Would Saturday work better?"]
+                ]]]
+            }
+            return result
         case "/api/campaigns/approve", "/api/campaigns/resume":
             try require()
             if ProcessInfo.processInfo.arguments.contains("--campaign-changed") && !campaignChangedOnce {
@@ -552,6 +665,7 @@ extension Fixtures {
             }
             guard body?["steps_sha256"] as? String == stepsDigest, body?["list_sha256"] as? String == listDigest
             else { throw MailError.campaignChanged }
+            if stagedPlans.contains(id), body?["review_sha256"] as? String != stagedVersion { throw MailError.campaignChanged }
             campaignApprovals += 1
             let resume = path.hasSuffix("/resume")
             campaigns[id]?["status"] = resume ? "sending" : "approved"

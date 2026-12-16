@@ -15,6 +15,7 @@ macOS-first email client. Rust (Tauri 2) backend, React 19 + TypeScript frontend
 | IPC Commands | specs/ipc.md | tauri command, invoke, frontend, backend, state, appstate, api, handler, ipc |
 | Frontend Components | specs/frontend.md | react, component, zustand, store, layout, sidebar, message list, reading pane, radix, tailwind, lucide |
 | MCP Server | specs/mcp.md | mcp, tool, search_emails, read_email, compose_draft, send_email, permission, approve, claude, ai, agent |
+| Agent risk and recovery | specs/agent-risk.md | phishing, impersonation, prompt injection, MCP, cached verdicts, PreToolUse, Codex, Claude, approval |
 | Plugin System | specs/plugins.md | plugin, rquickjs, quickjs, manifest, runtime, extension, hook, scripting, javascript |
 | Sync Engine | specs/sync.md | sync, incremental, uidnext, uidvalidity, background, offline, cache, polling, idle, push |
 | MCP Send-Approval Bridge | specs/mcp-send-approval-bridge.md | mcp, send_email, approval, bridge, hook, recipient, standalone, approve tier, disabled by design, socket |

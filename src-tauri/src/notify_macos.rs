@@ -39,7 +39,7 @@ static APP_HANDLE: OnceLock<AppHandle> = OnceLock::new();
 const APPROVAL_CATEGORY: &str = "cxmail.calendar-approval";
 const ACTION_APPROVE: &str = "cxmail.approve";
 const ACTION_DENY: &str = "cxmail.deny";
-/// Category carrying the "Open in Claude" button on a new-mail notification.
+/// Category carrying the "Open in Session" button on a new-mail notification.
 const NEW_MAIL_CATEGORY: &str = "cxmail.new-mail";
 const ACTION_OPEN_IN_CLAUDE: &str = "cxmail.open-in-claude";
 /// macOS sends this identifier when the notification body itself is clicked.
@@ -92,7 +92,7 @@ pub fn init(app: &AppHandle) {
 }
 
 /// Register every notification category the app uses: Approve/Deny on a
-/// calendar-invite approval, and Open in Claude on a new-mail notification.
+/// calendar-invite approval, and Open in Session on a new-mail notification.
 ///
 /// **They must be registered together.** `setNotificationCategories:` replaces
 /// the entire set rather than adding to it, so registering one category alone
@@ -141,7 +141,7 @@ unsafe fn register_notification_categories(center: &AnyObject) {
         options: 0usize
     ];
 
-    // New mail: a single "Open in Claude" action. No `.foreground` option —
+    // New mail: a single "Open in Session" action. No `.foreground` option —
     // the point of the handoff is landing in Ghostty, not raising CXMail.
     let claude_id = NSString::from_str(ACTION_OPEN_IN_CLAUDE);
     // The id keeps its old name (macOS caches registered categories); the
@@ -243,7 +243,7 @@ fn approval_request_id(approval_id: &str) -> String {
 
 /// Show a native macOS notification with account_id, folder and uid in userInfo.
 ///
-/// `folder` is not decoration: the "Open in Claude" action resolves the message
+/// `folder` is not decoration: the "Open in Session" action resolves the message
 /// through `(account_id, folder, uid)`, and no two of those three address a
 /// message on their own.
 pub fn show_notification(account_id: &str, folder: &str, uid: u32, title: &str, body: &str) {

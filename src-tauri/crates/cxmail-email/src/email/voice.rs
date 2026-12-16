@@ -308,7 +308,7 @@ fn extract_json_object(text: &str) -> Option<String> {
 
 /// Pull recent sent messages for an account, strip quotes/signatures, return clean samples.
 pub fn collect_sent_samples(conn: &Connection, account_id: &str) -> Result<Vec<String>, AppError> {
-    let mut stmt = conn.prepare(
+    let mut stmt = conn.prepare(&format!(
         "SELECT mb.plain_text
          FROM messages m
          JOIN folders f ON f.account_id = m.account_id AND f.name = m.folder_name
@@ -318,11 +318,13 @@ pub fn collect_sent_samples(conn: &Connection, account_id: &str) -> Result<Vec<S
           AND mb.uid = m.uid
          WHERE m.account_id = ?1
            AND f.folder_type = 'sent'
+           AND {}
            AND mb.plain_text IS NOT NULL
            AND LENGTH(mb.plain_text) > 200
          ORDER BY datetime(m.date) DESC
          LIMIT ?2",
-    )?;
+        crate::db::voice_profiles_recipient::SAMPLE_ALLOWED,
+    ))?;
 
     let fetch_limit = (MAX_SAMPLES as i64) * 3;
     let raw: Vec<String> = stmt
@@ -380,7 +382,7 @@ pub fn collect_samples_for_recipient_detailed(
     // (populated at IMAP sync time from the envelope as of v34); fall back to
     // `message_bodies.to_json` for old prefetched messages that may pre-date
     // the envelope-parsing fix and never got backfilled.
-    let mut stmt = conn.prepare(
+    let mut stmt = conn.prepare(&format!(
         "SELECT m.folder_name, m.uid, m.date, mb.plain_text
          FROM messages m
          JOIN folders f ON f.account_id = m.account_id AND f.name = m.folder_name
@@ -390,6 +392,7 @@ pub fn collect_samples_for_recipient_detailed(
           AND mb.uid = m.uid
          WHERE m.account_id = ?1
            AND f.folder_type = 'sent'
+           AND {}
            AND mb.plain_text IS NOT NULL
            AND LENGTH(mb.plain_text) > 100
            AND (
@@ -407,7 +410,8 @@ pub fn collect_samples_for_recipient_detailed(
            AND (?3 = '' OR datetime(m.date) > datetime(?3))
          ORDER BY datetime(m.date) DESC
          LIMIT ?4",
-    )?;
+        crate::db::voice_profiles_recipient::SAMPLE_ALLOWED,
+    ))?;
 
     let fetch_limit = if max == usize::MAX {
         i64::MAX
@@ -924,7 +928,7 @@ pub fn collect_samples_for_archetype(
     archetype_id: &str,
     max: usize,
 ) -> Result<Vec<String>, AppError> {
-    let mut stmt = conn.prepare(
+    let mut stmt = conn.prepare(&format!(
         "SELECT mb.plain_text
          FROM message_archetype ma
          JOIN message_bodies mb
@@ -937,11 +941,13 @@ pub fn collect_samples_for_archetype(
           AND m.uid = ma.uid
          WHERE ma.account_id = ?1
            AND ma.archetype_id = ?2
+           AND {}
            AND mb.plain_text IS NOT NULL
            AND LENGTH(mb.plain_text) > 100
          ORDER BY datetime(m.date) DESC
          LIMIT ?3",
-    )?;
+        crate::db::voice_profiles_recipient::SAMPLE_ALLOWED,
+    ))?;
     let fetch_limit = (max as i64) * 3;
     let raw: Vec<String> = stmt
         .query_map(
@@ -1132,7 +1138,7 @@ pub fn collect_sent_samples_for_clustering(
     account_id: &str,
     max: usize,
 ) -> Result<Vec<ArchetypeSample>, AppError> {
-    let mut stmt = conn.prepare(
+    let mut stmt = conn.prepare(&format!(
         "SELECT m.folder_name, m.uid, mb.plain_text
          FROM messages m
          JOIN folders f ON f.account_id = m.account_id AND f.name = m.folder_name
@@ -1142,11 +1148,13 @@ pub fn collect_sent_samples_for_clustering(
           AND mb.uid = m.uid
          WHERE m.account_id = ?1
            AND f.folder_type = 'sent'
+           AND {}
            AND mb.plain_text IS NOT NULL
            AND LENGTH(mb.plain_text) > 200
          ORDER BY datetime(m.date) DESC
          LIMIT ?2",
-    )?;
+        crate::db::voice_profiles_recipient::SAMPLE_ALLOWED,
+    ))?;
 
     let fetch_limit = (max as i64) * 2;
     let raw: Vec<(String, u32, String)> = stmt
@@ -1484,7 +1492,7 @@ mod tests {
                 folder_name TEXT NOT NULL,
                 uid INTEGER NOT NULL,
                 plain_text TEXT,
-                to_json TEXT
+                to_json TEXT, cc_json TEXT, bcc_json TEXT
             );
             CREATE TABLE voice_profiles_recipient (
                 account_id TEXT NOT NULL,
@@ -1502,6 +1510,7 @@ mod tests {
             ",
         )
         .unwrap();
+        crate::db::voice_profiles_recipient::create_preferences(&conn).unwrap();
         crate::db::schema::migrate_v44_recipient_voice_buckets(&conn).unwrap();
         conn
     }
@@ -1622,6 +1631,18 @@ mod tests {
         let out = concat_samples(&samples, 800);
         assert!(out.len() <= 800);
         assert!(out.starts_with("Email 1:"));
+    }
+
+    #[test]
+    fn excluded_contact_is_removed_from_shared_and_account_voice_samples() {
+        let c = recipient_test_db();
+        let body = "Fixture. ".repeat(100);
+        insert_recipient_sample(&c, 1, "2026-01-02", r#"[{"email":"Sam@example.org"},{"email":"pat@example.org"}]"#, &body);
+        assert_eq!(collect_sent_samples(&c, "acct").unwrap().len(),1);
+        c.execute("INSERT INTO voice_preferences(account_id,recipient_email,excluded) VALUES('acct','sam@example.org',1)",[]).unwrap();
+        assert!(collect_samples_for_recipient(&c,"acct","pat@example.org",5).unwrap().is_empty());
+        assert!(collect_sent_samples(&c, "acct").unwrap().is_empty());
+        assert!(collect_sent_samples_for_clustering(&c,"acct",10).unwrap().is_empty());
     }
 
     #[test]

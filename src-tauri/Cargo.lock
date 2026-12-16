@@ -1428,6 +1428,7 @@ name = "cxmail-db"
 version = "1.0.0"
 dependencies = [
  "chrono",
+ "chrono-tz",
  "cxmail-core",
  "html-escape",
  "log",

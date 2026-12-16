@@ -53,7 +53,7 @@ export default function McpApprovalModal() {
           <Shield className="h-5 w-5 text-warning" />
           <div className="flex-1">
             <p className="text-sm font-medium text-content">
-              Claude wants to {request.action}
+              Chat wants to {request.action}
             </p>
             <p className="text-xs text-content-secondary">
               Approval required &middot; nothing is sent until you approve

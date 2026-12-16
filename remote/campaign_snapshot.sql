@@ -1,0 +1,10 @@
+SELECT c.*, a.email, a.display_name, a.is_active, a.campaign_sender FROM campaigns c JOIN accounts a ON a.id=c.account_id WHERE c.id=?1;
+SELECT * FROM campaign_steps WHERE campaign_id=?1 ORDER BY step_order;
+SELECT * FROM campaign_recipients WHERE campaign_id=?1 ORDER BY id;
+SELECT * FROM campaign_sends WHERE campaign_id=?1 ORDER BY recipient_id, step_order;
+SELECT * FROM campaign_events WHERE campaign_id=?1 ORDER BY rowid;
+SELECT * FROM campaign_experiments WHERE campaign_id=?1;
+SELECT * FROM campaign_settings WHERE key='postal_address' AND ?1 IS NOT NULL;
+SELECT * FROM identities WHERE account_id=(SELECT account_id FROM campaigns WHERE id=?1) ORDER BY id;
+SELECT * FROM signatures WHERE account_id=(SELECT account_id FROM campaigns WHERE id=?1) ORDER BY id;
+SELECT * FROM signature_defaults WHERE account_id=(SELECT account_id FROM campaigns WHERE id=?1) ORDER BY identity_id, context;

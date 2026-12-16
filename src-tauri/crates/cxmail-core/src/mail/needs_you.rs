@@ -508,11 +508,11 @@ pub fn collapse_key(
                 })
                 .collect::<Vec<_>>()
                 .join(" ");
-            format!("alert|{}|{}", from_email.to_lowercase(), normalized)
+            format!("alert|{}|{}|{}", account_id, from_email.to_lowercase(), normalized)
         }
         _ => match thread_root_id {
             Some(root) if !root.is_empty() => format!("thread|{}|{}", account_id, root),
-            _ => format!("subject|{}|{}", from_email.to_lowercase(), subj),
+            _ => format!("subject|{}|{}|{}", account_id, from_email.to_lowercase(), subj),
         },
     }
 }
@@ -792,6 +792,13 @@ mod tests {
             None,
         );
         assert_eq!(a, b, "the same alert at a different time is one row");
+        assert_ne!(a, collapse_key(
+            ActionType::Alert,
+            "sns@synologynotification.com",
+            "Container finance_api in Container Manager stopped at 15:47",
+            "other",
+            None,
+        ), "done in one account cannot dismiss another account's alert");
 
         let t1 = collapse_key(ActionType::Reply, "a@x.com", "Re: Budget", "acct", Some("root-1"));
         let t2 = collapse_key(ActionType::Reply, "b@x.com", "Budget", "acct", Some("root-1"));

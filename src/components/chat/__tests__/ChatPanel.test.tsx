@@ -63,7 +63,7 @@ async function openAndSend(text: string) {
   const user = userEvent.setup();
   render(<ChatPanel />);
   act(() => useChatStore.getState().setOpen(true));
-  await user.type(screen.getByPlaceholderText(/Ask Claude about your mail/), `${text}{Enter}`);
+  await user.type(screen.getByPlaceholderText(/Ask about your mail/), `${text}{Enter}`);
   return user;
 }
 
@@ -90,6 +90,14 @@ describe("ChatPanel", () => {
     const { container } = render(<ChatPanel />);
     expect(container.querySelector("aside")).toBeNull();
     expect(handlers["chat-event"]).toBeTypeOf("function");
+  });
+
+  it("labels the panel as Chat independently of the provider", () => {
+    render(<ChatPanel />);
+    act(() => useChatStore.getState().setOpen(true));
+    expect(screen.getByRole("complementary", { name: "Chat" })).toBeTruthy();
+    expect(screen.getByText("Chat")).toBeTruthy();
+    expect(screen.queryByText("Claude")).toBeNull();
   });
 
   it("picks the model for the next chat from the in-app menu", async () => {
@@ -183,7 +191,7 @@ describe("ChatPanel", () => {
     const user = userEvent.setup();
     render(<ChatPanel />);
     act(() => useChatStore.getState().setOpen(true));
-    const input = screen.getByPlaceholderText(/Ask Claude about your mail/);
+    const input = screen.getByPlaceholderText(/Ask about your mail/);
     await user.click(input);
     await user.paste({
       files: [new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], "shot.png", { type: "image/png" })],
@@ -219,6 +227,6 @@ describe("ChatPanel", () => {
     start.mockRejectedValueOnce(new Error("Claude Code CLI (`claude`) was not found."));
     await openAndSend("hello");
     expect(send).not.toHaveBeenCalled();
-    expect(screen.getByText(/Couldn't start Claude: .*not found/)).toBeTruthy();
+    expect(screen.getByText(/Couldn't start Chat: .*not found/)).toBeTruthy();
   });
 });

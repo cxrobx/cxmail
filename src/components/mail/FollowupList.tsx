@@ -60,6 +60,7 @@ export default function FollowupList() {
     <div className="h-full overflow-auto">
       {reminders.map((rem) => {
         const isFired = rem.status === "fired";
+        const personal = rem.sent_message_id.startsWith("cxmail:promise:");
         const remindDate = new Date(rem.remind_at);
         const isPast = remindDate <= new Date();
 
@@ -88,9 +89,9 @@ export default function FollowupList() {
                 <BellRing className="h-3 w-3" />
                 <span>
                   {isFired
-                    ? "No reply received"
+                    ? personal ? "Promise due" : "No reply received"
                     : isPast
-                      ? "Checking for reply..."
+                      ? personal ? "Reminder due" : "Checking for reply..."
                       : `Remind ${remindDate.toLocaleDateString(undefined, {
                           weekday: "short",
                           month: "short",

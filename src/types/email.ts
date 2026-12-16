@@ -142,9 +142,35 @@ export interface MessageSummary {
 export type NeedsYouAction = "decision" | "reply" | "follow_up" | "review" | "alert";
 
 export interface NeedsYouRef {
+  source_id?: number;
   account_id: string;
   folder_name: string;
   uid: number;
+}
+
+export type NeedsYouFeedback = "not_important" | "false_positive";
+
+export interface NeedsYouPattern {
+  account_id: string;
+  account: string;
+  sender: string;
+  subject: string;
+  marks: number;
+  state: "suggested" | "active" | "dismissed";
+}
+
+export interface NeedsYouHistory {
+  marks: {
+    id: string;
+    account: string;
+    sender: string;
+    sender_name: string | null;
+    subject: string;
+    marked_at: string;
+    kind: NeedsYouFeedback;
+    member_count: number;
+  }[];
+  patterns: NeedsYouPattern[];
 }
 
 export type NudgeKind = "follow_up" | "reply";
@@ -168,7 +194,12 @@ export interface Nudge {
 }
 
 export interface NeedsYouItem {
-  lane?: "needs_response" | "waiting";
+  lane?: "needs_response" | "waiting" | "promise";
+  source_id?: number;
+  thread_count?: number;
+  reminder_id?: number | null;
+  remind_at?: string | null;
+  deadline_source?: string | null;
   request?: string;
   deadline?: string | null;
   suggestion?: ReplySuggestion | null;
@@ -210,7 +241,16 @@ export interface EmailAddress {
   email: string;
 }
 
+export interface AttachmentVersion {
+  folder:string;
+  uid:number;
+  date:string;
+  index:number;
+  attachment:AttachmentMeta;
+}
+
 export interface AttachmentMeta {
+  content_sha256?: string | null;
   filename: string | null;
   content_type: string;
   size_bytes: number;
@@ -385,6 +425,7 @@ export interface SnoozedMessageView {
 }
 
 export interface ScheduledEmail {
+  revision: string;
   id: number;
   account_id: string;
   email_json: string;

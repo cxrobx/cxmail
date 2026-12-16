@@ -206,7 +206,7 @@ pub async fn chat_start(
                     &app,
                     gen,
                     &ChatEvent::Notice {
-                        text: "Claude Code did not answer the chat handshake, so it was stopped \
+                        text: "The chat service did not answer the handshake, so it was stopped \
                                rather than run without CXMail's permission gate. Is the CLI up \
                                to date and signed in?"
                             .into(),
@@ -415,7 +415,7 @@ fn spawn_chat(p: &Prepared) -> Result<tokio::process::Child, AppError> {
         cmd.env("PATH", path);
     }
     cmd.spawn()
-        .map_err(|e| AppError::General(format!("Failed to start Claude ({}): {e}", p.cli.display())))
+        .map_err(|e| AppError::General(format!("Failed to start Chat ({}): {e}", p.cli.display())))
 }
 
 async fn write_loop(mut stdin: tokio::process::ChildStdin, mut rx: mpsc::UnboundedReceiver<String>) {
@@ -517,7 +517,7 @@ async fn pump_stdout(
                         if !ok {
                             sink(&ChatEvent::Notice {
                                 text: format!(
-                                    "Claude Code refused the chat handshake: {}",
+                                    "The chat service refused the handshake: {}",
                                     error.unwrap_or_default()
                                 ),
                             });
@@ -979,7 +979,7 @@ pub async fn run_remote_chat(db_path: &str, seed: Option<ChatSeed>, model: Optio
     });
     let (tx, rx) = mpsc::unbounded_channel::<String>();
     let (Some(stdin), Some(stdout), Some(stderr)) = (child.stdin.take(), child.stdout.take(), child.stderr.take()) else {
-        return fail("could not attach to the Claude process".into());
+        return fail("could not attach to the chat process".into());
     };
     tokio::spawn(write_loop(stdin, rx));
     let reader = {
@@ -1078,7 +1078,7 @@ pub async fn run_remote_chat(db_path: &str, seed: Option<ChatSeed>, model: Optio
         why = stop_rx.recv() => {
             if why == Some("handshake") {
                 event(&ChatEvent::Notice {
-                    text: "Claude Code did not answer the chat handshake, so it was stopped \
+                    text: "The chat service did not answer the handshake, so it was stopped \
                            rather than run without CXMail's permission gate. Is the CLI up \
                            to date and signed in?"
                         .into(),

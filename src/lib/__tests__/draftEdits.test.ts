@@ -4,6 +4,8 @@ import StarterKit from "@tiptap/starter-kit";
 import { SignatureBlock, QuotedBlock } from "@/lib/composeNodes";
 import {
   appendParagraph,
+  applyRewrite,
+  captureRewrite,
   bodyEndPos,
   findTextRange,
   replaceText,
@@ -165,5 +167,35 @@ describe("bodyEndPos / appendParagraph", () => {
     const e = makeEditor(BODY);
     appendParagraph(e, "Let me know if the 1st works.");
     expect(e.getText().trimEnd().endsWith("Let me know if the 1st works.")).toBe(true);
+  });
+});
+
+describe("delayed writing actions", () => {
+  it("uses the captured selection even after the caret moves", () => {
+    const editor = makeEditor("<p>old word</p>");
+    const snapshot = captureRewrite(editor, { from: 1, to: 4 });
+    editor.commands.setTextSelection(8);
+    expect(applyRewrite(editor, snapshot, "new")).toBe(true);
+    expect(editor.getText()).toBe("new word");
+    expect(editor.getText()).not.toContain("old");
+  });
+
+  it("leaves intervening edits intact", () => {
+    const editor = makeEditor("<p>original</p>");
+    const snapshot = captureRewrite(editor, null);
+    editor.commands.setContent("<p>revised</p>");
+    expect(applyRewrite(editor, snapshot, "late")).toBe(false);
+    expect(editor.getText()).toBe("revised");
+  });
+
+  it("rewrites only the authored body and retains signature and quote", () => {
+    const editor = makeEditor('<p>original</p><div data-cx-signature="1">Signature</div>' +
+      '<blockquote data-cx-quote="1">Prior conversation</blockquote>');
+    const snapshot = captureRewrite(editor, null);
+    expect(snapshot?.text).toBe("original");
+    expect(applyRewrite(editor, snapshot, "changed")).toBe(true);
+    expect(editor.getHTML()).toContain("Signature");
+    expect(editor.getHTML()).toContain("Prior conversation");
+    expect(editor.getText().trim()).toBe("changed");
   });
 });

@@ -133,9 +133,7 @@ fn import_single_message(
         "Email",
         parsed.plain_text.as_deref().unwrap_or(""),
     )?;
-    for (source, text) in &parsed.attachment_text {
-        db::knowledge::index_source(conn, id, source, text)?;
-    }
+    super::body_store::index_documents(conn, id, &parsed)?;
 
     Ok(())
 }

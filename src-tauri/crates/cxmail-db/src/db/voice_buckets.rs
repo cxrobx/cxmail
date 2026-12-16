@@ -181,7 +181,7 @@ pub fn list_bucketed_samples(
     account_id: &str,
     recipient_email: &str,
 ) -> Result<Vec<BucketedRecipientSampleRow>, AppError> {
-    let mut stmt = conn.prepare(
+    let mut stmt = conn.prepare(&format!(
         "SELECT a.bucket_id, b.sample_count, a.folder_name, a.uid,
                 m.date, mb.plain_text, a.feature_json
          FROM recipient_voice_sample_buckets a
@@ -199,9 +199,11 @@ pub fn list_bucketed_samples(
           AND mb.uid = a.uid
          WHERE a.account_id = ?1
            AND a.recipient_email = ?2
+           AND {}
            AND mb.plain_text IS NOT NULL
          ORDER BY datetime(m.date) DESC, a.uid DESC",
-    )?;
+        super::voice_profiles_recipient::SAMPLE_ALLOWED,
+    ))?;
     let raw = stmt
         .query_map(params![account_id, recipient_email.to_lowercase()], |row| {
             Ok((

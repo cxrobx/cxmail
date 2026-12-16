@@ -317,12 +317,12 @@ pub(crate) async fn launch_in_ghostty(
             return if output.status.success() {
                 Ok(())
             } else {
-                Err(AppError::General(format!("Could not open Claude in Herdr: {}",
+                Err(AppError::General(format!("Could not open a session in Herdr: {}",
                     String::from_utf8_lossy(&output.stderr).trim())))
             };
         }
         // Preferred: ask the Ghostty the user ALREADY has for a new window,
-        // over AppleScript. Without it every "Open in Claude" leaves a second
+        // over AppleScript. Without it every "Open in Session" leaves a second
         // whole Ghostty application behind — its own Dock icon, its own
         // Cmd-Tab entry. See gotcha #35, and note it corrects #24's conclusion
         // that AppleScript could not carry the working dir and the script.
@@ -501,7 +501,7 @@ fn build_launch_script(claude: &Path, landing: &Path, scratch: &Path, prompt: &P
 }
 
 /// Build the Claude seed prompt without launching anything. Used by the
-/// "Copy Claude Prompt" context-menu action so the text can be pasted
+/// "Copy Chat Prompt" context-menu action so the text can be pasted
 /// into a Claude session the user opens themselves.
 #[tauri::command]
 pub async fn get_claude_prompt(
@@ -774,7 +774,7 @@ fn build_prompt(
 
     let mut s = String::new();
     s.push_str(
-        "I'm in a CXMail-spawned Claude session scoped to one specific email. \
+        "I'm in a CXMail session scoped to one specific email. \
 Help me think through it — summarize, draft replies, whatever I ask.\n\n",
     );
     if let Some(repo) = repo {

@@ -1,3 +1,4 @@
+import { captureReview } from "./threadReview";
 import { api } from "@/lib/tauri";
 import { buildQuotedEmailHtml, plainToHtmlParagraphs } from "@/lib/utils";
 import { useWindowStore } from "@/stores/windowStore";
@@ -5,7 +6,7 @@ import { useMailStore } from "@/stores/mailStore";
 import type { NeedsYouRef } from "@/types/email";
 
 /** Fetch again on review: an answered or changed thread has no valid suggestion. */
-export async function reviewSuggestedReply(ref: NeedsYouRef): Promise<void> {
+export async function reviewSuggestedReply(ref: NeedsYouRef & {thread_key?: string|null}): Promise<void> {
   const key = `suggestion:${ref.account_id}|${ref.folder_name}|${ref.uid}`;
   const focusExisting = () => {
     const windows = useWindowStore.getState();
@@ -23,6 +24,8 @@ export async function reviewSuggestedReply(ref: NeedsYouRef): Promise<void> {
   };
   if (focusExisting()) return;
   const detail = await api.messages.fetchBody(ref.account_id, ref.folder_name, ref.uid);
+  const context = { accountId: ref.account_id, folder: ref.folder_name, uid: ref.uid };
+  const review = ref.thread_key ? captureReview(context,ref.thread_key,await api.messages.getThread(ref.account_id,ref.thread_key)) : undefined;
   const suggestion = await api.intelligence.suggestion(ref.account_id, ref.folder_name, ref.uid);
   if (!suggestion) throw new Error("This suggestion has changed. Refresh Needs You.");
   if (focusExisting()) return;
@@ -35,7 +38,7 @@ export async function reviewSuggestedReply(ref: NeedsYouRef): Promise<void> {
       suggestedReplyText: suggestion.body,
       inReplyTo: detail.message_id ?? undefined,
       referencesHeader: [detail.references, detail.message_id].filter(Boolean).join(" ") || undefined,
-      replyContext: { accountId: ref.account_id, folder: ref.folder_name, uid: ref.uid },
+      replyContext: { ...context, review },
     },
   });
 }

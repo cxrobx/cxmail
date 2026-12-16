@@ -1,3 +1,4 @@
+import { navigableRows } from "@/hooks/useVisibleRows";
 import { api } from "@/lib/tauri";
 import { messageSelectionKey, useMailStore } from "@/stores/mailStore";
 import { useUIStore } from "@/stores/uiStore";
@@ -45,8 +46,7 @@ export function queueMessageAction(
 
   const currentAccount = store.selectedMessageAccountId ?? store.selectedAccountId;
   const currentFolder = store.selectedMessageFolder ?? store.selectedFolder ?? "INBOX";
-  const list = store.searchQuery ? store.searchResults
-    : store.filterUnread ? store.messages.filter((message) => !message.is_read) : store.messages;
+  const list = navigableRows(store);
   if (store.selectedMessageUid !== null && currentAccount === accountId
       && currentFolder === folder && keys.has(keyFor(store.selectedMessageUid))) {
     const selectedIndex = list.findIndex((row) =>
@@ -62,7 +62,7 @@ export function queueMessageAction(
     store.setSelectedMessage(
       next?.uid ?? null,
       next?.account_id,
-      store.searchQuery ? next?.folder_name : undefined,
+      next?.folder_name,
     );
   }
 

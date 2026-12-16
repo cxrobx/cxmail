@@ -27,27 +27,7 @@ pub async fn set_message_category(
     uid: u32,
     category: String,
 ) -> Result<(), AppError> {
-    let conn = state.db.safe_lock();
-
-    // Update this message
-    db::categories::update_message_category(&conn, &account_id, &folder, uid, &category, "user")?;
-
-    // Learn the sender preference (by domain) for future messages
-    let from_email: Option<String> = conn
-        .query_row(
-            "SELECT from_email FROM messages WHERE account_id = ?1 AND folder_name = ?2 AND uid = ?3",
-            rusqlite::params![account_id, folder, uid],
-            |row| row.get(0),
-        )
-        .ok();
-
-    if let Some(email) = from_email {
-        if let Some(domain) = email.split('@').nth(1) {
-            db::categories::set_sender_category(&conn, domain, &category)?;
-        }
-    }
-
-    Ok(())
+    set_messages_category(state, account_id, folder, vec![uid], category).await
 }
 
 #[tauri::command]
@@ -58,32 +38,13 @@ pub async fn set_messages_category(
     uids: Vec<u32>,
     category: String,
 ) -> Result<(), AppError> {
-    let conn = state.db.safe_lock();
-
-    // Update all messages and collect unique sender domains for learning
-    let mut learned_domains = std::collections::HashSet::new();
-    for &uid in &uids {
-        db::categories::update_message_category(&conn, &account_id, &folder, uid, &category, "user")?;
-
-        let from_email: Option<String> = conn
-            .query_row(
-                "SELECT from_email FROM messages WHERE account_id = ?1 AND folder_name = ?2 AND uid = ?3",
-                rusqlite::params![account_id, folder, uid],
-                |row| row.get(0),
-            )
-            .ok();
-
-        if let Some(email) = from_email {
-            if let Some(domain) = email.split('@').nth(1) {
-                learned_domains.insert(domain.to_string());
-            }
-        }
+    // Manual actions are evidence, never blanket permission to reroute
+    // every sender at this domain across every connected account.
+    let mut conn = state.db.safe_lock();
+    let tx = conn.transaction()?;
+    for uid in uids {
+        db::rules::history::record_move(&tx, &account_id, &folder, uid, &category)?;
     }
-
-    // Learn sender preferences for unique domains
-    for domain in learned_domains {
-        db::categories::set_sender_category(&conn, &domain, &category)?;
-    }
-
+    tx.commit()?;
     Ok(())
 }

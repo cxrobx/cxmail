@@ -339,7 +339,7 @@ on what the user types in this chat.\n",
     );
     if repos.is_empty() {
         s.push_str(
-            "\n## Project directories\nNone are linked yet (CXMail Settings → Claude repos). \
+            "\n## Project directories\nNone are linked yet (CXMail’s sidebar under Chat project folders). \
 If the user asks for project context, say so.\n",
         );
     } else {

@@ -55,7 +55,9 @@ pub fn update_message_category(
 ) -> Result<(), AppError> {
     conn.execute(
         "UPDATE messages SET category = ?1, category_source = ?2
-         WHERE account_id = ?3 AND folder_name = ?4 AND uid = ?5",
+         WHERE account_id = ?3 AND folder_name = ?4 AND uid = ?5
+           AND COALESCE(category_source,'') <> 'user'
+           AND COALESCE(category_source,'') NOT LIKE 'personal:%'",
         params![category, source, account_id, folder_name, uid],
     )?;
     Ok(())

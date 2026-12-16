@@ -258,6 +258,8 @@ describe('SearchBar', () => {
     vi.mocked(api.intelligence.answer).mockResolvedValue({ text: "A dated note [1]", sources: [] });
     const user = userEvent.setup();
     render(<SearchBar />);
+    expect(screen.queryByRole('combobox', { name: 'Search scope' })).toBeNull();
+    await user.click(screen.getByRole('button',{name:'Search filters'}));
     const scope = screen.getByRole('combobox', { name: 'Search scope' });
     expect(scope).toHaveDisplayValue('All visible accounts');
     await user.type(screen.getByRole('textbox', { name: 'Search emails' }), 'the renewal');
@@ -412,7 +414,10 @@ describe('SearchBar — accounts hidden from aggregates', () => {
     render(<SearchBar />);
     await userEvent.type(screen.getByPlaceholderText(/search emails/i), 'When is kickoff?');
     await userEvent.click(screen.getByRole('button', { name: 'Ask Mail' }));
-    expect(await screen.findByText('Kickoff is Monday [1].')).toBeInTheDocument();
+    const citation = await screen.findByRole('button', { name: 'Show evidence 1' });
+    expect(citation.parentElement).toHaveTextContent('Kickoff is Monday [1].');
+    await userEvent.click(citation);
+    expect(screen.getByText('Kickoff Monday').closest('button')).toHaveFocus();
     expect(screen.queryByText(/doesn't cite any of the messages/)).not.toBeInTheDocument();
   });
 

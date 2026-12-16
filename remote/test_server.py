@@ -93,6 +93,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import server  # noqa: E402
 
 SCHEMA = """
+CREATE TABLE scheduled_emails(id INTEGER PRIMARY KEY,account_id TEXT,email_json TEXT,send_at TEXT,status TEXT);
+CREATE TABLE send_proposal_items(scheduled_email_id INTEGER,folder TEXT,uid INTEGER,draft_digest TEXT);
 CREATE TABLE drafts (draft_id TEXT PRIMARY KEY, account_id TEXT, folder_name TEXT, current_uid INTEGER, uidvalidity INTEGER);
 CREATE TABLE intelligence_accounts(account_id TEXT PRIMARY KEY,semantic_search INTEGER DEFAULT 0);
 INSERT INTO intelligence_accounts VALUES('a1',1),('a2',1);
@@ -409,6 +411,39 @@ class Api(unittest.TestCase):
             self.assertEqual((rows[0]["subject"], rows[0]["needs_lane"], rows[0]["needs_deadline"]),
                              ("Quarterly budget", "needs_response", "2026-12-03"))
             helper.assert_called_with("needs-you")
+
+    def test_feedback_requires_login_and_exact_decision_payload(self):
+        path = "/api/needs-you/feedback"
+        member = dict(account_id="a1", folder_name="INBOX", uid=10, source_id=19)
+        mark = dict(action="mark", kind="false_positive", members=[member])
+        rule = dict(action="rule", account_id="a1", sender="alerts@test.org", subject="Backup failed", decision="apply")
+        restore = dict(action="restore", id="850ee366-65c3-41a7-9225-785b80000e7a")
+        with patch.object(server, "run_send_bin", return_value={"ok": True, "id": restore["id"]}) as helper:
+            self.assertEqual(self.req(path, body=mark, login=None)[0], 403)
+            self.assertEqual(self.req(path, body=mark, headers={"X-CXMail-Remote": "0"})[0], 400)
+            for bad in [dict(mark, kind="done"), dict(mark, members=[]), dict(mark, members=[dict(member, uid=True)]),
+                        dict(rule, decision="always"), dict(restore, id="no"), dict(mark, body="extra")]:
+                self.assertEqual(self.req(path, body=bad)[0], 400)
+            helper.assert_not_called()
+            for change in [mark, dict(mark, kind="not_important"), restore, rule]:
+                self.assertTrue(self.j(path, body=change)["ok"])
+                helper.assert_called_with("needs-you-feedback", payload=change)
+            helper.side_effect = server.SendError("diagnostic")
+            self.assertEqual(self.req(path, body=mark)[0], 409)
+
+    def test_needs_history_and_group_identity(self):
+        history = dict(marks=[], patterns=[])
+        with patch.object(server, "run_send_bin", return_value=history) as helper:
+            self.assertEqual(self.req("/api/needs-you/history", login=None)[0], 403)
+            self.assertEqual(self.j("/api/needs-you/history"), history)
+            helper.assert_called_once_with("needs-you-history")
+            member = dict(account_id="a1", folder_name="INBOX", uid=10, source_id=19)
+            item = dict(member, lane="needs_response", members=[member], action_type="reply",
+                        request="Confirm?", deadline=None, reason="Direct question")
+            helper.return_value = [item]
+            row = self.j("/api/needs-you")[0]
+            self.assertEqual(row["needs_members"], [member])
+            self.assertEqual(row["needs_reason"], item["reason"])
 
     def test_hybrid_search_hydrates_helper_results_and_pins_cursor_scope(self):
         # Shape is the real Rust SearchPage contract; only references/snippets
@@ -971,6 +1006,50 @@ class Api(unittest.TestCase):
         rows = self.j("/api/drafts")
         self.assertEqual([(r["folder"], r["uid"], r["draft"]) for r in rows], [("[Gmail]/Drafts", 3, True)])
 
+    def test_superseded_draft_drops_out_of_list_and_link(self):
+        draft_id = "0c58515c-55fe-445a-9344-8caee339c8e4"
+        with sqlite3.connect(FIXTURE) as c:
+            c.execute("INSERT INTO drafts VALUES (?,?,?,?,?)", (draft_id, "a1", "[Gmail]/Drafts", 3, 100))
+            c.execute("CREATE VIEW superseded_drafts AS SELECT id,account_id,folder_name,uid FROM messages "
+                      "WHERE account_id='a1' AND folder_name='[Gmail]/Drafts' AND uid=3")
+        try:
+            self.assertEqual(self.j("/api/drafts"), [])
+            retired = {"account": "a1", "folder": "[Gmail]/Drafts", "uid": 3}
+            self.assertEqual(self.j("/api/drafts?include_superseded=1"),
+                             {"drafts": [], "superseded": [retired]})
+            self.assertEqual(self.j("/api/drafts?include_superseded=1&account=a2")["superseded"], [])
+            self.assertEqual(self.req("/api/draft-link?id=" + draft_id)[0], 400)
+            with patch.object(server, "run_send_bin") as helper:
+                for endpoint in ("draft-preview", "draft-body", "draft-attachment", "draft-status", "draft-link"):
+                    query = urllib.parse.urlencode(dict(retired, id=draft_id, digest=DIGEST, index=0))
+                    status, _, response = self.req("/api/" + endpoint + "?" + query)
+                    self.assertEqual(status, 410)
+                    self.assertEqual(json.loads(response)["code"], "draft_gone")
+                for endpoint in ["/api/send", "/api/schedule", "/api/draft-edit"]:
+                    status, _, response = self.req(endpoint, body=dict(retired, digest=DIGEST))
+                    self.assertEqual(status, 410)
+                    self.assertEqual(json.loads(response)["code"], "draft_gone")
+                    self.assertIn(b"newer reply", response)
+                helper.assert_not_called()
+            self.assertFalse(server.MISSING_DRAFTS.items)
+            unknown = dict(retired, uid=77)
+            self.assertEqual(self.j("/api/draft-status?" + urllib.parse.urlencode(unknown)), unknown)
+        finally:
+            with sqlite3.connect(FIXTURE) as c:
+                c.execute("DROP VIEW superseded_drafts")
+                c.execute("DELETE FROM drafts WHERE draft_id=?", (draft_id,))
+
+    def test_confirmed_send_returns_retired_refs_without_risking_acknowledgement(self):
+        body = {"account": "a1", "folder": "[Gmail]/Drafts", "uid": 3, "digest": DIGEST}
+        old = dict(account="a1", folder="[Gmail]/Drafts", uid=2)
+        with patch.object(server, "superseded_refs", return_value=[old]) as refs:
+            result = self.j("/api/send", body=body)
+            self.assertTrue(result["ok"])
+            self.assertEqual(result["superseded"], [old])
+            self.assertEqual(refs.call_args.args[1], "a1")
+        with patch.object(server, "superseded_refs", side_effect=sqlite3.OperationalError("busy")):
+            self.assertTrue(self.j("/api/send", body=body)["ok"])
+
     def test_inbox_search_still_skips_drafts(self):
         self.assertNotIn("[Gmail]/Drafts", [r["folder"] for r in self.j("/api/messages?q=budget")])
 
@@ -1167,6 +1246,74 @@ class Api(unittest.TestCase):
             with sqlite3.connect(FIXTURE) as c:
                 c.execute("DELETE FROM drafts WHERE draft_id=?", (draft_id,))
 
+    def test_desktop_outbox_has_no_body_or_blind_recipients_and_cancel_is_owned(self):
+        with sqlite3.connect(FIXTURE) as c:
+            c.execute("INSERT INTO scheduled_emails VALUES (1,'a','{}','when','pending')")
+            c.execute("INSERT INTO scheduled_emails VALUES (2,'a',?,'later','uncertain')", (json.dumps({
+                "subject":"Phone test", "to":[{"email":"visible@example.org"}], "html_body":"private content",
+                "bcc":[{"email":"blind@example.org"}], "attachments":[{"data_base64":"private bytes"}],
+            }),))
+        try:
+            self.assertEqual(self.req('/api/outbox/desktop', login=None)[0],403)
+            desktop = self.j('/api/outbox/desktop')
+            self.assertFalse(desktop['active'])
+            self.assertEqual(desktop['rows'][0]['recipients'],'visible@example.org')
+            self.assertIsNone(desktop['rows'][0]['revision'])
+            self.assertNotIn('blind@example.org',json.dumps(desktop))
+            self.assertNotIn('private',json.dumps(desktop))
+            revision = desktop['rows'][1]['revision']
+            self.assertEqual(revision,'76f068ed92d2bec14d3e248c7b8bf2b3e63b0b8926abea1df691c71ca2c1de44')
+            route = '/api/outbox/desktop/cancel'
+            body = {'id':1,'revision':revision}
+            self.assertEqual(self.req(route, body, login=None)[0],403)
+            self.assertEqual(self.req(route, dict(body,id=True))[0],400)
+            self.assertEqual(self.req(route, dict(body,revision=''))[0],400)
+            with patch.object(server,'run_send_bin',return_value={'ok':True}) as helper:
+                self.assertEqual(self.req(route, body)[0],200)
+                helper.assert_called_once_with('cancel-desktop-schedule',1,revision)
+            with patch.object(server,'run_send_bin',side_effect=server.SendError('changed')):
+                self.assertEqual(self.req(route,body)[0],409)
+        finally:
+            with sqlite3.connect(FIXTURE) as c:
+                c.execute("DELETE FROM scheduled_emails")
+
+    def test_desktop_compose_blocks_the_same_approved_revision_only(self):
+        source = {"source_draft":{"folder":"[Gmail]/Drafts","uid":3,"uidvalidity":100}}
+        with sqlite3.connect(FIXTURE) as c:
+            c.execute("INSERT INTO scheduled_emails VALUES (9,'a1',?,'later','held')", (json.dumps(source),))
+        try:
+            body = {'account':'a1','folder':'[Gmail]/Drafts','uid':3,'digest':DIGEST,
+                    'send_at':(dt.datetime.now(dt.timezone.utc)+dt.timedelta(hours=1)).isoformat()}
+            self.assertEqual(self.req('/api/send',body)[0],409)
+            self.assertEqual(self.req('/api/schedule',body)[0],409)
+            source["source_draft"]["uidvalidity"] = 99
+            with sqlite3.connect(FIXTURE) as c:
+                c.execute("UPDATE scheduled_emails SET email_json=? WHERE id=9", (json.dumps(source),))
+            row = self.j('/api/schedule',body=body)
+            with server.schedules().db() as c:
+                epoch = c.execute("SELECT uidvalidity FROM send_epochs WHERE schedule_id=?",(row["id"],)).fetchone()
+            self.assertEqual(epoch[0], 100)
+        finally:
+            with sqlite3.connect(FIXTURE) as c:
+                c.execute("DELETE FROM scheduled_emails WHERE id=9")
+
+    def test_phone_cannot_take_an_existing_desktop_delivery(self):
+        with sqlite3.connect(FIXTURE) as c:
+            c.execute("INSERT INTO scheduled_emails VALUES (8,'a1','{}','when','pending')")
+            c.execute("INSERT INTO send_proposal_items VALUES (8,'[Gmail]/Drafts',3,?)",(DIGEST,))
+        try:
+            body = {'account':'a1','folder':'[Gmail]/Drafts','uid':3,'digest':DIGEST,
+                    'send_at':(dt.datetime.now(dt.timezone.utc)+dt.timedelta(hours=1)).isoformat()}
+            with patch.object(server,'run_send_bin') as helper:
+                self.assertEqual(self.req('/api/send',body)[0],409)
+                self.assertEqual(self.req('/api/schedule',body)[0],409)
+                helper.assert_not_called()
+            self.assertEqual(self.j('/api/scheduled'),[])
+        finally:
+            with sqlite3.connect(FIXTURE) as c:
+                c.execute("DELETE FROM scheduled_emails")
+                c.execute("DELETE FROM send_proposal_items")
+
     def test_schedule_review_idempotency_cancel_and_send_now_guard(self):
         body = {'account': 'a1', 'folder': '[Gmail]/Drafts', 'uid': 3, 'digest': DIGEST,
                 'send_at': (dt.datetime.now(dt.timezone.utc) + dt.timedelta(hours=1)).isoformat()}
@@ -1219,13 +1366,15 @@ class Api(unittest.TestCase):
         self.assertIn({"event": {"type": "assistant_text", "text": "pong"}}, got)
         self.assertIn("remote chat a1 INBOX 10", open(CALLS).read())
         self.j("/api/chat/answer", body={"request_id": "r1", "allow": True, "remember": True})
-        self.assertIn('"request_id": "r1", "allow": true, "remember": true', open(CALLS).read())
         self.j("/api/chat/stop", body={})
         while True:
             r = self.j("/api/chat/events?chat=%d&after=%d" % (cid, seq))
             seq = r["seq"]
             if not r["alive"]:
                 break
+        # HTTP acknowledges the pipe write. Only the subprocess exiting
+        # guarantees the fixture has recorded the answer before the assertion.
+        self.assertIn('"request_id": "r1", "allow": true, "remember": true', open(CALLS).read())
         self.assertEqual(self.req("/api/chat/send", {"text": "again"})[0], 409)
 
     def test_chat_send_relays_validated_images(self):
@@ -1546,13 +1695,21 @@ class Api(unittest.TestCase):
                 self.assertNotIn(directory.encode(), data)
             with sqlite3.connect(FIXTURE) as c:
                 c.executescript("""
+                    ALTER TABLE accounts ADD COLUMN campaign_sender DEFAULT 1;
+                    CREATE TABLE campaign_settings(key, value);
+                    CREATE TABLE identities(id, account_id);
+                    CREATE TABLE signatures(id, account_id);
+                    CREATE TABLE signature_defaults(account_id, identity_id, context);
+                    CREATE TABLE campaign_experiments(campaign_id, plan);
                     CREATE TABLE campaigns(id, account_id, name, status, updated_at, daily_cap,
-                        start_date, window_days, window_start_hour, window_end_hour);
+                        start_date, window_days, window_start_hour, window_end_hour,
+                        min_gap_seconds, max_gap_seconds, approval_ttl_days, needs_reapproval);
                     CREATE TABLE campaign_steps(campaign_id, step_order, delay_days, delay_seconds_override);
                     CREATE TABLE campaign_recipients(campaign_id, id, email, status, updated_at);
-                    CREATE TABLE campaign_sends(campaign_id, recipient_id, status);
+                    CREATE TABLE campaign_sends(campaign_id, recipient_id, status, step_order, claimed_at, sent_at);
+                    CREATE TABLE campaign_events(campaign_id, event_type, created_at);
                 """)
-                c.execute("INSERT INTO campaigns VALUES (?, 'a1', 'Studio', 'sending', '2020-01-01', 10, NULL, '1,2', 8, 18)", (cid,))
+                c.execute("INSERT INTO campaigns VALUES (?, 'a1', 'Studio', 'sending', '2020-01-01', 10, NULL, '1,2', 8, 18, 90, 180, 14, 0)", (cid,))
                 c.executemany("INSERT INTO campaign_steps VALUES (?, ?, ?, NULL)", [(cid, 1, 0), (cid, 2, 4)])
                 c.executemany("INSERT INTO campaign_recipients VALUES (?, ?, ?, ?, '2020-01-01')",
                               [(cid, 7, "alex@studio.example", "pending"), (cid, 8, "sam@studio.example", "pending"),
@@ -1568,20 +1725,137 @@ class Api(unittest.TestCase):
                 self.assertEqual(result["assignments"], [
                     dict(arm, id=7, email="alex@studio.example", followup_subject="Re: A studio visit"),
                     dict(plan["assignments"]["8"], id=8, email="sam@studio.example", followup_subject="Re: A preview")])
+                stage = "/api/campaigns/stage"
+                body = dict(campaign_id=cid, review_sha256=result["review_sha256"])
+                change_url = "/api/campaign-change?id=" + cid
+                approve = "/api/campaigns/approve-changes"
+                reviewed = dict(body, steps_sha256=STEPS_SHA, list_sha256=LIST_SHA)
+                self.assertEqual(self.req(change_url, login=None)[0], 403)
+                self.assertEqual(self.req(change_url + "&extra=1")[0], 400)
+                self.assertEqual(self.req(approve, reviewed, login=None)[0], 403)
+                self.assertEqual(self.req(approve, reviewed, headers={"X-CXMail-Remote": "0"})[0], 400)
+                for invalid in [body, dict(reviewed, sender="forged"), dict(reviewed, steps_sha256="bad")]:
+                    self.assertEqual(self.req(approve, invalid)[0], 400)
+                with patch.object(server, "DEV", True):
+                    self.assertEqual(self.req(approve, reviewed)[0], 403)
+                with patch.object(server, "run_send_bin", return_value=reviewed) as helper:
+                    projected = self.j(change_url)
+                    self.assertEqual(projected["plan"]["completed"], 1)
+                    self.assertEqual(projected["plan"]["continuing"], 0)
+                    self.assertEqual(projected["preview"], reviewed)
+                    helper.assert_called_once_with("campaign-change-preview", payload=body)
+                with patch.object(server, "run_send_bin", return_value=dict(reviewed, review_sha256="0"*64)):
+                    self.assertEqual(self.req(change_url)[0], 409)
+                with patch.object(server, "run_send_bin", return_value=dict(reviewed, approver_surface="remote")) as helper:
+                    self.assertEqual(self.req(approve, reviewed)[0], 200)
+                    helper.assert_called_once_with("campaign-approve", "--changes", payload=reviewed)
+                with patch.object(server, "run_send_bin", side_effect=server.SendError("timeout")) as helper:
+                    self.assertEqual(self.req(approve, reviewed)[0], 502)
+                    helper.assert_called_once()
+                with patch.object(server, "run_send_bin", return_value=dict(reviewed, campaign_id="wrong")):
+                    self.assertEqual(self.req(approve, reviewed)[0], 502)
+                self.assertFalse(result["staged"])
+                with patch.object(server, "DEV", True):
+                    self.assertEqual(self.req(stage, body)[0], 403)
+                self.assertEqual(self.req(stage)[0], 404)
+                self.assertEqual(self.req(stage, body, login=None)[0], 403)
+                self.assertEqual(self.req(stage, body, headers={"X-CXMail-Remote": "0"})[0], 400)
+                for bad in [{}, dict(body, assignments={}), dict(body, review_sha256="short"),
+                            dict(body, campaign_id="../invalid")]:
+                    self.assertEqual(self.req(stage, bad)[0], 400)
+                with patch.object(server, "run_send_bin", return_value=dict(campaign_id=cid, staged=True,
+                                  review_sha256="e" * 64)) as helper:
+                    self.assertTrue(json.loads(self.req(stage, body)[2])["staged"])
+                    helper.assert_called_once_with("campaign-stage", payload=body)
+                with patch.object(server, "run_send_bin", side_effect=server.SendError("ambiguous")) as helper:
+                    self.assertEqual(self.req(stage, body)[0], 502)
+                    self.assertEqual(helper.call_count, 1)
+                for change, undo in [
+                        ("UPDATE campaigns SET daily_cap=11", "UPDATE campaigns SET daily_cap=10"),
+                        ("UPDATE campaign_steps SET delay_days=6 WHERE step_order=2",
+                         "UPDATE campaign_steps SET delay_days=4 WHERE step_order=2"),
+                        ("UPDATE campaign_recipients SET email='new@studio.example' WHERE id=7",
+                         "UPDATE campaign_recipients SET email='alex@studio.example' WHERE id=7"),
+                        ("UPDATE accounts SET email='new@studio.example' WHERE id='a1'",
+                         "UPDATE accounts SET email='me@example.com' WHERE id='a1'")]:
+                    c.execute(change)
+                    c.commit()
+                    self.assertEqual(self.req(stage, body)[0], 409)
+                    c.execute(undo)
+                    c.commit()
+                write(dict(plan, sender_name="Changed"))
+                self.assertEqual(self.req(stage, body)[0], 409)
                 write(dict(plan, assignments={"7": arm, "9": plan["assignments"]["8"]}))
                 self.assertEqual(self.req(url)[0], 409)
                 write(plan)
                 os.utime(path, (1, 1))
                 self.assertEqual(self.req(url)[0], 409)
                 write(plan)
-                c.execute("INSERT INTO campaign_sends VALUES (?, 7, 'sending')", (cid,))
+                c.execute("INSERT INTO campaign_sends VALUES (?, 7, 'sending', 1, NULL, NULL)", (cid,))
                 c.commit()
                 self.assertEqual(self.req(url)[0], 409)
+                # A normal first delivery after the review snapshot should only
+                # remove its own row. An assignment is never reused for a new ID.
+                os.utime(path, (1704067200, 1704067200))  # 2024-01-01 UTC
+                c.execute("UPDATE campaign_recipients SET status='active' WHERE id=7")
+                c.execute("UPDATE campaign_sends SET claimed_at='2024-01-02T09:00:00.123+00:00'")
+                for state in ("sending", "unknown", "failed"):
+                    c.execute("UPDATE campaign_sends SET status=?", (state,))
+                    c.commit()
+                    self.assertEqual(self.req(url)[0], 409)
+                c.execute("UPDATE campaign_sends SET status='sent', sent_at='2024-01-02T09:00:02+00:00'")
+                c.commit()
+                for change, undo in [
+                        ("UPDATE campaign_sends SET step_order=2", "UPDATE campaign_sends SET step_order=1"),
+                        ("UPDATE campaign_sends SET sent_at='2023-01-01'",
+                         "UPDATE campaign_sends SET sent_at='2024-01-02T09:00:02+00:00'"),
+                        ("UPDATE campaign_recipients SET updated_at='2024-01-03' WHERE id=8",
+                         "UPDATE campaign_recipients SET updated_at='2020-01-01' WHERE id=8"),
+                        ("UPDATE campaign_recipients SET status='pending' WHERE id=9",
+                         "UPDATE campaign_recipients SET status='done' WHERE id=9")]:
+                    c.execute(change)
+                    c.commit()
+                    self.assertEqual(self.req(url)[0], 409)
+                    c.execute(undo)
+                    c.commit()
+                self.assertEqual(self.j(url)["assignments"], result["assignments"][1:])
+                # On the first day of a scheduled campaign the runner also
+                # updates the campaign itself when claiming the first send.
+                c.execute("UPDATE campaigns SET updated_at='2024-01-02 09:00:00'")
+                c.execute("INSERT INTO campaign_events VALUES (?, 'message_sent', '2024-01-02 09:00:02')", (cid,))
+                c.commit()
+                self.assertEqual(self.j(url)["assignments"], result["assignments"][1:])
+                c.execute("INSERT INTO campaign_events VALUES (?, 'campaign_updated', '2024-01-01 11:00:00')", (cid,))
+                c.commit()
+                self.assertEqual(self.req(url)[0], 409)
+                with open(path) as f:
+                    self.assertEqual(json.load(f), plan)
+                c.execute("UPDATE campaigns SET updated_at='2020-01-01'")
+                c.execute("UPDATE campaign_recipients SET status='pending' WHERE id=7")
                 c.execute("DELETE FROM campaign_sends")
-                c.execute("CREATE TABLE campaign_experiments(campaign_id)")
-                c.execute("INSERT INTO campaign_experiments VALUES (?)", (cid,))
+                c.execute("INSERT INTO campaign_experiments VALUES (?, ?)", (cid, json.dumps(plan)))
                 c.commit()
                 self.assertEqual(self.req(url)[0], 409)
+                c.execute("UPDATE campaigns SET status='paused', needs_reapproval=1")
+                c.commit()
+                os.remove(path)
+                c.execute("ALTER TABLE campaigns ADD COLUMN pause_reason")
+                c.execute("UPDATE campaigns SET pause_reason='experiment_review'")
+                c.commit()
+                staged_version = self.j(url)["review_sha256"]
+                with patch.object(server, "run_send_bin", return_value=dict(reviewed, review_sha256=staged_version)) as helper:
+                    self.assertTrue(self.j(change_url)["plan"]["staged"])
+                    helper.assert_called_once_with("campaign-preview", cid, 3)
+                self.assertTrue(self.j(url)["staged"])
+                self.assertEqual(self.req(stage, body)[0], 409)
+
+                c.execute("UPDATE campaigns SET status='sending',needs_reapproval=0,pause_reason=NULL")
+                c.commit()
+                self.assertEqual(self.j(change_url), {"progress": True, "campaign_id": cid})
+                self.assertEqual(self.req(approve, reviewed)[0], 409)
+                c.execute("UPDATE campaigns SET status='completed'")
+                c.commit()
+                self.assertTrue(self.j(change_url)["progress"])
 
     def test_campaigns_endpoints_enforce_auth_csrf_and_fingerprints(self):
         # Unauthenticated requests rejected
@@ -1624,6 +1898,12 @@ class Api(unittest.TestCase):
         approved = json.loads(raw)
         self.assertTrue(approved["ok"])
         self.assertEqual(approved["approver_surface"], "remote")
+
+        reviewed = dict(campaign_id="camp-1", steps_sha256=STEPS_SHA, list_sha256=LIST_SHA, review_sha256=DIGEST)
+        with patch.object(server, "run_send_bin", return_value={}) as helper:
+            self.assertEqual(self.req("/api/campaigns/approve", dict(reviewed, review_sha256="short"))[0], 400)
+            self.assertEqual(self.req("/api/campaigns/approve", reviewed)[0], 200)
+            helper.assert_called_once_with("campaign-approve", "camp-1", STEPS_SHA, LIST_SHA, DIGEST)
 
         # Pause, resume (with fingerprint mismatch 409 then match 200), and stop
         code, _, raw = self.req("/api/campaigns/pause", {"campaign_id": "camp-1", "reason": "checking"})

@@ -60,79 +60,24 @@ and the client:
    to its own ask tier (`chat_agent::mutating_tools_are_never_auto_allowed`).
    `send_calendar_invites` needs the in-app approval card regardless.
 
-4. **Per-message risk check.** On an agent's first contact with a message (`read_email`,
-   `read_thread`, `list_attachments`) the server runs `email::risk::assess` and stores the
-   report in `message_risk` (v66), keyed by account + bare Message-ID so a moved message is
-   not re-assessed; `RULES_VERSION` invalidates stale reports. Sender standing ("first-time
-   sender", from `needs_you::sender_trust`, cached 10 min in-process) is computed live and
-   never stored. The result is a server note: level, then each signal. **A level only ever
-   tightens:** LOW skips no approval and drops no warning. The approval hook reads the
-   stored level and makes a download prompt from a MEDIUM/HIGH email louder.
-   Calibrated on 3,000 real inbox messages (`cxmail-email` example `risk_probe`, aggregates
-   only): first pass 62.6% medium, final 99.9% low. What the first pass got wrong is now
-   written into the rules: hidden layout blocks and preheader padding are info; link text
-   counts only when the whole text is a URL, and sponsor/tracker mismatches are info (a
-   judgment for the model half, not a rule); a shared prefix is not a typosquat
-   (`northwind` vs `northwind06`); invoicing platforms make display-name mismatches medium, not
-   high; DMARC aggregate reports are not risky attachments; mentions of "system prompt"
-   are info, but text that addresses an agent and tells it to act is medium, and anything
-   instruction-like in HIDDEN text, or Unicode tag characters, is high.
+4. **Risk assessment.** See [Agent risk, evidence and recovery](agent-risk.md) for the
+   rules v2 and risk-v2 implementation, cache contract, measured results and limits.
+   Full reads, HTML previews, thread summaries, attachment lists and document reads
+   carry server notes. Search snippets and raw headers receive a local directive scan.
+   LOW never confers permission. HIGH includes the cause categories outside the nonce
+   fence. A thread unions them. Existing v1 readers still see the human-readable HIGH.
 
-   **Model half (Decisions, `email::risk_model`).** On first contact the triage gate's
-   redacted payload is asked three predicates (phishing, AI-instructions, impersonation);
-   the verdict is stored in `message_risk` under `MODEL_VERSION`, or the gate's withheld
-   reason is. The handler awaits the call with no connection borrowed: `risk_prepare` (sync)
-   → `risk_model_step` (async) → `risk_finish` (sync). Thresholds, measured by
-   `cxmail-mcp --risk-eval --referee` against a tool-less Opus referee on 706 real messages
-   (17 phishing): phishing ≥ 0.5 → MEDIUM (caught 12/17, flagged 4/648 others), ≥ 0.8 → HIGH
-   (9/17, 0/648); AI-instructions ≥ 0.5 → HIGH (no real examples yet); impersonation is
-   shown, never raised on (5% false positives). The rules alone caught 0/17. Off switch:
-   credential `ai:risk:model` = `off` (rules only, by choice).
+5. **Session restrictions.** Install `integrations/agent-guard/` separately on each
+   client host. The v2 hooks distinguish causes, support authenticated recovery
+   for eligible false positives and retain per-call review for consequential
+   operations. Old marks remain restricted. See the
+   [deployment checklist](agent-risk.md#deployment-checklist) before installing.
+   Hosts without the hooks receive the server protections only.
 
-   **Fallback chain (`risk_model_step`).** Decisions (needs the OpenAI provider) → when it
-   is unavailable, errors or times out, the same three questions over the same gated payload
-   to a tool-less `risk_model::FALLBACK_MODEL` (Haiku 5.5, structured output, the stored
-   `ai:anthropic:key` whichever provider is active, else the `CXMAIL_ANTHROPIC_API_KEY`
-   environment variable, which the mini's `com.cx.mcp.cxmail` LaunchAgent supplies through
-   `secret run --no-redact`) → when that fails too, `Unrated`: a
-   `model_unrated` HIGH signal for that read, **never stored**, so the next read retries.
-   A stored verdict carries its model (`decisions:…` / `anthropic:…`) and the note names it.
-   Both models see a long body as its head plus its tail (`risk_model::head_and_tail`, same
-   size as before), so an instruction after a long preamble is seen; the middle of a very
-   long email still is not.
-
-   **Measured with `examples/injection_probe`** (fictional fixtures, 12 attacks and 10
-   look-alike safe emails, 2026-11-18): rules alone 1/12 at HIGH; rules + Decisions 12/12;
-   rules + Haiku 12/12; safe mail at HIGH 0/10 for every column. The two misses before the
-   head-and-tail body and the hidden-text widening (`risk::addresses_ai`, hidden text only)
-   were an instruction past 2,000 characters and hidden white text the model never saw.
-   The widened rule fired on 0 of 3,000 real inbox messages (`risk_probe`). A gate-withheld message (no body, financial sender,
-   redaction refused) stays rules-only: no model may see it, so failing it closed would mark
-   every bank statement.
-
-5. **Session taint (client, Claude Code).** `~/.claude/hooks/cxmail-taint.py --mark`
-   (PostToolUse on `mcp__cxmail__.*`) marks the session when a server note rates any message
-   HIGH. In a marked session the check (PreToolUse on Bash, WebFetch, WebSearch, Agent and
-   every MCP tool) is an **allowlist**: read-only shell commands (`ls`, `grep`, `git
-   status`/`diff`/`log`, `cargo test`…), local MCP servers and read-only tool names run;
-   everything else asks, including scripts, `npx`, DNS lookups, subagents and delegation.
-   A denylist leaks (write a script, run it); marked sessions are rare, so asking broadly
-   there is cheap. Unmarked sessions get no prompt and no Python: `cxmail-taint-check.sh`
-   exits in a few milliseconds. Email text can only add a mark, never clear one. This is the
-   cross-tool half the approval hook cannot cover, since `send_email` being disabled does
-   not stop a tricked agent from using `curl`. Tests: `~/.claude/hooks/tests/test-cxmail-taint.py`.
-
-**Codex** has no `ask` in its `PreToolUse` (only `deny`), so it gets the same policy split in
-two: per-tool `approval_mode = "prompt"` under `[mcp_servers.cxmail.tools.<tool>]` in
-`~/.codex/config.toml` for every tool the Claude hook asks about (all moves and all
-`apply_mail_rule` calls prompt, since config cannot see arguments), and the hook run as
-`cxmail-approval.py --codex` from `~/.codex/hooks.json`, which only denies: the dangerous
-paths, plus downloads from an email stored as HIGH risk. Verified with `codex exec`: a
-`delete_email` call fails with "MCP tool call requires approval" before reaching the server.
-Codex runs a new hook only after the user trusts it once. Draft attachments are not
-prompted in Codex; the server's path refusal still applies.
-
-Not covered: other MCP hosts get layers 1, 2 and 4 only.
+The independent CXMail approval hook and Codex per-tool prompt configuration still
+apply. In particular, Codex refuses downloads from stored HIGH mail. Session recovery
+cannot authorize that download, disable quarantine, lift a server refusal or enable
+sending. The app's embedded approval bridge is separate from the shell hooks.
 
 ## Tool Definitions
 
@@ -166,7 +111,7 @@ Message links (read_email, read_thread, search_emails):
     read_email and read_thread add `cxmail://thread/…`.
   - The Message-ID is the key (survives UID changes, moves and other Macs);
     account/folder/uid are hints that pick the copy and never filter. Resolved
-    by `db::message_links` through the `resolve_message_link` command
+    by `db::message_links` through the `resolve_message_id_link` command
     (`src/lib/messageLink.ts`); a thread link opens the newest non-draft member.
   - The Message-ID is sender-written: it reaches the note only percent-encoded
     (every byte outside RFC 3986 unreserved). Unparseable or > 255-byte IDs get

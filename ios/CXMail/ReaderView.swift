@@ -182,10 +182,10 @@ struct ReaderView: View {
                 Label(message.starred ? "Unstar" : "Star", systemImage: message.starred ? "star.fill" : "star").frame(maxWidth: .infinity, minHeight: 44)
             }.accessibilityIdentifier("readerStar")
             Button { store.chatSeed = ref; store.chatPresented = true } label: {
-                Label("Ask Claude", systemImage: "bubble.left.and.bubble.right").frame(maxWidth: .infinity, minHeight: 44)
+                Label("Ask in Chat", systemImage: "bubble.left.and.bubble.right").frame(maxWidth: .infinity, minHeight: 44)
             }.accessibilityIdentifier("readerChat")
             Button { store.newDraft(reply: message) } label: {
-                Label("Reply", systemImage: "arrowshape.turn.up.left").frame(maxWidth: .infinity, minHeight: 44)
+                Label(store.matchingReply(to: ref) == nil ? "Reply" : "Resume reply", systemImage: "arrowshape.turn.up.left").frame(maxWidth: .infinity, minHeight: 44)
             }.accessibilityIdentifier("readerReply")
             Menu {
                 Button("Reply all", systemImage: "arrowshape.turn.up.left.2") { store.newDraft(reply: message, all: true) }
@@ -269,7 +269,7 @@ struct MailActions: View {
         else {
             Button("Reply", systemImage: "arrowshape.turn.up.left") { Task { await reply(false) } }
             Button("Reply all", systemImage: "arrowshape.turn.up.left.2") { Task { await reply(true) } }
-            Button("Ask Claude", systemImage: "bubble.left.and.bubble.right") { store.chatSeed = message.ref; store.chatPresented = true }
+            Button("Ask in Chat", systemImage: "bubble.left.and.bubble.right") { store.chatSeed = message.ref; store.chatPresented = true }
             Button("Open in Session", systemImage: "arrow.up.forward.app") {
                 store.requestSession(for: message.ref)
             }

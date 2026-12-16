@@ -337,7 +337,17 @@ fn parse_message_opts(raw: &[u8], extract_attachment_text: bool) -> ParsedMessag
                 .find(|h| h.name == mail_parser::HeaderName::ContentId)
                 .and_then(|h| h.value.as_text())
                 .map(|s| s.to_string());
+            // Hash transfer-decoded bytes. For text parts, mail-parser may
+            // have transcoded the body, so use the original file charset.
+            let content_sha256 = if part.is_encoding_problem || part.sub_parts().is_some() {
+                None
+            } else if matches!(part.body, mail_parser::PartType::Text(_) | mail_parser::PartType::Html(_)) {
+                attachment_bytes(raw, part, usize::MAX).ok().map(|file| file_digest(&file))
+            } else {
+                Some(file_digest(part.contents()))
+            };
             Some(AttachmentMeta {
+                content_sha256,
                 filename,
                 content_type: content_type.clone(),
                 size_bytes: part.len() as u64,
@@ -417,8 +427,10 @@ fn parse_message_opts(raw: &[u8], extract_attachment_text: bool) -> ParsedMessag
             let name = meta.filename.as_deref().unwrap_or("attachment");
             let text =
                 crate::email::document_text::extract(name, &meta.content_type, part.contents())?;
-            Some((format!("Attachment {}: {}", i + 1, name), text))
+            let paged = meta.content_type == "application/pdf" || name.to_ascii_lowercase().ends_with(".pdf");
+            Some(document_passages(i, name, &text, paged, false))
         })
+        .flatten()
         .collect();
     ParsedMessage {
         subject,
@@ -493,7 +505,7 @@ pub fn reviewed_draft_mime(raw: &[u8]) -> Result<(Vec<u8>, &[u8]), &'static str>
 
 /// Signature, quoted history and complex HTML below the editable prose travel
 /// with the original file parts when editing a draft as plain text.
-fn draft_html_parts(html: &str) -> (&str, &str) {
+pub(super) fn draft_html_parts(html: &str) -> (&str, &str) {
     static TAIL: OnceLock<Regex> = OnceLock::new();
     let tail = TAIL.get_or_init(|| {
         Regex::new(r#"(?is)<(?:table|blockquote)\b|<div\b[^>]*(?:data-cx-signature|email-signature|gmail_quote)[^>]*>"#)
@@ -799,6 +811,21 @@ fn draft_file_parts<'a, 'r>(
                     && part.content_type().is_some_and(|ct| ct.ctype().eq_ignore_ascii_case("image")));
             (attached || !inline).then_some(part)
         })
+}
+
+pub fn file_digest(data: &[u8]) -> String {
+    use sha2::Digest;
+    format!("{:x}", sha2::Sha256::digest(data))
+}
+
+/// Do not renumber pages when a scanned or blank page has no selectable text.
+pub fn document_passages(index: usize, name: &str, text: &str, paged: bool, ocr: bool) -> Vec<(String,String)> {
+    let label = format!("Attachment {}: {}", index+1, super::attachment_safety::safe_label(name));
+    let marker = if ocr { " · OCR (verify)" } else { "" };
+    if !paged { return vec![(format!("{label}{marker}"),text.to_owned())]; }
+    text.split('\x0c').enumerate().take(256).filter_map(|(page, body)| {
+        (!body.trim().is_empty()).then(|| (format!("{label} · Page {}{marker}", page+1),body.to_owned()))
+    }).collect()
 }
 
 /// Extract the binary data of an attachment by index from raw message bytes.
@@ -1111,6 +1138,21 @@ mod tests {
     /// each UTF-8 byte of `“` became its own char and was re-encoded — the inbox
     /// list showed `âA writerâand` for `“A writer—and`. Mutation-fails if the
     /// byte accumulator is reverted to a String of `as char` pushes.
+    #[test]
+    fn attachment_digests_use_content_and_keep_physical_page_numbers() {
+        let make = |name:&str,body:&str| {
+            let raw=format!("MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=m\r\n\r\n--m\r\nContent-Type: text/plain\r\n\r\nHello\r\n--m\r\nContent-Type: application/pdf\r\nContent-Disposition: attachment; filename={name}\r\n\r\n{body}\r\n--m--\r\n");
+            let parsed=super::parse_message_without_attachment_text(raw.as_bytes());
+            parsed.attachments[0].content_sha256.clone().unwrap()
+        };
+        assert_eq!(make("final.pdf","same"),make("other.pdf","same"));
+        assert_ne!(make("final.pdf","same"),make("final.pdf","else"));
+        let passages=super::document_passages(0,"final.pdf","front\x0c\x0cback",true,true);
+        assert_eq!(passages.len(),2);
+        assert!(passages[1].0.ends_with("Page 3 · OCR (verify)"));
+        assert_eq!(passages[1].1,"back");
+    }
+
     #[test]
     fn mobile_draft_edit_keeps_signature_quote_and_file() {
         let raw = concat!(

@@ -325,7 +325,7 @@ pub fn list(conn: &Connection, opts: &NudgeOptions) -> Result<Vec<Nudge>, AppErr
     Ok(nudges)
 }
 
-fn load_dismissals(conn: &Connection) -> Result<HashSet<(String, String, String)>, AppError> {
+pub(super) fn load_dismissals(conn: &Connection) -> Result<HashSet<(String, String, String)>, AppError> {
     let mut stmt = conn.prepare("SELECT account_id, thread_key, kind FROM nudge_dismissals")?;
     let rows = stmt.query_map([], |row| {
         Ok((
@@ -337,7 +337,7 @@ fn load_dismissals(conn: &Connection) -> Result<HashSet<(String, String, String)
     Ok(rows.collect::<Result<HashSet<_>, _>>()?)
 }
 
-fn load_unsubscribed(conn: &Connection) -> Result<HashSet<(String, String)>, AppError> {
+pub(super) fn load_unsubscribed(conn: &Connection) -> Result<HashSet<(String, String)>, AppError> {
     let mut stmt =
         conn.prepare("SELECT account_id, lower(sender_email) FROM unsubscribed_senders")?;
     let rows = stmt.query_map([], |row| {

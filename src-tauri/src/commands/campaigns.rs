@@ -59,6 +59,21 @@ pub async fn get_campaign_detail(
 }
 
 #[tauri::command]
+pub async fn campaign_reply_context(
+    state: State<'_, AppState>,
+    campaign_id: String,
+    recipient_id: i64,
+) -> Result<db::campaigns::reply_context::ReplyContext, AppError> {
+    let id = validate_non_empty_id("campaign_id", &campaign_id)?;
+    if recipient_id <= 0 {
+        return Err(AppError::General("Invalid campaign recipient".into()));
+    }
+    let mut conn = state.open_read_conn()?;
+    let tx = conn.transaction()?;
+    db::campaigns::reply_context::get(&tx, &id, recipient_id)
+}
+
+#[tauri::command]
 pub async fn get_campaign_sidebar_summary(
     state: State<'_, AppState>,
 ) -> Result<CampaignSidebarSummary, AppError> {
@@ -396,4 +411,63 @@ pub async fn remove_suppression(
     };
     let _ = app.emit("campaigns-changed", ());
     Ok(removed)
+}
+
+/// Only a local review can replace pending copy. This always invalidates approval.
+#[tauri::command]
+pub async fn stage_campaign_experiment(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    plan: db::campaigns::studio::Plan,
+    steps_sha256: String,
+    list_sha256: String,
+) -> Result<(), AppError> {
+    db::campaigns::studio::stage(
+        &mut state.db.safe_lock(), plan,
+        &validate_sha256("steps", &steps_sha256)?,
+        &validate_sha256("list", &list_sha256)?,
+    )?;
+    let _ = app.emit("campaigns-changed", ());
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn record_campaign_outcome(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    campaign_id: String,
+    recipient_id: i64,
+    kind: String,
+    value: String,
+) -> Result<(), AppError> {
+    db::campaigns::studio::record(&state.db.safe_lock(), &campaign_id, recipient_id, &kind, &value)?;
+    let _ = app.emit("campaigns-changed", ());
+    Ok(())
+}
+
+/// The local planner can offer a file for review but never stage it automatically.
+#[tauri::command]
+pub async fn campaign_plan_file(
+    state: State<'_, AppState>,
+    campaign_id: String,
+) -> Result<Option<String>, AppError> {
+    let id = validate_non_empty_id("campaign_id", &campaign_id)?;
+    if !id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_') {
+        return Ok(None);
+    }
+    let conn = state.open_read_conn()?;
+    if db::campaigns::get_campaign_summary(&conn, &id)?.is_none() {
+        return Ok(None);
+    }
+    let Some(home) = std::env::var_os("HOME") else { return Ok(None) };
+    let path = std::path::PathBuf::from(home)
+        .join("Library/Application Support/CXMail Outreach")
+        .join(format!("{id}.json"));
+    if !path.symlink_metadata().is_ok_and(|m| m.is_file() && m.len() <= 8_000_000) {
+        return Ok(None);
+    }
+    let data = std::fs::read_to_string(path).map_err(|_| AppError::General("Cannot read plan".into()))?;
+    let plan: db::campaigns::studio::Plan = serde_json::from_str(&data)
+        .map_err(|_| AppError::General("Invalid experiment file".into()))?;
+    Ok((plan.campaign_id == id).then_some(data))
 }

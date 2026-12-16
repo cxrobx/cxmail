@@ -10,7 +10,7 @@ export const SOFTEN_TONE = "softer and warmer, same meaning";
 
 /**
  * What a passage in RECEIVED mail gets instead of the rewrite chips: questions,
- * answered by the in-app Claude chat with the email loaded. Prove it relies on
+ * answered by the in-app Chat chat with the email loaded. Prove it relies on
  * the chat's mailbox and vault tools; it has no web access, so it must say
  * when the passage can't be checked from what it can read.
  */

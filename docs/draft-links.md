@@ -39,7 +39,7 @@ these when citing an email:
   message in CXMail on a Mac; `cxmail://thread/…` opens the conversation's newest
   message. Keyed on the Message-ID, so a UID change, a move or another Mac does
   not break it; the query values only pick the copy. Resolved by
-  `resolve_message_link` against that Mac's DB, like a draft link.
+  `resolve_message_id_link` against that Mac's DB, like a draft link.
 - For a Gmail-backed account, a Gmail web link to the exact message
   (`#search/rfc822msgid:` with `authuser` set to the account's address). That is
   the phone path.
@@ -52,15 +52,27 @@ uid) puts a message on screen on this Mac, as `open_draft` does for drafts.
 ## Proposed campaign copy
 
 In T3 use `https://<configured-host>/campaigns/<id>` with the existing campaign ID.
-The phone opens a read-only review of the prepared proposal. A browser can ask
+A link reads the proposal, frozen review or campaign progress. A browser can ask
 for confirmation. If automatic opening is blocked, tap **Open in CXMail** in Safari.
 Keep Tailscale connected. The public page cannot look up the campaign or read mail.
 
-Only the configured mini resolves `GET /api/campaign-plan?id=<id>`, with the same
+Only the configured mini resolves `GET /api/campaign-change?id=<id>`, with the same
 login checks as drafts. It joins the prepared file to the current pending recipients
-and two-step schedule in a read-only snapshot. No live templates or approval actions
-appear in this review. An updated campaign, changed recipients, in-flight delivery,
-already staged experiment, or missing or invalid file requires a fresh check on the Mac.
+and two-step schedule in a read-only snapshot. No live templates are substituted. If the approved sequence delivers a first email between
+refreshes, the phone omits that recipient once delivery is confirmed. Remaining
+recipients keep their original proposed messages. A send in progress temporarily
+blocks review. New or edited pending recipients, unexplained removals, campaign
+edits, or a missing or invalid file require a fresh check on the Mac.
+
+**Approve changes** shows a confirmation with the remaining work and timing.
+Cancel leaves the live sequence unchanged. **Approve & schedule** verifies the
+file and campaign snapshot under one writer lock. The new assignment and its
+approval commit together only when the rendered steps and list match the review.
+A conflict requires fresh review. If the response is lost, reload status before
+taking another action. The phone never replays a write.
+
+A paused plan from an older client still uses the frozen assignments, even if
+the file changes or is removed. An applied plan opens the progress dashboard.
 The phone reloads on foreground entry and pull to refresh. If a composer, chat,
 review or settings sheet is open, close it when ready and tap **Review proposed copy**.
 

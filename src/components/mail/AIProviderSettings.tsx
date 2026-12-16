@@ -194,7 +194,7 @@ export function WriterModelSection() {
     <div className="mt-4 border-t border-border-subtle pt-3">
       <div className="text-sm font-medium text-content">Draft writing (agent)</div>
       <div className="text-xs text-content-muted">
-        Model used when Claude delegates email writing to the on-device writer (Antigravity CLI).
+        Model Chat uses for drafts written on this device with Antigravity CLI.
         A per-call writer_model still overrides this.
       </div>
 

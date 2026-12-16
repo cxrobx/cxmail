@@ -142,7 +142,7 @@ pre.body{white-space:pre-wrap;overflow-wrap:anywhere;margin:0;padding:12px 16px;
 .msep{height:1px;background:var(--line);margin:6px 0}
 .toast{position:fixed;left:50%;bottom:calc(var(--tabbar-h) + var(--sab) + 24px);transform:translateX(-50%);z-index:40;background:var(--ink);color:var(--bg);padding:10px 16px;border-radius:999px;font-size:14px;max-width:calc(100% - 32px);display:none;text-align:center}
 .toast.show{display:block}
-/* ── Claude chat: floating bubble + full-screen panel ── */
+/* ── Chat: floating bubble + full-screen panel ── */
 .chatfab{position:fixed;z-index:16;right:calc(18px + env(safe-area-inset-right));bottom:calc(var(--tabbar-h) + var(--sab) + 26px);width:52px;height:52px;border-radius:999px;
   display:grid;place-items:center;color:#fff;background:var(--accent);box-shadow:var(--shadow)}
 .chatfab svg{width:24px;height:24px}
@@ -268,12 +268,12 @@ body.chatting{overflow:hidden}
   <div class="panel menu" id="menu"></div>
 </div>
 
-<button class="chatfab" id="chatfab" aria-label="Ask Claude"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"/></svg><span class="badge"></span></button>
+<button class="chatfab" id="chatfab" aria-label="Open Chat"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"/></svg><span class="badge"></span></button>
 
-<section class="chat" id="chat" role="dialog" aria-modal="true" aria-label="Claude chat">
+<section class="chat" id="chat" role="dialog" aria-modal="true" aria-label="Chat">
   <div class="chathead">
     <button id="chatClose" aria-label="Close chat">Done</button>
-    <div class="ttl"><b>Claude</b><span id="chatSub">Your mail, on the Mac mini</span></div>
+    <div class="ttl"><b>Chat</b><span id="chatSub">Your mail, on the Mac mini</span></div>
     <button id="chatNew" aria-label="New chat">New</button>
   </div>
   <div class="chatlog" id="chatlog"></div>

@@ -26,6 +26,46 @@
 use cxmail_lib::mcp::server::CxMailMcp;
 use rmcp::{transport::stdio, ServiceExt};
 
+// The companion authenticates the user. Mailbox writes go through the same
+// group validation and rule eligibility checks as the macOS UI.
+fn phone_feedback(path: &std::path::Path, history: bool) -> anyhow::Result<serde_json::Value> {
+    use cxmail_lib::db::needs_you::{feedback, MessageRef};
+    use std::io::Read;
+
+    #[derive(serde::Deserialize)]
+    #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+    enum Change {
+        Mark { members: Vec<MessageRef>, kind: feedback::Kind },
+        Restore { id: String },
+        Rule { account_id: String, sender: String, subject: String, decision: feedback::Decision },
+    }
+    if history {
+        let mut conn = cxmail_lib::open_mail_read_conn(path)?;
+        let snapshot = conn.transaction()?;
+        return Ok(serde_json::to_value(feedback::history(&snapshot)?)?);
+    }
+    let change: Change = serde_json::from_reader(std::io::stdin().lock().take(2_097_153))?;
+    // Never initialize or migrate a mailbox on behalf of a phone request.
+    let mut conn = rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    conn.busy_timeout(std::time::Duration::from_secs(5))?;
+    conn.pragma_update(None, "foreign_keys", true)?;
+    match change {
+        Change::Mark { members, kind } => {
+            let triage = cxmail_email::email::triage_gate::effective_mode().may_surface();
+            let id = feedback::record(&mut conn, &members, kind, triage)?;
+            return Ok(serde_json::json!({"ok":true, "id":id}));
+        }
+        Change::Restore { id } => {
+            let id = uuid::Uuid::parse_str(&id)?.to_string();
+            feedback::restore(&conn, &id)?;
+        }
+        Change::Rule { account_id, sender, subject, decision } => {
+            feedback::decide(&mut conn, &account_id, &sender, &subject, decision)?;
+        }
+    }
+    Ok(serde_json::json!({"ok":true}))
+}
+
 fn voice_export(db_path: &std::path::Path, output: &std::path::Path) -> anyhow::Result<()> {
     use cxmail_lib::db::{schema, voice_origins};
     use std::io::{BufWriter, Write};
@@ -130,6 +170,19 @@ async fn main() -> anyhow::Result<()> {
         return cxmail_mcp::risk_eval::run(&db_path).await;
     }
 
+    if args.len() == 3 && args[1] == "remote"
+        && matches!(args[2].as_str(), "needs-you-history" | "needs-you-feedback")
+    {
+        match phone_feedback(&db_path, args[2] == "needs-you-history") {
+            Ok(data) => println!("{data}"),
+            Err(_) => {
+                println!("{}", serde_json::json!({"error":"Could not update Needs You. Refresh and try again."}));
+                std::process::exit(1);
+            }
+        }
+        return Ok(());
+    }
+
     // The phone's queue and mail answers share the desktop's read-only paths.
     if args.len() == 3 && args[1] == "remote" && args[2] == "needs-you" {
         let result = cxmail_lib::open_mail_read_conn(&db_path).and_then(|conn| {
@@ -226,6 +279,8 @@ async fn main() -> anyhow::Result<()> {
     if args.len() == 3 && args[1] == "remote" && args[2] == "build-info" {
         use cxmail_lib::secrets::require_client_id;
         println!("{}", serde_json::json!({
+            "campaign_stage": true,
+            "campaign_changes": true,
             "google_oauth": require_client_id("gmail").is_ok(),
             "outlook_oauth": require_client_id("outlook").is_ok(),
         }));
@@ -257,8 +312,12 @@ async fn main() -> anyhow::Result<()> {
         return Ok(());
     }
 
-    // Signature lookup is read-only even during startup.
-    if args.get(1).map(String::as_str) == Some("remote") && args.get(2).map(String::as_str) == Some("compose-identity") {
+    // These reads must stay read-only even during startup. Staging's only
+    // write is its guarded transaction, so it also skips startup migrations.
+    if args.get(1).map(String::as_str) == Some("remote") && (matches!(
+        args.get(2).map(String::as_str),
+        Some("compose-identity" | "campaign-preview" | "campaign-stage" | "campaign-change-preview")
+    ) || args[2..] == ["campaign-approve", "--changes"]) {
         let (code, out) = run_remote(&db_path.to_string_lossy(), &args[2..]).await;
         println!("{out}");
         std::process::exit(code);
@@ -674,6 +733,15 @@ async fn run_remote(db_path: &str, args: &[String]) -> (i32, String) {
             },
             None => err("uid must be a number".into()),
         },
+        Some("cancel-desktop-schedule") if args.len() == 3 => {
+            let Some(id) = args[1].parse::<i64>().ok().filter(|n| *n > 0) else {
+                return err("Invalid schedule ID".into());
+            };
+            match cxmail_mcp::outbox::cancel(db_path, id, &args[2]) {
+                Ok(()) => (0, serde_json::json!({"ok":true}).to_string()),
+                Err(e) => err(e.to_string()),
+            }
+        }
         // Agent-proposed scheduled sends: human review and decision only
         // (specs/scheduled-send-proposals.md). The MCP can propose; it has no
         // tool that reaches these.
@@ -753,8 +821,23 @@ async fn run_remote(db_path: &str, args: &[String]) -> (i32, String) {
                 Err(e) => err(e.to_string()),
             }
         }
-        Some("campaign-approve") if args.len() == 4 => {
-            match cxmail_lib::mcp_remote_campaigns::approve(db_path, &args[1], &args[2], &args[3]) {
+        Some(cmd @ ("campaign-stage" | "campaign-change-preview" | "campaign-approve"))
+            if (cmd != "campaign-approve" && args.len() == 1) || args == ["campaign-approve", "--changes"] => {
+            use cxmail_lib::mcp_remote_campaigns as campaigns;
+            let input = std::io::stdin().lock();
+            let result = match cmd {
+                "campaign-change-preview" => campaigns::preview_proposal(db_path, input),
+                "campaign-approve" => campaigns::approve_proposal(db_path, input),
+                _ => campaigns::stage_proposal(db_path, input),
+            };
+            match result {
+                Ok(receipt) => (0, receipt.to_string()),
+                Err(cxmail_lib::error::AppError::General(_)) => err("stage_conflict".into()),
+                Err(_) => err("stage_unconfirmed".into()),
+            }
+        }
+        Some("campaign-approve") if matches!(args.len(), 4 | 5) => {
+            match cxmail_lib::mcp_remote_campaigns::approve(db_path, &args[1], &args[2], &args[3], args.get(4).map(String::as_str)) {
                 Ok(a) => (0, serde_json::to_string(&a).unwrap_or_default()),
                 Err(e) => err(e.to_string()),
             }

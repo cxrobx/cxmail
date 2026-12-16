@@ -1,3 +1,6 @@
+import { groupInboxIds } from "@/lib/searchScope";
+import { uidsForThreadAction } from "@/lib/threadActions";
+import { inVisibleList } from "@/hooks/useVisibleRows";
 import { useRef, useCallback, useEffect, useState, useMemo } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { messageSelectionKey, useMailStore } from "@/stores/mailStore";
@@ -53,7 +56,7 @@ const DENSITY_HEIGHTS: Record<DensityMode, { header: number; message: number }> 
 
 export default function MessageList() {
   const parentRef = useRef<HTMLDivElement>(null);
-  const lastClickedIndexRef = useRef<number | null>(null);
+  const rangeAnchor = useRef<string | null>(null);
   const latestLoadRequestRef = useRef(0);
   const density = useUIStore((s) => s.density);
   const heights = DENSITY_HEIGHTS[density];
@@ -62,6 +65,7 @@ export default function MessageList() {
     selectedFolder,
     selectedMessageUid,
     selectedMessageAccountId,
+    selectedMessageFolder,
     selectedMessageUids,
     isUnifiedInbox,
     specialView,
@@ -148,11 +152,11 @@ export default function MessageList() {
   // Derive account IDs for the selected account group
   const accountGroupIds = useMemo(() => {
     if (!selectedAccountGroup) return [];
-    return accounts.filter((a) => a.group_name === selectedAccountGroup).map((a) => a.id);
+    return groupInboxIds(accounts,selectedAccountGroup);
   }, [selectedAccountGroup, accounts]);
 
   // Stable string for dependency arrays (avoids false triggers from array identity)
-  const accountGroupKey = accountGroupIds.join(",");
+  const accountGroupKey = JSON.stringify([selectedAccountGroup, accountGroupIds]);
 
   const [hasMore, setHasMore] = useState(false);
   const [page, setPage] = useState(0);
@@ -165,7 +169,7 @@ export default function MessageList() {
     setSearchLoadingMore(false);
   }, [searchQuery]);
   const [loadError, setLoadError] = useState<string | null>(null);
-  // Transient highlight key for a row Claude just changed (matches dateGroups'
+  // Transient highlight key for a row Chat just changed (matches dateGroups'
   // `msg-${account_id}-${uid}` item key). Cleared after the flash animation.
   const [recentlyChangedKey, setRecentlyChangedKey] = useState<string | null>(null);
   const flashTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -176,8 +180,8 @@ export default function MessageList() {
     (newMessages: typeof messages, append: boolean) => {
       const current = useMailStore.getState().messages;
       if (append) {
-        const existingKeys = new Set(current.map(m => `${m.account_id}-${m.uid}`));
-        const filtered = newMessages.filter(m => !existingKeys.has(`${m.account_id}-${m.uid}`));
+        const existingKeys = new Set(current.map(m => messageSelectionKey(m.account_id, m.uid, m.folder_name)));
+        const filtered = newMessages.filter(m => !existingKeys.has(messageSelectionKey(m.account_id, m.uid, m.folder_name)));
         setMessages([...current, ...filtered]);
         return;
       }
@@ -187,6 +191,13 @@ export default function MessageList() {
         current.every(
           (m, i) =>
             m.uid === newMessages[i].uid &&
+            m.account_id === newMessages[i].account_id &&
+            m.folder_name === newMessages[i].folder_name &&
+            m.subject === newMessages[i].subject &&
+            m.snippet === newMessages[i].snippet &&
+            m.thread_has_unread === newMessages[i].thread_has_unread &&
+            m.thread_root_id === newMessages[i].thread_root_id &&
+            m.thread_draft_count === newMessages[i].thread_draft_count &&
             m.is_read === newMessages[i].is_read &&
             m.is_flagged === newMessages[i].is_flagged &&
             m.is_pinned === newMessages[i].is_pinned &&
@@ -247,7 +258,14 @@ export default function MessageList() {
       }
       if (isUnifiedInbox) {
         try {
-          const ids = accountGroupIds.length > 0 ? accountGroupIds : undefined;
+          // An empty group must not widen to the unified inbox.
+          if (selectedAccountGroup && accountGroupIds.length === 0) {
+            smartSetMessages([], false);
+            setHasMore(false);
+            setPage(0);
+            return;
+          }
+          const ids = selectedAccountGroup ? accountGroupIds : undefined;
           const result = await withTimeout(api.messages.fetchUnifiedInbox(pageNum, pageSize, selectedCategory, ids, filterUnread));
           if (!isLatestRequest()) return;
           smartSetMessages(result.messages, pageNum !== 0);
@@ -291,7 +309,7 @@ export default function MessageList() {
         }
       }
     },
-    [selectedAccountId, selectedFolder, isUnifiedInbox, selectedCategory, selectedGroupId, accountGroupIds, filterUnread, smartSetMessages, setLoading]
+    [selectedAccountId, selectedFolder, isUnifiedInbox, selectedCategory, selectedGroupId, selectedAccountGroup, accountGroupIds, filterUnread, smartSetMessages, setLoading]
   );
 
   // Load messages from DB on folder/account/group switch
@@ -331,7 +349,7 @@ export default function MessageList() {
     };
   }, [selectedAccountId, selectedFolder, isUnifiedInbox, selectedCategory, selectedGroupId, accountGroupKey, filterUnread, loadMessages]);
 
-  // Briefly flash the row Claude just created/updated/flagged. Move/archive/delete
+  // Briefly flash the row Chat just created/updated/flagged. Move/archive/delete
   // remove the row from the list, so the toast alone communicates those.
   useEffect(() => {
     const handler = (e: Event) => {
@@ -348,18 +366,14 @@ export default function MessageList() {
     };
   }, []);
 
-  const visibleMessages = useMemo(() => {
-    let list = messages;
-    if (filterUnread) list = list.filter((m) => !m.is_read);
-    if (pendingMessageActionKeys.size > 0) {
-      list = list.filter((m) => {
-        const aid = m.account_id ?? selectedAccountId;
-        const fld = m.folder_name ?? selectedFolder ?? "INBOX";
-        return !pendingMessageActionKeys.has(messageSelectionKey(aid, m.uid, fld));
-      });
-    }
-    return list;
-  }, [messages, filterUnread, pendingMessageActionKeys, selectedAccountId, selectedFolder]);
+  const visibleMessages = useMemo(() => inVisibleList(selectedAccountGroup
+    ? messages.filter(row=>row.account_id && accountGroupIds.includes(row.account_id)) : messages,
+    { selectedAccountId, selectedFolder, pendingMessageActionKeys }, filterUnread),
+    [messages, filterUnread, pendingMessageActionKeys, selectedAccountId, selectedFolder, selectedAccountGroup, accountGroupIds]);
+  useEffect(() => {
+    rangeAnchor.current = null;
+    useMailStore.getState().clearMultiSelect();
+  }, [selectedAccountId, selectedFolder, selectedAccountGroup, isUnifiedInbox, selectedGroupId, selectedCategory, filterUnread, searchQuery, specialView]);
 
   const handleSwipeArchive = useCallback(
     (message: MessageSummary) => {
@@ -371,21 +385,22 @@ export default function MessageList() {
   );
 
   const handleSwipeToggleRead = useCallback(
-    (message: MessageSummary) => {
+    async (message: MessageSummary) => {
       const aid = message.account_id ?? selectedAccountId;
       const fld = message.folder_name ?? selectedFolder ?? "INBOX";
       if (!aid) return;
-      const isCurrentlyUnread = !message.is_read || message.thread_has_unread;
-      if (isCurrentlyUnread) {
-        markMessageRead(message.uid, aid);
-        api.messages
-          .markRead(aid, fld, [message.uid])
-          .catch((err) => console.error("[swipe-toggle-read] markRead failed", err));
-      } else {
-        markMessageUnread(message.uid, aid);
-        api.messages
-          .markUnread(aid, fld, [message.uid])
-          .catch((err) => console.error("[swipe-toggle-read] markUnread failed", err));
+      const markRead = !message.is_read || message.thread_has_unread;
+      const uids = await uidsForThreadAction(message, aid, fld);
+      try {
+        if (markRead) {
+          await api.messages.markRead(aid, fld, uids);
+          markMessageRead(message.uid, aid, fld);
+        } else {
+          await api.messages.markUnread(aid, fld, uids);
+          markMessageUnread(message.uid, aid, fld);
+        }
+      } catch {
+        useUIStore.getState().addToast({type: "error", message: "Couldn’t save the read status. Try again."});
       }
     },
     [selectedAccountId, selectedFolder, markMessageRead, markMessageUnread],
@@ -393,15 +408,16 @@ export default function MessageList() {
 
   // Build a flat index of only message items for shift-click range calculation
   const displayItems = useMemo(() => groupMessagesByDate(visibleMessages), [visibleMessages]);
+  const ordered = useMemo(() => displayItems.flatMap(item => item.type === "message" ? [item.message] : []), [displayItems]);
   const messageIndices = useMemo(() => {
     const map = new Map<string, number>();
-    messages.forEach((m, i) => {
+    ordered.forEach((m, i) => {
       const accountId = m.account_id ?? selectedAccountId;
       const folder = m.folder_name ?? selectedFolder ?? "INBOX";
       map.set(messageSelectionKey(accountId, m.uid, folder), i);
     });
     return map;
-  }, [messages, selectedAccountId, selectedFolder]);
+  }, [ordered, selectedAccountId, selectedFolder]);
 
   const handleMessageClick = useCallback(
     (message: (typeof messages)[0], e: React.MouseEvent) => {
@@ -410,13 +426,14 @@ export default function MessageList() {
       const clickedMsgIndex = messageIndices.get(messageSelectionKey(messageAccountId, message.uid, messageFolder));
       if (clickedMsgIndex === undefined) return;
 
-      if (e.shiftKey && lastClickedIndexRef.current !== null) {
+      const anchor = rangeAnchor.current ? messageIndices.get(rangeAnchor.current) : undefined;
+      if (e.shiftKey && anchor !== undefined) {
         // Shift-click: select range from anchor to clicked
-        const from = Math.min(lastClickedIndexRef.current, clickedMsgIndex);
-        const to = Math.max(lastClickedIndexRef.current, clickedMsgIndex);
+        const from = Math.min(anchor, clickedMsgIndex);
+        const to = Math.max(anchor, clickedMsgIndex);
         const uids = new Set<string>();
         for (let i = from; i <= to; i++) {
-          const candidate = messages[i];
+          const candidate = ordered[i];
           const candidateAccountId = candidate.account_id ?? selectedAccountId;
           const candidateFolder = candidate.folder_name ?? selectedFolder ?? "INBOX";
           if (candidateAccountId === messageAccountId && candidateFolder === messageFolder) {
@@ -427,17 +444,17 @@ export default function MessageList() {
       } else {
         // Normal click: single select, clear multi-select
         const clickAccountId = message.account_id ?? selectedAccountId;
-        const folder = selectedFolder;
+        const folder = messageFolder;
         if (clickAccountId && folder && isDraftFolder(clickAccountId, folder)) {
-          lastClickedIndexRef.current = clickedMsgIndex;
+          rangeAnchor.current = messageSelectionKey(messageAccountId, message.uid, messageFolder);
           void openDraftForEdit(clickAccountId, folder, message.uid);
           return;
         }
-        setSelectedMessage(message.uid, message.account_id);
-        lastClickedIndexRef.current = clickedMsgIndex;
+        setSelectedMessage(message.uid, messageAccountId, messageFolder);
+        rangeAnchor.current = messageSelectionKey(messageAccountId, message.uid, messageFolder);
       }
     },
-    [messages, messageIndices, setSelectedMessage, setMultiSelect, selectedAccountId, selectedFolder, isDraftFolder]
+    [ordered, messageIndices, setSelectedMessage, setMultiSelect, selectedAccountId, selectedFolder, isDraftFolder]
   );
 
   const virtualizer = useVirtualizer({
@@ -454,7 +471,15 @@ export default function MessageList() {
   useEffect(() => {
     if (!searchQuery) return;
     selectedResultRef.current?.scrollIntoView({ block: "nearest" });
-  }, [searchQuery, selectedMessageUid, selectedMessageAccountId]);
+  }, [searchQuery, selectedMessageUid, selectedMessageAccountId, selectedMessageFolder]);
+  useEffect(() => {
+    if (specialView || searchQuery || !selectedMessageUid) return;
+    const index = displayItems.findIndex(item => item.type === "message" &&
+      item.message.uid === selectedMessageUid &&
+      (!selectedMessageAccountId || (item.message.account_id ?? selectedAccountId) === selectedMessageAccountId) &&
+      (!selectedMessageFolder || (item.message.folder_name ?? selectedFolder ?? "INBOX") === selectedMessageFolder));
+    if (index >= 0) virtualizer.scrollToIndex(index, { align: "auto" });
+  }, [specialView, searchQuery, selectedMessageUid, selectedMessageAccountId, selectedMessageFolder, selectedAccountId, selectedFolder, displayItems, virtualizer]);
 
   // Search results view
   if (searchQuery) {
@@ -567,7 +592,8 @@ export default function MessageList() {
           {searchResults.map((r) => {
             const isSelected =
               selectedMessageUid === r.uid &&
-              (selectedMessageAccountId === null || selectedMessageAccountId === r.account_id);
+              (selectedMessageAccountId === null || selectedMessageAccountId === r.account_id) &&
+              (selectedMessageFolder === null || selectedMessageFolder === r.folder_name);
             const asMessage: MessageSummary = {
               uid: r.uid,
               account_id: r.account_id,
@@ -669,12 +695,22 @@ export default function MessageList() {
     );
   }
 
-  if (isLoading && messages.length === 0) {
-    return <LoadingSpinner className="h-full" />;
+  const showCategoryTabs = selectedGroupId === null && (isUnifiedInbox || selectedFolder === "INBOX");
+  const filters = <CategoryTabs categories={showCategoryTabs} />;
+  const reset = (filterUnread || (showCategoryTabs && selectedCategory)) &&
+    <button className="mx-auto rounded-md px-3 py-1.5 text-xs font-medium text-accent hover:bg-surface"
+      onClick={() => {
+        const state = useMailStore.getState();
+        if (state.filterUnread) state.toggleFilterUnread();
+        if (showCategoryTabs && selectedCategory) state.setSelectedCategory(null);
+      }}>Clear filters</button>;
+
+  if (isLoading && visibleMessages.length === 0) {
+    return <>{filters}<LoadingSpinner className="flex-1" /></>;
   }
 
-  if (loadError && messages.length === 0) {
-    return (
+  if (loadError && visibleMessages.length === 0) {
+    return (<>{filters}{reset}
       <div className="flex h-full flex-col items-center justify-center gap-3 text-content-secondary">
         <AlertCircle className="h-8 w-8 text-content-muted" />
         <p className="text-sm font-medium">Unable to load messages</p>
@@ -689,7 +725,7 @@ export default function MessageList() {
         >
           Retry
         </button>
-      </div>
+      </div></>
     );
   }
 
@@ -697,7 +733,7 @@ export default function MessageList() {
     ? inboxGroups.find((g) => g.id === selectedGroupId)
     : null;
 
-  if (messages.length === 0) {
+  if (visibleMessages.length === 0) {
     const title = filterUnread ? "No unread messages" : "No messages";
     const description = filterUnread
       ? (activeGroup
@@ -710,14 +746,14 @@ export default function MessageList() {
           : selectedAccountGroup
             ? `No messages in "${selectedAccountGroup}"`
             : "This folder is empty");
-    return <EmptyState icon={Inbox} title={title} description={description} />;
+    return <>{filters}{reset}<EmptyState icon={Inbox} title={title} description={description} /></>;
   }
 
-  const showCategoryTabs = !activeGroup && (isUnifiedInbox || selectedFolder === "INBOX");
+
 
   return (
     <div className="flex h-full flex-col">
-      {showCategoryTabs && <CategoryTabs />}
+      {filters}
       {activeGroup && (
         <div className="flex items-center gap-2 border-b border-border-subtle px-3 py-1.5">
           <div className="h-2 w-2 rounded-full" style={{ backgroundColor: activeGroup.color }} />
@@ -768,7 +804,7 @@ export default function MessageList() {
                   <MessageListItem
                     message={item.message}
                     flash={item.key === recentlyChangedKey}
-                    isSelected={selectedMessageUid === item.message.uid && (!selectedMessageAccountId || selectedMessageAccountId === item.message.account_id)}
+                    isSelected={selectedMessageUid === item.message.uid && (!selectedMessageAccountId || selectedMessageAccountId === (item.message.account_id ?? selectedAccountId)) && (!selectedMessageFolder || selectedMessageFolder === (item.message.folder_name ?? selectedFolder ?? "INBOX"))}
                     isMultiSelected={selectedMessageUids.has(
                       messageSelectionKey(
                         item.message.account_id ?? selectedAccountId,

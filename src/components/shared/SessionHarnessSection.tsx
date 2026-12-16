@@ -5,7 +5,7 @@ import { cn } from "@/lib/utils";
 
 const OPTIONS: { value: SessionHarness; hint: string }[] = [
   { value: "t3", hint: "A T3 Code thread. On the phone, opens the thread in T3." },
-  { value: "herdr", hint: "A new Herdr tab running Claude Code. On the phone, opens Rex." },
+  { value: "herdr", hint: "A new Herdr session. On the phone, opens Rex." },
   { value: "ghostty", hint: "A Ghostty window on this Mac. The phone uses Herdr instead." },
 ];
 

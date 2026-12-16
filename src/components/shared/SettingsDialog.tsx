@@ -1,3 +1,8 @@
+import { useMailPreferences } from "@/stores/mailPreferences";
+import RulesManager from "@/components/mail/RulesManager";
+import { useModalFocus } from "@/hooks/useModalFocus";
+import NeedsYouSettings from "./NeedsYouSettings";
+import WritingVoice from "./WritingVoice";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Gem, Mail, Monitor, Moon, Sun, X } from "lucide-react";
 import { cn } from "@/lib/utils";
@@ -52,9 +57,54 @@ const DENSITIES: { value: DensityMode; label: string }[] = [
  * in `globals.css`: at high transparency a translucent settings panel over a
  * translucent window is two sheets of glass and no readable text.
  */
+const sections = [
+  ["Appearance", "theme density transparency glass color vault onyx reader"],
+  ["General", "menu bar notifications alerts launch undo send reader delivery start inbox tabs accounts groups individual"],
+  ["Accounts", "sender alias send as signatures"],
+  ["Writing voice", "learning samples exclusions profile rules"],
+  ["Mail intelligence", "ai triage search suggestions replies embeddings"],
+  ["Campaigns", "approvals outreach sequences"],
+  ["Integrations", "session harness terminal herdr"],
+  ["Mail rules", "automation exceptions snooze dry run undo history"],
+  ["Needs You", "feedback not important false positive suggestions marks alerts rules restore"],
+] as const;
+
 export default function SettingsDialog() {
   const open = useUIStore((s) => s.settingsOpen);
   const setOpen = useUIStore((s) => s.setSettingsOpen);
+  const dialog = useRef<HTMLDivElement>(null);
+  const [rules, setRules] = useState(false);
+  const [query, setQuery] = useState("");
+  const [chosen, setChosen] = useState(0);
+  const [voiceAccount, setVoiceAccount] = useState<string>();
+  useModalFocus(dialog, open && !rules);
+  useEffect(() => {
+    const showVoice = (event: Event) => {
+      setVoiceAccount((event as CustomEvent<string>).detail);
+      setQuery("");
+      setChosen(3);
+    };
+    const showNeedsYou = () => {
+      setQuery("");
+      setChosen(8);
+    };
+    window.addEventListener("cxmail:voice-settings", showVoice);
+    window.addEventListener("cxmail:needs-you-settings", showNeedsYou);
+    return () => {
+      window.removeEventListener("cxmail:voice-settings", showVoice);
+      window.removeEventListener("cxmail:needs-you-settings", showNeedsYou);
+    };
+  }, []);
+  useEffect(() => {
+    if (!open) { setQuery(""); setVoiceAccount(undefined); setChosen(0); }
+  }, [open]);
+  const matches = sections.map(([name, terms], i) => ({name, terms, i}))
+    .filter(({name, terms}) => query.trim().toLowerCase().split(/\s+/).every(word => (name.toLowerCase()+" "+terms).includes(word)));
+  const active = matches.some(m => m.i === chosen) ? chosen : matches[0]?.i;
+  const inboxTabs=useMailPreferences(s=>s.inboxTabs);
+  const start=useMailPreferences(s=>s.start);
+  const reader=useMailPreferences(s=>s.reader);
+  const undo=useUIStore(s=>s.undoSendDelaySeconds);
   const theme = useUIStore((s) => s.theme);
   const setTheme = useUIStore((s) => s.setTheme);
   const density = useUIStore((s) => s.density);
@@ -106,14 +156,14 @@ export default function SettingsDialog() {
   useEffect(() => {
     if (!open) return;
     const handleKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
+      if (e.key === "Escape" && !rules && !e.defaultPrevented) {
         e.preventDefault();
         setOpen(false);
       }
     };
     window.addEventListener("keydown", handleKey);
     return () => window.removeEventListener("keydown", handleKey);
-  }, [open, setOpen]);
+  }, [open, setOpen, rules]);
 
   if (!open) return null;
 
@@ -144,14 +194,17 @@ export default function SettingsDialog() {
     );
 
   return (
+    <>
+    {rules && <RulesManager onClose={() => setRules(false)} />}
     <div
+      hidden={rules}
       className="fixed inset-0 z-[100] flex items-start justify-center pt-[10vh]"
       onClick={() => setOpen(false)}
     >
       <div
-        role="dialog"
+        ref={dialog} aria-modal="true" tabIndex={-1} role="dialog"
         aria-label="Settings"
-        className="flex max-h-[80vh] w-[420px] flex-col overflow-hidden rounded-xl border border-border bg-base-solid shadow-2xl"
+        className="flex h-[650px] max-h-[80vh] w-[min(744px,94vw)] flex-col overflow-hidden rounded-xl border border-border bg-base-solid shadow-2xl"
         style={{ transform: `translate(${offset.x}px, ${offset.y}px)` }}
         onClick={(e) => e.stopPropagation()}
       >
@@ -169,9 +222,18 @@ export default function SettingsDialog() {
           </button>
         </div>
 
-        <div className="flex-1 space-y-5 overflow-y-auto p-4">
-          <MenuBarSection />
-          <NotificationsSection />
+        <div className="flex min-h-0 flex-1">
+          <nav aria-label="Settings sections" className="w-48 shrink-0 space-y-1 overflow-auto border-r border-border-subtle bg-surface p-2.5">
+            <input data-initial-focus aria-label="Search settings" type="search" value={query}
+              onChange={e => setQuery(e.target.value)} placeholder="Search settings"
+              className="mb-2 w-full rounded-md border border-border bg-base-solid px-2 py-1.5 text-xs text-content"/>
+            {matches.map(({name,i}) => <button key={name} aria-pressed={active===i} onClick={()=>setChosen(i)}
+              className={cn("block w-full rounded-md px-2.5 py-2 text-left text-xs font-medium",
+                active === i ? "bg-accent/15 text-accent" : "text-content-secondary hover:bg-elevated")}>{name}</button>)}
+          </nav>
+          <div className="min-w-0 flex-1 overflow-y-auto p-5">
+          {active === undefined && <p className="text-sm text-content-secondary">No matching settings</p>}
+          <div hidden={active !== 0} className="space-y-5">
           <section>
             <h3 className="mb-2 text-xs font-medium uppercase tracking-wider text-content-muted">
               Theme
@@ -312,20 +374,49 @@ export default function SettingsDialog() {
             </p>
           </section>
 
-          <SessionHarnessSection />
-
-          <HerdrHostSection />
-
-          <SendAsSection />
-
-          <SignaturesSection />
-
-          <CampaignsSection />
-
-          <TriageSection />
-          <IntelligenceSection />
+          </div>
+          <div hidden={active !== 1} className="space-y-5">
+            <section className="space-y-3 text-sm text-content-secondary">
+              <h3 className="font-medium text-content">Reader & delivery</h3>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span id="inbox-tabs-label">Inbox tabs</span>
+                <div role="group" aria-labelledby="inbox-tabs-label" className="flex rounded-lg bg-surface p-0.5 text-xs">
+                  {(["groups","accounts"] as const).map(mode=><button key={mode} type="button"
+                    aria-pressed={inboxTabs===mode}
+                    className="rounded-md px-2 py-1.5 hover:text-content aria-pressed:bg-elevated aria-pressed:text-content aria-pressed:shadow-sm"
+                    onClick={()=>useMailPreferences.setState({inboxTabs:mode})}>
+                    {mode==="groups"?"Mail groups":"Individual accounts"}
+                  </button>)}
+                </div>
+              </div>
+              <label className="flex items-center justify-between gap-2">Open at launch
+                <select className="rounded bg-surface p-1" value={start} onChange={e=>useMailPreferences.setState({start:e.target.value==="inbox"?"inbox":"needs_you"})}>
+                  <option value="inbox">All Inboxes</option><option value="needs_you">Needs You</option>
+                </select>
+              </label>
+              <label className="flex items-center justify-between gap-2">Reading tools
+                <select className="rounded bg-surface p-1" value={reader} onChange={e=>useMailPreferences.setState({reader:e.target.value==="expanded"?"expanded":"contextual"})}>
+                  <option value="contextual">Contextual</option><option value="expanded">Expanded</option>
+                </select>
+              </label>
+              <label className="flex items-center justify-between gap-2">Undo Send
+                <select className="rounded bg-surface p-1" value={undo} onChange={e=>useUIStore.getState().setUndoSendDelay(Number(e.target.value))}>
+                  {[...new Set([0,5,10,15,30,undo])].sort((a,b)=>a-b).map(t=><option key={t} value={t}>{t?t+" seconds":"Off"}</option>)}
+                </select>
+              </label>
+            </section>
+            <MenuBarSection /><NotificationsSection /></div>
+          <div hidden={active !== 2} className="space-y-5"><SendAsSection /><SignaturesSection /></div>
+          {active === 3 && <WritingVoice initialAccount={voiceAccount} />}
+          <div hidden={active !== 4} className="space-y-5"><TriageSection /><IntelligenceSection /></div>
+          <div hidden={active !== 5}><CampaignsSection /></div>
+          {active === 8 && <NeedsYouSettings />}
+          {active === 7 && <button className="text-sm text-accent" onClick={() => setRules(true)}>Review mail rules</button>}
+          <div hidden={active !== 6} className="space-y-5"><SessionHarnessSection /><HerdrHostSection /></div>
+          </div>
         </div>
       </div>
     </div>
+    </>
   );
 }

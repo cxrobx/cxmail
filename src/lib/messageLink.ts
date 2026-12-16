@@ -13,7 +13,10 @@ import { useMailStore } from "@/stores/mailStore";
  * agent read; none of them is required. A thread link opens the newest message
  * of the conversation; the reading pane shows the rest.
  *
- * Resolved by the `resolve_message_link` command against this Mac's DB.
+ * Resolved by the `resolve_message_id_link` command against this Mac's DB.
+ * Not to be confused with `cxmail://message/<row id>/<sha256>` (Needs You's
+ * single-Mac link, resolved by `resolve_message_link`); AppLayout checks that
+ * exact form first, and `parseMessageLink` rejects it (no "@", two segments).
  */
 export type MessageLink = {
   kind: "message" | "thread";
@@ -75,7 +78,7 @@ export function showMessage(accountId: string, folder: string, uid: number): voi
 export async function openMessageLink(link: MessageLink): Promise<boolean> {
   for (let attempt = 0; attempt < ATTEMPTS; attempt++) {
     if (attempt > 0) await new Promise((r) => setTimeout(r, RETRY_MS));
-    const loc = await api.messages.resolveMessageLink(link);
+    const loc = await api.messages.resolveMessageIdLink(link);
     if (loc) {
       showMessage(loc.account_id, loc.folder, loc.uid);
       return true;

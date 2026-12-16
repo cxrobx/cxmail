@@ -32,7 +32,8 @@ export interface CampaignRecipient {
   slots: Record<string, string>;
   status: RecipientStatus | string;
   exclude_reason: string | null;
-  current_step: number;
+  current_step?: number;
+  steps_sent?: number;
   approved_at: string | null;
   reply_account_id: string | null;
   reply_folder_name: string | null;
@@ -124,7 +125,23 @@ export interface CampaignSummary {
   scheduled?: boolean;
 }
 
+export interface CampaignReplyContext {
+  account: string;
+  folder: string;
+  uid: number;
+  message_id: string | null;
+  from_email: string;
+  subject: string;
+  date: string;
+  text: string;
+  status: "replied" | "unsubscribed";
+  can_reply: boolean;
+  direct: boolean;
+  step: {position: number; subject: string; text: string | null; sent_at: string} | null;
+}
+
 export interface CampaignDetail {
+  performance?: Performance;
   summary: CampaignSummary;
   steps: CampaignStep[];
   recipients: CampaignRecipient[];
@@ -165,6 +182,7 @@ export interface ExclusionGroup {
 }
 
 export interface CampaignPreview {
+  forecast?: SendForecast;
   campaign_id: string;
   campaign_name: string;
   status: string;
@@ -252,4 +270,35 @@ export interface AddRecipientsResult {
   excluded: { email: string; reason: string }[];
   triggered_reapproval: boolean;
   list_sha256: string;
+}
+
+export interface SendForecast {
+  remaining: number;
+  before_expiry: number;
+  finish: string | null;
+  expiry: string;
+  sharing: number;
+  scheduled: number;
+  grouped: number;
+  next: string | null;
+}
+export interface ExperimentPlan {
+  campaign_id: string;
+  sender_name: string;
+  assignments: Record<string, {
+    variant: string;
+    subject: string;
+    opener: string;
+    followup: string;
+    timezone: string;
+    district: string | null;
+  }>;
+}
+export interface Performance {
+  variants: Record<string, Record<string, number>>;
+  replies: Record<string, string>;
+  outcomes: Record<string, string[]>;
+  assignments: Record<string, string>;
+  health: string | null;
+  forecast: SendForecast;
 }

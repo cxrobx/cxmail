@@ -6,6 +6,8 @@
 //! `cxmail_lib::mcp::server`, which the app re-exports.
 
 pub mod mcp;
+/// Human-only desktop Outbox controls for CXMail Remote.
+pub mod outbox;
 /// Send a reviewed draft for CXMail Remote. Deliberately not an MCP tool.
 pub mod remote_send;
 /// Human-only campaign review & control for CXMail Remote. Deliberately not MCP tools.

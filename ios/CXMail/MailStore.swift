@@ -36,6 +36,9 @@ final class MailStore {
     var tab: MailTab = .inbox
     var category = "primary"
     var needsLane: NeedsYouLane = .needsResponse
+    var needsBusy = false
+    var needsUndo: NeedsUndo?
+    var showNeedsSettings = false
     var account = ""
     var searchText = ""
     var searchSender = ""
@@ -104,8 +107,15 @@ final class MailStore {
     var composer: LocalDraft?
     /// The Proposed Reply being written for the composer with this draft id.
     var proposedReply: ProposedReplyState?
-    var recoveredDraft: LocalDraft?
-    var recoveredEdits: [String: LocalDraft] = [:]
+    private(set) var localDrafts: [LocalDraft] = []
+    private var shelfUnavailable = false
+    var recoveredDraft: LocalDraft? { localDrafts.first { $0.revision == nil } }
+    var visibleLocalDrafts: [LocalDraft] {
+        account.isEmpty ? localDrafts : localDrafts.filter { $0.account == account }
+    }
+    func edit(for preview: DraftPreview) -> LocalDraft? {
+        localDrafts.first { $0.revision?.ref == preview.ref && $0.revision?.digest == preview.digest }
+    }
     var draftLinkRequest = 0
     var pendingDraftLink: String?
     var draftLinkError: String?
@@ -148,8 +158,11 @@ final class MailStore {
         snapshot.migrateListKeys()
         // The first remote protocol could cache MCP metadata as body text.
         cache.remove("mail.json")
-        recoveredDraft = cache.load("draft.json")
-        recoveredEdits = cache.load("draft-edits.json") ?? [:]
+        do { localDrafts = try cache.loadShelf() }
+        catch {
+            shelfUnavailable = true
+            self.error = "Couldn’t open drafts on this iPhone. Your saved copies haven’t been changed."
+        }
         rows = snapshot.lists[listKey] ?? []
         expandedAccountFoldersKey = Self.accountFolderStorageKey(fixture: api.fixture)
         expandedAccountFolders = Set(UserDefaults.standard.stringArray(forKey: expandedAccountFoldersKey) ?? [])
@@ -172,8 +185,8 @@ final class MailStore {
             // Herdr returns `rex://`, which opens Rex, where the new tab waits.
             if let link = Self.sessionURL(from: data), await UIApplication.shared.open(link) { return }
             notice = Self.isHerdrSession(data)
-                ? "Opened a Claude session in Herdr on the mini."
-                : "Opened a Claude thread in T3 on the mini."
+                ? "Opened a session in Herdr on the mini."
+                : "Opened a thread in T3 on the mini."
         } catch {
             notice = "Couldn’t confirm that the session opened. \(friendly(error))"
         }
@@ -277,7 +290,16 @@ final class MailStore {
             case .needsYou: path = "/api/needs-you"
             default: path = "/api/messages"
             }
-            let fetched: [MailMessage] = try await api.get(path, query: items)
+            let fetched: [MailMessage]
+            if tab == .drafts {
+                items.append(.init(name: "include_superseded", value: "1"))
+                let page: DraftPage = try await api.get(path, query: items)
+                guard token == generation, key == listKey, !Task.isCancelled else { return }
+                discardServerCopies(Set(page.superseded))
+                fetched = page.drafts
+            } else {
+                fetched = try await api.get(path, query: items)
+            }
             guard token == generation, key == listKey, !Task.isCancelled else { return }
             var seen = Set<String>()
             rows = (more ? rows + fetched : fetched).filter { seen.insert($0.id).inserted }
@@ -486,52 +508,76 @@ final class MailStore {
         }
     }
 
+    func matchingReply(to ref: MessageRef, all: Bool = false) -> LocalDraft? {
+        localDrafts.first { draft in
+            draft.revision == nil && draft.reply == ref && draft.account == ref.account
+                && (draft.replyAll ?? !draft.cc.isEmpty) == all
+        }
+    }
+
     func newDraft(reply: MailMessage? = nil, all: Bool = false) {
         guard composer == nil else { return }
-        if let recoveredDraft { composer = recoveredDraft; return }
-        composer = reply.map { LocalDraft.reply(to: $0, all: all) } ?? .init(account: account.isEmpty ? snapshot.accounts.first(where: { !$0.hidden })?.id ?? snapshot.accounts.first?.id ?? "" : account)
-    }
-    func remember(_ draft: LocalDraft) {
-        do {
-            if let revision = draft.revision {
-                var edits = recoveredEdits
-                edits[revision.ref.id] = draft
-                try cache.save(edits, name: "draft-edits.json")
-                recoveredEdits = edits
-            } else {
-                try cache.save(draft, name: "draft.json")
-                recoveredDraft = draft
-            }
-        } catch { self.error = "Couldn’t save changes on this phone. Keep the composer open and save to the mini." }
-    }
-    /// Re-keys a recovered edit after it follows its draft to a newer revision.
-    /// Photos and files stay: the edit still owns them.
-    func moveEdit(from old: MessageRef, to draft: LocalDraft) {
-        recoveredEdits.removeValue(forKey: old.id)
-        remember(draft)
-    }
-    func clearDraft(_ draft: LocalDraft? = nil) {
-        if let revision = draft?.revision {
-            let edit = draft ?? recoveredEdits[revision.ref.id]
-            for id in edit?.photos ?? [] { removePhoto(id) }
-            for file in edit?.files ?? [] { removePhoto(file.id) }
-            recoveredEdits.removeValue(forKey: revision.ref.id)
-            do { try cache.save(recoveredEdits, name: "draft-edits.json") }
-            catch { self.error = "Couldn’t clear the recovered draft edit on this phone." }
-            if composer?.id == draft?.id { composer = nil }
+        if let reply {
+            composer = matchingReply(to: reply.ref, all: all) ?? .reply(to: reply, all: all)
         } else {
-            for id in draft?.photos ?? recoveredDraft?.photos ?? [] { removePhoto(id) }
-            for file in draft?.files ?? recoveredDraft?.files ?? [] { removePhoto(file.id) }
-            cache.remove("draft.json")
-            recoveredDraft = nil
-            composer = nil
+            let fallback = snapshot.accounts.first(where: { !$0.hidden }) ?? snapshot.accounts.first
+            composer = .init(account: account.isEmpty ? fallback?.id ?? "" : account)
         }
+    }
+
+    /// A draft's UUID survives a rebased server revision. Two local edits may
+    /// legitimately point at the same server revision after a rebase.
+    @discardableResult
+    func remember(_ draft: LocalDraft) -> Bool {
+        writeShelf([draft] + localDrafts.filter { $0.id != draft.id })
+    }
+
+    private func writeShelf(_ entries: [LocalDraft]) -> Bool {
+        do {
+            if shelfUnavailable { throw CocoaError(.fileReadUnknown) }
+            try cache.save(entries, name: MailCache.shelf)
+            let kept = Set(entries.flatMap(\.localAttachmentIDs))
+            let removed = Set(localDrafts.flatMap(\.localAttachmentIDs)).subtracting(kept)
+            localDrafts = entries
+            for id in removed { removePhoto(id) }
+            return true
+        } catch {
+            self.error = "Couldn’t save changes on this iPhone. Keep the composer open and save to the mini."
+            return false
+        }
+    }
+
+    @discardableResult
+    func clearDraft(_ draft: LocalDraft? = nil) -> Bool {
+        guard let target = draft ?? composer ?? recoveredDraft else { return true }
+        if localDrafts.contains(where: { $0.id == target.id }),
+           !writeShelf(localDrafts.filter { $0.id != target.id }) { return false }
+        if composer?.id == target.id { composer = nil }
+        return true
     }
     private var photoDirectory: URL { cache.directory.appendingPathComponent("compose-photos", isDirectory: true) }
     func storePhoto(_ photo: ComposePhoto) throws {
         try FileManager.default.createDirectory(at: photoDirectory, withIntermediateDirectories: true)
         try photo.data.write(to: photoDirectory.appendingPathComponent(photo.id.uuidString + (photo.isImage ? ".jpg" : ".bin")),
                              options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+    }
+    /// An interrupted or failed write can leave the editor's in-memory copy
+    /// as the only surviving attachment. Retry before closing that editor.
+    func keepAttachments(_ photos: [ComposePhoto], for draft: LocalDraft) -> Bool {
+        guard draft.localAttachmentIDs == Set(photos.map(\.id)) else {
+            error = "An attachment is missing. Add it again before saving."
+            return false
+        }
+        do {
+            for photo in photos {
+                let file = photoDirectory.appendingPathComponent(photo.id.uuidString + (photo.isImage ? ".jpg" : ".bin"))
+                if !FileManager.default.isReadableFile(atPath: file.path) { try storePhoto(photo) }
+            }
+            return true
+        } catch {
+            self.error = "Couldn’t save an attachment on this iPhone. Keep the composer open and try again."
+            return false
+        }
     }
     func removePhoto(_ id: UUID) {
         for ext in [".jpg", ".bin"] {
@@ -580,10 +626,16 @@ final class MailStore {
     /// Checks whether the logical draft (`draftId`) now points to a newer IMAP revision
     /// via the read-only SQLite `/api/draft-link` lookup. Transient failures return `.current`.
     func checkLatestRevision(for ref: MessageRef, draftId: String?) async -> DraftRevisionCheck {
-        guard let draftId, !draftId.isEmpty else { return .current }
         do {
-            let latest: MessageRef = try await api.get("/api/draft-link", query: [.init(name: "id", value: draftId)])
+            let latest: MessageRef
+            if let draftId, !draftId.isEmpty {
+                latest = try await api.get("/api/draft-link", query: ref.query + [.init(name: "id", value: draftId)])
+            } else {
+                latest = try await api.get("/api/draft-status", query: ref.query)
+            }
             return latest == ref ? .current : .updated(latest)
+        } catch MailError.draftUnavailable {
+            return .gone
         } catch {
             return .current
         }
@@ -595,8 +647,10 @@ final class MailStore {
         let resolvedId = preview.draftId ?? draftId
         if let resolvedId, !resolvedId.isEmpty {
             do {
-                let latest: MessageRef = try await api.get("/api/draft-link", query: [.init(name: "id", value: resolvedId)])
+                let latest: MessageRef = try await api.get("/api/draft-link", query: preview.ref.query + [.init(name: "id", value: resolvedId)])
                 if latest != preview.ref { return .superseded(latest) }
+            } catch MailError.draftUnavailable {
+                return .missing
             } catch {
                 if Self.isCancellation(error) { throw error }
                 // Index lag (404) or transient lookup error falls through to /api/send, which
@@ -608,6 +662,11 @@ final class MailStore {
         if let resolvedId, !resolvedId.isEmpty { body["draft_id"] = resolvedId }
         do {
             let result: SendResult = try await api.post("/api/send", body: body)
+            if result.ok {
+                var retired = Set((result.superseded ?? []).filter { $0.account == preview.ref.account })
+                if result.draftRemoved { retired.insert(preview.ref) }
+                removeCachedDrafts(retired)
+            }
             return .sent(result)
         } catch MailError.draftUnavailable {
             if case .updated(let latest) = await checkLatestRevision(for: preview.ref, draftId: resolvedId) {
@@ -624,7 +683,7 @@ final class MailStore {
     func refreshAfterMissingDraft(_ ref: MessageRef, presented: MessageRef? = nil) async {
         // The mini confirmed this exact server revision is gone. Invalidate
         // that revision in every saved list, keeping unrelated drafts and locally typed replies.
-        removeCachedDraft(ref)
+        removeCachedDrafts([ref])
         await load()
         let matches = { (candidate: MessageRef?) in candidate == ref || (presented != nil && candidate == presented) }
         // A different selection made during refresh belongs to the user.
@@ -637,12 +696,21 @@ final class MailStore {
             notice = Self.linkedDraftGoneNotice
         }
     }
-    func removeCachedDraft(_ ref: MessageRef) {
+    private func removeCachedDrafts(_ refs: Set<MessageRef>) {
+        guard !refs.isEmpty else { return }
         generation += 1; loading = false; loadingMore = false
-        rows.removeAll { $0.ref == ref }
-        for key in Array(snapshot.lists.keys) { snapshot.lists[key]?.removeAll { $0.ref == ref } }
-        snapshot.messages.removeValue(forKey: ref.id); snapshot.html.removeValue(forKey: ref.id)
+        discardServerCopies(refs)
         persist()
+    }
+    // Never match by subject, or touch the separate shelf of local compositions.
+    private func discardServerCopies(_ refs: Set<MessageRef>) {
+        guard !refs.isEmpty else { return }
+        rows.removeAll { refs.contains($0.ref) }
+        for key in Array(snapshot.lists.keys) { snapshot.lists[key]?.removeAll { refs.contains($0.ref) } }
+        for ref in refs {
+            snapshot.messages.removeValue(forKey: ref.id)
+            snapshot.html.removeValue(forKey: ref.id)
+        }
     }
     static let linkedDraftGoneNotice = "That draft was already sent or deleted, so there’s nothing to open. Check Sent to confirm."
     func clearCache() {
@@ -657,6 +725,7 @@ final class MailStore {
 
 enum DraftRevisionCheck: Equatable {
     case current
+    case gone
     case updated(MessageRef)
 }
 

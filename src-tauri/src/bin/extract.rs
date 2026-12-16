@@ -65,6 +65,17 @@ fn main() {
     if std::io::stdin().take(max as u64 + 1).read_to_end(&mut bytes).is_err() || bytes.len() > max {
         std::process::exit(2);
     }
+    // The extra argument comes only from an explicit scan action. Sender
+    // controlled filenames or MIME types can never select this operation.
+    #[cfg(target_os="macos")]
+    if args.next().as_deref() == Some("--ocr") {
+        unsafe extern "C" {
+            fn cxmail_ocr(bytes:*const u8, size:usize) -> i32;
+        }
+        // SAFETY: the Objective-C bridge reads this bounded buffer synchronously
+        // and releases all native objects before returning.
+        std::process::exit(unsafe { cxmail_ocr(bytes.as_ptr(),bytes.len()) });
+    }
     match cxmail_lib::email::document_text::extract_in_process(&name, &mime, &bytes) {
         Some(text) => {
             let mut out = std::io::stdout().lock();

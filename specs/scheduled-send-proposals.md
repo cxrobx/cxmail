@@ -69,8 +69,9 @@ compose window); sends From an address the account can't send as; or is listed t
 4. **Default deny.** A proposal expires at `min(send_at, created + 48h)`. Expiry is applied
    lazily on every read (`expire_due`), with the gotcha #23 wrapped comparison.
 5. **One writer for `scheduled_emails`.** The compose window's `schedule_send` and the
-   approval both call `email::scheduling::schedule_outgoing` (From resolution, supersede
-   same recipients+subject, insert). Nothing reimplements `list_due`.
+   approval both call `email::scheduling::schedule_outgoing` (From resolution,
+   validation and a new immutable payload). Matching recipients and subject never
+   replace a previous send. Both workers use `list_due`.
 6. **Agent shells can't approve.** `~/.claude/hooks/deny-secret-exposure.sh` denies
    `send-proposal-approve` / `send-proposal-reject` on `cxmail-mcp` *and* on Remote's
    installed copy `cxmail-remote-send`.

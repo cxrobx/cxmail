@@ -6,7 +6,7 @@
 	  CXMail ships with the HARDENED RUNTIME on (confirm with
 	  `codesign -dv /Applications/cxmail.app` — look for `flags=0x10000(runtime)`).
 	  Hardened runtime blocks Apple Events outright unless this entitlement is
-	  granted, no matter what Info.plist says, so "Open in Claude" would never
+	  granted, no matter what Info.plist says, so "Open in Session" would never
 	  reach Ghostty and would silently fall back to spawning a second Ghostty
 	  instance.
 

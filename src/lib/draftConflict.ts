@@ -2,7 +2,7 @@
  * The newer revision a `Draft conflict:` error names (`… (now UID N) …`), or
  * null for any other failure. Both conflict errors `edit_draft` returns use
  * this wording: the server-side check (another device saved) and the local
- * claim (Claude saved through the MCP on this Mac).
+ * claim (Chat saved through the MCP on this Mac).
  */
 export function draftConflictTarget(error: unknown): number | null {
   const text = typeof error === "string" ? error : error instanceof Error ? error.message : String(error ?? "");

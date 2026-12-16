@@ -64,9 +64,14 @@ struct ScheduleSendView: View {
         guard !saving && !attempted else { return }
         saving = true; attempted = true; error = nil
         defer { saving = false }
-        if case .updated = await store.checkLatestRevision(for: preview.ref, draftId: preview.draftId) {
+        switch await store.checkLatestRevision(for: preview.ref, draftId: preview.draftId) {
+        case .gone:
+            error = "A newer reply was sent. This draft can’t be scheduled."
+            return
+        case .updated:
             self.error = "This draft was updated. Close Schedule send and review the new version before scheduling."
             return
+        case .current: break
         }
         do {
             var body = preview.ref.payload
@@ -83,12 +88,73 @@ struct ScheduleSendView: View {
     }
 }
 
+/// A desktop schedule is frozen message content, never an IMAP draft the
+/// phone may send. The two independent sets of numeric IDs can overlap.
+struct DesktopOutbox: Decodable {
+    var active: Bool
+    var rows: [Entry]
+
+    struct Entry: Decodable, Identifiable {
+        var id: Int
+        var subject: String
+        var recipients: String
+        var sendAt: String
+        var status: String
+        var revision: String?
+        var date: Date? {
+            let parser = ISO8601DateFormatter()
+            parser.formatOptions.insert(.withFractionalSeconds)
+            return parser.date(from: sendAt) ?? ISO8601DateFormatter().date(from: sendAt)
+        }
+        var canCancel: Bool { status == "pending" && revision?.count == 64 }
+        var title: String {
+            switch status {
+            case "pending": "Scheduled"
+            case "held": "Waiting to send · Review on Mac"
+            case "sending": "Sending · Check Sent if interrupted"
+            case "sent": "Sent"
+            case "recovered": "Cancelled · Restore on Mac"
+            case "failed": "Delivery failed · Review on Mac"
+            default: "Check Sent before retrying"
+            }
+        }
+    }
+}
+
+enum ScheduleCancellation {
+    case phone(ScheduledSend)
+    case desktop(DesktopOutbox.Entry)
+
+    var prompt: String {
+        switch self {
+        case .phone: "The email stays in Drafts. Nothing will be sent by this schedule."
+        case .desktop(let item): "Cancel “\(item.subject)” in CXMail on the Mac? This removes its scheduled copy."
+        }
+    }
+    @MainActor func send(using api: APIClient) async throws {
+        let result: OK
+        switch self {
+        case .phone(let item):
+            guard item.status == "pending" else { throw MailError.reviewExpired }
+            result = try await api.post("/api/scheduled/cancel", body: ["id": item.id])
+        case .desktop(let item):
+            guard item.canCancel, let revision = item.revision else { throw MailError.reviewExpired }
+            result = try await api.post("/api/outbox/desktop/cancel", body: ["id": item.id, "revision": revision])
+        }
+        guard result.ok else { throw MailError.unexpected }
+    }
+}
+
 struct ScheduledSendsView: View {
     let store: MailStore
     @State private var rows: [ScheduledSend] = []
     @State private var loading = true
     @State private var error: String?
-    @State private var cancelling: ScheduledSend?
+    @State private var cancelling: ScheduleCancellation?
+    @State private var desktop: DesktopOutbox?
+    @State private var desktopUnavailable = false
+    @State private var generation = 0
+    @State private var history = false
     @State private var busy = false
     @State private var path: [SendProposalRoute] = []
     /// Agent proposals awaiting approval. Injected at the root; a sheet opened
@@ -107,26 +173,42 @@ struct ScheduledSendsView: View {
                         Button("Refresh status") { Task { await load() } }
                     }
                 }
-                if loading && rows.isEmpty { ProgressView("Loading scheduled sends…") }
-                else if rows.isEmpty && (proposals?.pending.isEmpty ?? true) {
-                    ContentUnavailableView("No scheduled sends", systemImage: "clock", description: Text("Review a draft and choose Schedule send from its send options."))
+                Picker("Outbox", selection: $history) {
+                    Text("Outbox").tag(false)
+                    Text("History").tag(true)
                 }
-                ForEach(rows) { row in
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text(row.subject).font(.headline)
-                        Text(row.recipients).font(.subheadline).foregroundStyle(.secondary)
-                        Label(row.title, systemImage: row.status == "uncertain" ? "exclamationmark.circle" : "clock")
-                            .font(.subheadline).foregroundStyle(row.status == "uncertain" ? Color.red : Color.secondary)
-                        if let date = row.date { Text(date, format: .dateTime.month(.abbreviated).day().hour().minute()).font(.subheadline).monospacedDigit() }
-                        if let note = row.note { Text(note).font(.footnote).foregroundStyle(.secondary) }
-                        if row.status == "pending" {
-                            Button("Cancel scheduled send", role: .destructive) { cancelling = row }
-                                .disabled(busy).accessibilityIdentifier("cancelSchedule-\(row.id)")
-                        }
-                    }.padding(.vertical, 4)
+                .pickerStyle(.segmented)
+                if loading && rows.isEmpty { ProgressView("Loading scheduled sends…") }
+                Section("Mac mini · Phone schedules") {
+                    if !loading && error == nil && phoneRows.isEmpty {
+                        Text(history ? "No recent deliveries" : "No phone schedules").foregroundStyle(.secondary)
+                    }
+                    ForEach(phoneRows) { row in
+                        deliveryRow(subject: row.subject, recipients: row.recipients, title: row.title,
+                                    date: row.date, note: row.note, warning: row.status == "uncertain",
+                                    cancellation: row.status == "pending" && error == nil ? .phone(row) : nil,
+                                    identifier: "cancelSchedule-\(row.id)")
+                    }
+                }
+                Section("CXMail on Mac mini · Desktop schedules") {
+                    if desktopUnavailable {
+                        Text("Couldn’t refresh the desktop Outbox. Check CXMail on the Mac.").foregroundStyle(.secondary)
+                    } else if desktop?.active == false {
+                        Text("The desktop sender hasn’t checked in recently. Keep CXMail open on the Mac.")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
+                    if !desktopUnavailable && desktop?.active == true && desktopRows.isEmpty {
+                        Text(history ? "No recent deliveries" : "No pending desktop mail").foregroundStyle(.secondary)
+                    }
+                    ForEach(desktopRows) { row in
+                        deliveryRow(subject: row.subject, recipients: row.recipients, title: row.title,
+                                    date: row.date, note: nil, warning: ["failed","uncertain"].contains(row.status),
+                                    cancellation: row.canCancel && !desktopUnavailable ? .desktop(row) : nil,
+                                    identifier: "cancelDesktopSchedule-\(row.id)")
+                    }
                 }
             }
-            .navigationTitle("Scheduled sends").navigationBarTitleDisplayMode(.inline)
+            .navigationTitle("Outbox").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() }.disabled(busy || proposals?.mutating == true).accessibilityIdentifier("closeScheduled") } }
             .navigationDestination(for: SendProposalRoute.self) { route in
                 if let proposals { SendProposalDetailView(proposals: proposals, id: route.id) }
@@ -147,19 +229,66 @@ struct ScheduledSendsView: View {
                     Button("Cancel scheduled send", role: .destructive) { Task { await cancel(row) } }.accessibilityIdentifier("confirmCancelSchedule")
                 }
                 Button("Keep scheduled", role: .cancel) { cancelling = nil }
-            } message: { Text("The email stays in Drafts. Nothing will be sent by this schedule.") }
+            } message: { Text(cancelling?.prompt ?? "") }
         }
         .interactiveDismissDisabled(busy || proposals?.mutating == true)
     }
-    private func load() async {
-        defer { loading = false }
-        do { rows = try await store.api.get("/api/scheduled"); error = nil }
-        catch { if !Task.isCancelled { self.error = store.friendly(error) } }
+    private var phoneRows: [ScheduledSend] {
+        rows.filter { ["sent", "cancelled"].contains($0.status) == history }
     }
-    private func cancel(_ row: ScheduledSend) async {
+    private var desktopRows: [DesktopOutbox.Entry] {
+        desktop?.rows.filter { $0.status == "sent" ? history : !history } ?? []
+    }
+    private func deliveryRow(subject: String, recipients: String, title: String, date: Date?,
+                             note: String?, warning: Bool, cancellation: ScheduleCancellation?,
+                             identifier: String) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(subject).font(.headline)
+            Text(recipients).font(.subheadline).foregroundStyle(.secondary)
+            Label(title, systemImage: warning ? "exclamationmark.circle" : "clock")
+                .font(.subheadline).foregroundStyle(warning ? Color.red : Color.secondary)
+            if let date {
+                Text(date, format: .dateTime.month(.abbreviated).day().hour().minute().timeZone())
+                    .font(.subheadline).monospacedDigit()
+            }
+            if let note { Text(note).font(.footnote).foregroundStyle(.secondary) }
+            if let cancellation {
+                Button("Cancel scheduled send", role: .destructive) { cancelling = cancellation }
+                    .disabled(busy).accessibilityIdentifier(identifier)
+            }
+        }.padding(.vertical, 4)
+    }
+    private func load() async {
+        generation += 1
+        let request = generation
+        defer { if request == generation { loading = false } }
+        do {
+            let phone: [ScheduledSend] = try await store.api.get("/api/scheduled")
+            guard request == generation, !Task.isCancelled else { return }
+            rows = phone; error = nil
+        } catch {
+            guard request == generation, !Task.isCancelled else { return }
+            self.error = store.friendly(error)
+        }
+        do {
+            let current: DesktopOutbox = try await store.api.get("/api/outbox/desktop")
+            guard request == generation, !Task.isCancelled else { return }
+            desktop = current; desktopUnavailable = false
+        } catch {
+            if request == generation, !Task.isCancelled { desktopUnavailable = true }
+        }
+    }
+    private func cancel(_ row: ScheduleCancellation) async {
+        guard !busy else { return }
+        generation += 1
         busy = true; cancelling = nil
         defer { busy = false }
-        do { let _: OK = try await store.api.post("/api/scheduled/cancel", body: ["id": row.id]); await load() }
-        catch { self.error = store.friendly(error) + " Refresh status before trying again." }
+        do {
+            try await row.send(using: store.api)
+            // Only companion cancellations have a history row. A cancelled
+            // desktop entry is removed by its owner.
+            if case .phone = row { history = true }
+            await load()
+        } catch { self.error = store.friendly(error) + " Refresh status before trying again." }
     }
 }

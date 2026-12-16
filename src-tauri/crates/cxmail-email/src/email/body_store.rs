@@ -14,6 +14,23 @@ use rusqlite::{params, Connection, OptionalExtension};
 use std::path::Path;
 use std::time::Duration;
 
+/// Retire a pre-page, whole-document source only after its replacement
+/// yielded text. Preserve independent OCR results and unchanged embeddings.
+pub fn index_documents(c: &Connection, id: i64, parsed: &parser::ParsedMessage) -> Result<(), AppError> {
+    for (source, text) in &parsed.attachment_text {
+        db::knowledge::index_source(c, id, source, text)?;
+    }
+    for (i, meta) in parsed.attachments.iter().take(10).enumerate() {
+        let prefix = format!("Attachment {}: ", i + 1);
+        let legacy = format!("{prefix}{}", meta.filename.as_deref().unwrap_or("attachment"));
+        let mut replacements = parsed.attachment_text.iter().filter(|(source, _)| source.starts_with(&prefix));
+        if replacements.next().is_some_and(|(source, _)| source != &legacy) {
+            c.execute("DELETE FROM knowledge_chunks WHERE message_id=?1 AND source=?2", params![id, legacy])?;
+        }
+    }
+    Ok(())
+}
+
 /// Open the mail DB for a write from a process other than the desktop app.
 /// `busy_timeout` because the app, its helper and the MCP write the same file
 /// (the 0 ms default fails at once with SQLITE_BUSY during a sync); foreign
@@ -134,6 +151,11 @@ pub fn persist_parsed_metadata(
 
     if let Err(e) = db::messages::insert_attachments(tx, account_id, folder, uid, &parsed.attachments) {
         log::error!("Failed to insert attachments for message {uid}: {e}");
+    } else if let Err(e) = db::rules::history::apply_new(
+        tx, account_id, folder, std::iter::once((uid, parsed.from_email.as_str())),
+    ) {
+        // Rules excluding files wait for the attachment metadata check.
+        log::warn!("Could not evaluate personal rules after body fetch: {e}");
     }
 
     if let Ok(id) = db::intelligence::message_id(tx, account_id, folder, uid) {
@@ -142,10 +164,8 @@ pub fn persist_parsed_metadata(
         {
             log::warn!("Body indexing failed: {e}");
         }
-        for (source, text) in &parsed.attachment_text {
-            if let Err(e) = db::knowledge::index_source(tx, id, source, text) {
-                log::warn!("Attachment indexing failed: {e}");
-            }
+        if let Err(e) = index_documents(tx, id, parsed) {
+            log::warn!("Attachment indexing failed: {e}");
         }
     }
 
@@ -247,6 +267,29 @@ TVqQAAMAAAAEAAAA\r\n\
             .into_iter()
             .filter_map(|a| a.filename)
             .collect()
+    }
+
+    #[test]
+    fn paginated_source_replaces_legacy_only_after_success_and_preserves_ocr() {
+        let c = db();
+        let mut parsed = parser::parse_message(RISKY.as_bytes());
+        parsed.attachments[0].filename = Some("proof.pdf".into());
+        let id = db::intelligence::message_id(&c, "a", "INBOX", 1).unwrap();
+        let legacy = "Attachment 1: proof.pdf";
+        let ocr = "Attachment 1: proof.pdf · Page 2 · OCR (verify)";
+        db::knowledge::index_source(&c, id, legacy, "old text").unwrap();
+        db::knowledge::index_source(&c, id, ocr, "scan").unwrap();
+        let count = |label: &str| c.query_row(
+            "SELECT count(*) FROM knowledge_chunks WHERE message_id=?1 AND source=?2",
+            params![id, label], |r| r.get::<_, i64>(0)
+        ).unwrap();
+        index_documents(&c, id, &parsed).unwrap();
+        assert_eq!(count(legacy), 1);
+        parsed.attachment_text = parser::document_passages(0, "proof.pdf", "\x0cpage two", true, false);
+        index_documents(&c, id, &parsed).unwrap();
+        assert_eq!(count(legacy), 0);
+        assert_eq!(count("Attachment 1: proof.pdf · Page 2"), 1);
+        assert_eq!(count(ocr), 1);
     }
 
     #[test]

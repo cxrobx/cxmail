@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import { useMailStore } from "@/stores/mailStore";
 import { useAccountStore } from "@/stores/accountStore";
 import { Wifi, WifiOff, Loader2, RefreshCw } from "lucide-react";
@@ -19,6 +20,28 @@ export default function StatusBar() {
   const setShowingAddAccount = useAccountStore((s) => s.setShowingAddAccount);
   const account = accounts.find((a) => a.id === selectedAccountId);
   const unreadCount = messages.filter((m) => !m.is_read).length;
+
+  const [pending, setPending] = useState(0);
+  useEffect(() => {
+    if (!api.messages?.pendingFlags) return;
+    let active = true;
+    const refresh = () => {
+      void Promise.resolve(api.messages.pendingFlags()).then(count => {
+        if (active && Number.isInteger(count)) setPending(count);
+      }).catch(() => {});
+    };
+    const retry = () => { void api.messages.retryFlags().catch(() => {}); refresh(); };
+    refresh();
+    const timer = setInterval(refresh, 5000);
+    window.addEventListener("online", retry);
+    window.addEventListener("focus", refresh);
+    return () => {
+      active = false;
+      clearInterval(timer);
+      window.removeEventListener("online", retry);
+      window.removeEventListener("focus", refresh);
+    };
+  }, []);
 
   const handleForceSync = async () => {
     const { setSyncing, setSyncCompleted, setSyncError } = useMailStore.getState();
@@ -88,6 +111,10 @@ export default function StatusBar() {
         )}
       </div>
       <div className="flex items-center gap-3 text-xs text-content-muted">
+        {pending > 0 && <button onClick={() => void api.messages.retryFlags().catch(() => {})}
+          title="Retry read and star changes" className="rounded px-1 text-accent hover:bg-surface">
+          {pending} {pending === 1 ? "change" : "changes"} waiting · Retry
+        </button>}
         {unreadCount > 0 && (
           <span>{unreadCount} unread</span>
         )}

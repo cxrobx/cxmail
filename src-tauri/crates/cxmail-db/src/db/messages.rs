@@ -292,6 +292,7 @@ pub fn list_by_folder(
 
     let eligible_predicate = format!(
         "m.account_id = ?1 AND m.folder_name = ?2{}{}{}
+         AND m.id NOT IN (SELECT id FROM superseded_drafts)
          AND NOT EXISTS (SELECT 1 FROM snoozed_messages s WHERE s.account_id = m.account_id AND s.folder_name = m.folder_name AND s.uid = m.uid)",
         category_filter, mute_filter, unread_filter
     );
@@ -325,6 +326,7 @@ pub fn list_by_folder(
               JOIN keys k
                 ON k.account_id = m.account_id
                AND k.group_key = COALESCE(m.thread_root_id, m.message_id, 'uid:' || m.folder_name || ':' || m.uid)
+             WHERE m.id NOT IN (SELECT id FROM superseded_drafts)
              GROUP BY m.account_id, group_key
          ),
          ranked AS (
@@ -492,6 +494,7 @@ pub fn list_all_inboxes(
               JOIN keys k
                 ON k.account_id = m.account_id
                AND k.group_key = COALESCE(m.thread_root_id, m.message_id, 'uid:' || m.folder_name || ':' || m.uid)
+             WHERE m.id NOT IN (SELECT id FROM superseded_drafts)
              GROUP BY m.account_id, group_key
          ),
          ranked AS (
@@ -1162,8 +1165,8 @@ pub fn insert_attachments(
 
     if !attachments.is_empty() {
         let mut stmt = conn.prepare(
-            "INSERT INTO attachments (account_id, folder_name, message_uid, filename, content_type, size_bytes, content_id, is_inline)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            "INSERT INTO attachments (account_id, folder_name, message_uid, filename, content_type, size_bytes, content_id, is_inline, content_sha256)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
         )?;
         for att in attachments {
             stmt.execute(params![
@@ -1175,6 +1178,7 @@ pub fn insert_attachments(
                 att.size_bytes as i64,
                 att.content_id,
                 att.is_inline as i32,
+                att.content_sha256,
             ])?;
         }
     }
@@ -1202,7 +1206,7 @@ pub fn get_attachments(
     uid: u32,
 ) -> Result<Vec<cxmail_core::mail::text::AttachmentMeta>, AppError> {
     let mut stmt = conn.prepare(
-        "SELECT filename, content_type, size_bytes, content_id, is_inline FROM attachments
+        "SELECT filename, content_type, size_bytes, content_id, is_inline, content_sha256 FROM attachments
          WHERE account_id = ?1 AND folder_name = ?2 AND message_uid = ?3
          ORDER BY id",
     )?;
@@ -1214,6 +1218,7 @@ pub fn get_attachments(
                 size_bytes: row.get::<_, i64>(2).unwrap_or(0) as u64,
                 content_id: row.get(3)?,
                 is_inline: row.get::<_, i32>(4).unwrap_or(0) != 0,
+                content_sha256: row.get(5)?,
             })
         })?
         .collect::<Result<Vec<_>, _>>()?;
@@ -1235,7 +1240,7 @@ pub fn get_attachments(
 /// and the survivor is the copy in the most meaningful folder — see
 /// [`folders::folder_rank_sql`] for why Sent outranks both Drafts and Archive.
 ///
-/// Drafts are deliberately NOT excluded. They are returned like any other
+/// Current drafts are returned like any other
 /// member, and the caller tells them apart by their folder: an unsent reply is
 /// something you want to see sitting in the thread it belongs to, as long as
 /// it does not read as a message that was sent. What it must not do is inflate
@@ -1254,6 +1259,7 @@ pub fn get_thread(
                    {rank} AS folder_rank
               FROM messages
              WHERE account_id = ?1
+             AND id NOT IN (SELECT id FROM superseded_drafts)
              AND (thread_root_id = ?2
                   OR message_id = ?2 OR in_reply_to = ?2 OR reference_ids LIKE ?3
                   OR message_id IN (
@@ -1321,6 +1327,7 @@ pub fn get_thread_with_ids(
         "SELECT uid, folder_name, message_id, subject, from_email, date, to_list, cc_list
          FROM messages
          WHERE account_id = ?1
+         AND id NOT IN (SELECT id FROM superseded_drafts)
          AND (message_id = ?2 OR in_reply_to = ?2 OR reference_ids LIKE ?3
               OR message_id IN (
                 SELECT in_reply_to FROM messages WHERE account_id = ?1 AND message_id = ?2
@@ -1924,6 +1931,7 @@ pub fn get_thread_uids_in_folder(
         "SELECT uid FROM messages
           WHERE account_id = ?1
             AND folder_name = ?2
+            AND id NOT IN (SELECT id FROM superseded_drafts)
             AND COALESCE(thread_root_id, message_id, 'uid:' || folder_name || ':' || uid) = ?3",
     )?;
     let uids = stmt
@@ -2054,13 +2062,16 @@ mod recipient_integrity_tests {
             "CREATE TABLE message_bodies (
                 account_id TEXT NOT NULL, folder_name TEXT NOT NULL, uid INTEGER NOT NULL,
                 to_json TEXT, cc_json TEXT, bcc_json TEXT);
+             CREATE TABLE folders (account_id TEXT, name TEXT, folder_type TEXT);
              CREATE TABLE messages (
+                id INTEGER PRIMARY KEY, thread_root_id TEXT,
                 account_id TEXT NOT NULL, folder_name TEXT NOT NULL, uid INTEGER NOT NULL,
                 message_id TEXT, in_reply_to TEXT, reference_ids TEXT,
                 subject TEXT, from_email TEXT, date TEXT NOT NULL DEFAULT '',
                 to_list TEXT, cc_list TEXT);",
         )
         .unwrap();
+        crate::db::draft_cleanup::create_schema(&conn).unwrap();
         conn
     }
 

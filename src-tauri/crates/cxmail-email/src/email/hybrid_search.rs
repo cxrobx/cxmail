@@ -26,7 +26,7 @@ fn open(path: &Path) -> Result<Connection, AppError> {
 
 /// Reciprocal rank fusion avoids comparing BM25 to cosine scores. Collapse
 /// Gmail folder copies BEFORE assigning ranks, never across accounts.
-fn fuse(
+pub(super) fn fuse(
     c: &Connection,
     lanes: Vec<(f64, Vec<SearchResult>)>,
 ) -> Result<Vec<SearchResult>, AppError> {
@@ -359,6 +359,29 @@ mod tests {
         db::knowledge::index_source(c, id, "Email", text).unwrap();
         c.execute("UPDATE knowledge_chunks SET embedding='[1.0,0.0]',embedding_key='model' WHERE message_id=?1",[id]).unwrap();
     }
+    #[test]
+    fn answer_fuses_before_cutoff_and_does_not_let_semantics_bypass_exclusions() {
+        let c = fixture();
+        for uid in 1..=12 {
+            mail(&c, "a", "INBOX", uid, "Budget", "Budget meeting reminder", &format!("<{uid}>"));
+        }
+        mail(&c, "a", "INBOX", 50, "Estimate", "The estimate increased to $910.", "<estimate>");
+        mail(&c, "a", "Archive", 51, "Estimate", "The estimate increased to $910.", "<estimate>");
+        mail(&c, "hidden", "INBOX", 52, "Estimate", "A different amount", "<estimate>");
+        c.execute("UPDATE knowledge_chunks SET embedding='[0.0,1.0]' WHERE message_id IN (SELECT id FROM messages WHERE uid<50)",[]).unwrap();
+        let mut f = SearchFilters { keywords: Some("budget".into()), ..Default::default() };
+        let semantic = db::knowledge::retrieve_semantic(&c, &f, "model", &[1.0, 0.0], 0.8, 50).unwrap();
+        let sources = super::super::answer_evidence::retrieve(&c,&f,semantic.clone()).unwrap();
+        assert_eq!(sources.len(),8);
+        assert_eq!(sources.iter().filter(|s| s.text.contains("$910")).count(),1);
+        assert!(sources.iter().all(|s| s.result.account_id == "a"));
+        f.keywords = Some("budget -meeting".into());
+        assert!(super::super::answer_evidence::retrieve(&c,&f,semantic).unwrap().is_empty());
+        f.account_ids = Some(vec![]);
+        f.keywords = Some("budget".into());
+        assert!(super::super::answer_evidence::retrieve(&c,&f,vec![]).unwrap().is_empty());
+    }
+
     #[test]
     fn exact_exclusions_apply_to_entire_mail_not_individual_passages() {
         let c = fixture();

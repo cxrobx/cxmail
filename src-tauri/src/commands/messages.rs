@@ -947,37 +947,7 @@ pub async fn mark_as_read(
     folder: String,
     uids: Vec<u32>,
 ) -> Result<(), AppError> {
-    {
-        let conn = state.db.safe_lock();
-        for uid in &uids {
-            db::messages::update_flags(&conn, &account_id, &folder, *uid, true)?;
-        }
-    }
-
-    let account = {
-        let conn = state.db.safe_lock();
-        db::accounts::get_by_id(&conn, &account_id)?
-            .ok_or_else(|| AppError::NotFound("Account not found".to_string()))?
-    };
-
-    let folder_clone = folder.clone();
-    let uids_clone = uids.clone();
-    // Fire and forget - don't block UI on IMAP flag update
-    tokio::spawn(async move {
-        if let Ok(mut session) = imap::connect_for_account(&account).await {
-            if let Err(e) = imap::select_folder(&mut session, &folder_clone).await {
-                log::error!("Failed to select folder {folder_clone} for mark-as-read: {e}");
-            }
-            for uid in &uids_clone {
-                if let Err(e) = imap::store_flags(&mut session, *uid, true, "\\Seen").await {
-                    log::error!("Failed to set \\Seen flag on message {uid}: {e}");
-                }
-            }
-            let _ = imap::disconnect(session, &account.email).await;
-        }
-    });
-
-    Ok(())
+    super::flags::enqueue(&state, &account_id, &folder, &uids, db::pending_flags::Flag::Seen, true)
 }
 
 /// Mark INBOX messages read once the account has replied in their thread
@@ -1023,36 +993,7 @@ pub async fn mark_as_unread(
     folder: String,
     uids: Vec<u32>,
 ) -> Result<(), AppError> {
-    {
-        let conn = state.db.safe_lock();
-        for uid in &uids {
-            db::messages::update_flags(&conn, &account_id, &folder, *uid, false)?;
-        }
-    }
-
-    let account = {
-        let conn = state.db.safe_lock();
-        db::accounts::get_by_id(&conn, &account_id)?
-            .ok_or_else(|| AppError::NotFound("Account not found".to_string()))?
-    };
-
-    let folder_clone = folder.clone();
-    let uids_clone = uids.clone();
-    tokio::spawn(async move {
-        if let Ok(mut session) = imap::connect_for_account(&account).await {
-            if let Err(e) = imap::select_folder(&mut session, &folder_clone).await {
-                log::error!("Failed to select folder {folder_clone} for mark-as-unread: {e}");
-            }
-            for uid in &uids_clone {
-                if let Err(e) = imap::store_flags(&mut session, *uid, false, "\\Seen").await {
-                    log::error!("Failed to remove \\Seen flag on message {uid}: {e}");
-                }
-            }
-            let _ = imap::disconnect(session, &account.email).await;
-        }
-    });
-
-    Ok(())
+    super::flags::enqueue(&state, &account_id, &folder, &uids, db::pending_flags::Flag::Seen, false)
 }
 
 #[tauri::command]
@@ -1503,36 +1444,7 @@ pub async fn toggle_star(
     uid: u32,
     starred: bool,
 ) -> Result<(), AppError> {
-    let account = {
-        let conn = state.db.safe_lock();
-        db::accounts::get_by_id(&conn, &account_id)?
-            .ok_or_else(|| AppError::NotFound("Account not found".to_string()))?
-    };
-
-    // Update local DB
-    {
-        let conn = state.db.safe_lock();
-        conn.execute(
-            "UPDATE messages SET is_flagged = ?1 WHERE account_id = ?2 AND folder_name = ?3 AND uid = ?4",
-            rusqlite::params![starred as i32, account_id, folder, uid],
-        )?;
-    }
-
-    // Update IMAP in background
-    let folder_clone = folder.clone();
-    tokio::spawn(async move {
-        if let Ok(mut session) = imap::connect_for_account(&account).await {
-            if let Err(e) = imap::select_folder(&mut session, &folder_clone).await {
-                log::error!("Failed to select folder {folder_clone} for toggle-star: {e}");
-            }
-            if let Err(e) = imap::store_flags(&mut session, uid, starred, "\\Flagged").await {
-                log::error!("Failed to update \\Flagged flag on message {uid}: {e}");
-            }
-            let _ = imap::disconnect(session, &account.email).await;
-        }
-    });
-
-    Ok(())
+    super::flags::enqueue(&state, &account_id, &folder, &[uid], db::pending_flags::Flag::Star, starred)
 }
 
 #[tauri::command]
@@ -2031,13 +1943,15 @@ pub async fn get_thread_uids_in_folder(
     db::messages::get_thread_uids_in_folder(&conn, &account_id, &folder, &thread_root_id)
 }
 
-/// Where a `cxmail://message/…` or `cxmail://thread/…` link points on THIS
-/// Mac (`db::message_links`). `Ok(None)` = no copy of that message here (yet).
+/// Where an MCP `cxmail://message/<Message-ID>…` or `cxmail://thread/…` link
+/// points on THIS Mac. (The `cxmail://message/<row id>/<sha256>` links Needs You
+/// mints are a different, single-Mac form: `correspondence::resolve_message_link`.)
+/// Resolved by `db::message_links`; `Ok(None)` = no copy of that message here (yet).
 /// The Message-ID is the key; account address, folder and UID only pick the
 /// copy when there are several. Every argument came from a URL, so each is
 /// length-capped before it reaches a query.
 #[tauri::command]
-pub async fn resolve_message_link(
+pub async fn resolve_message_id_link(
     state: State<'_, AppState>,
     kind: String,
     message_id: String,
@@ -2437,7 +2351,7 @@ pub(crate) async fn reclassify_impl(
     let mut junk = 0u32;
 
     for row in rows {
-        if row.category_source.as_deref() == Some("user") {
+        if row.category_source.as_deref().is_some_and(|s| matches!(s, "user" | "sender") || s.starts_with("personal:")) {
             skipped_user_override += 1;
             continue;
         }
@@ -2547,12 +2461,13 @@ pub(crate) async fn reclassify_impl(
                 Some(existing) => existing != u.category.as_str(),
             };
             if changed_here {
-                tx.execute(
+                changed += tx.execute(
                     "UPDATE messages SET category = ?1, category_source = ?2
-                     WHERE account_id = ?3 AND folder_name = ?4 AND uid = ?5",
+                     WHERE account_id = ?3 AND folder_name = ?4 AND uid = ?5
+                       AND COALESCE(category_source,'') NOT IN ('user','sender')
+                       AND COALESCE(category_source,'') NOT LIKE 'personal:%'",
                     rusqlite::params![u.category, u.source, u.account_id, u.folder_name, u.uid],
-                )?;
-                changed += 1;
+                )? as u32;
             }
             if u.mark_read {
                 tx.execute(

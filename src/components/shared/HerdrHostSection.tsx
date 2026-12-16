@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { api } from "@/lib/tauri";
 
 /**
- * Which Mac's Herdr takes Claude handoffs. Blank is this Mac, so one build works
+ * Which Mac's Herdr takes Session handoffs. Blank is this Mac, so one build works
  * on a Mac running Herdr itself and on one sending its sessions elsewhere.
  *
  * It saves on blur and Enter, like the Onyx address. What comes back is what was
@@ -50,7 +50,7 @@ export default function HerdrHostSection() {
   return (
     <section>
       <h3 className="mb-2 text-xs font-medium uppercase tracking-wider text-content-muted">
-        Claude handoff
+        Session handoff
       </h3>
       <label className="block">
         <span className="text-xs text-content">Herdr host</span>
@@ -72,7 +72,7 @@ export default function HerdrHostSection() {
       </label>
       <p id="herdr-host-description" className="mt-1 text-[11px] text-content-secondary">
         Leave blank to use Herdr on this Mac, or enter an SSH target such as user@host to open
-        Claude sessions there.
+        sessions there.
       </p>
       {error && <p role="alert" className="mt-2 text-[11px] text-red-400">{error}</p>}
     </section>

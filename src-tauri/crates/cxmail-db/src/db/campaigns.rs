@@ -12,6 +12,8 @@
 //! - Daily caps and jittered gaps are enforced across *all* campaigns sharing a
 //!   sender account.
 
+pub mod studio;
+pub mod reply_context;
 use crate::db::{accounts, identities};
 use crate::error::AppError;
 use chrono::{DateTime, Duration, FixedOffset, Local, NaiveDate, NaiveDateTime, TimeZone, Utc};
@@ -341,6 +343,8 @@ pub struct CampaignSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CampaignDetail {
+    #[serde(default)]
+    pub performance: studio::Performance,
     pub summary: CampaignSummary,
     pub steps: Vec<CampaignStep>,
     pub recipients: Vec<CampaignRecipient>,
@@ -456,6 +460,10 @@ pub struct ExclusionGroup {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CampaignPreview {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_sha256: Option<String>,
+    #[serde(default)]
+    pub forecast: studio::Forecast,
     pub campaign_id: String,
     pub campaign_name: String,
     pub status: String,
@@ -904,6 +912,9 @@ pub fn update_campaign(
     let existing = get_campaign_detail(conn, campaign_id)?
         .ok_or_else(|| AppError::General(format!("campaign '{campaign_id}' not found")))?;
     let s = &existing.summary;
+    if (input.steps.is_some() || input.slots.is_some()) && studio::load(conn,campaign_id)?.is_some(){
+        return Err(AppError::General("Experiment copy is frozen".into()));
+    }
     if matches!(s.status.as_str(), "stopped" | "completed") {
         return Err(AppError::General(format!(
             "cannot edit a {} campaign",
@@ -1141,6 +1152,7 @@ pub fn add_recipients(
         )));
     }
 
+    if studio::load(conn,campaign_id)?.is_some(){return Err(AppError::General("Experiment enrollment is frozen".into()));}
     // Collect emails already in this campaign (non-duplicate rows).
     let mut seen_emails: HashSet<String> = detail
         .recipients
@@ -1361,7 +1373,7 @@ pub fn compute_campaign_fingerprints(
     let steps = load_steps(conn, campaign_id)?;
     let canonical_steps: Vec<CanonicalStep> =
         steps.iter().map(CampaignStep::to_canonical).collect();
-    let steps_sha256 = compute_steps_sha256(&canonical_steps);
+    let steps_sha256 = studio::digest(conn, campaign_id, compute_steps_sha256(&canonical_steps))?;
 
     let mut stmt = conn.prepare(
         "SELECT email, slots_json, status, approved_at
@@ -1407,8 +1419,25 @@ pub fn preview_campaign(
     sample_count: usize,
     seed: Option<u64>,
 ) -> Result<CampaignPreview, AppError> {
-    let detail = get_campaign_detail(conn, campaign_id)?
+    render_preview(conn, campaign_id, sample_count, seed, None)
+}
+
+fn render_preview(
+    conn: &Connection,
+    campaign_id: &str,
+    sample_count: usize,
+    seed: Option<u64>,
+    proposed: Option<studio::Plan>,
+) -> Result<CampaignPreview, AppError> {
+    let mut detail = get_campaign_detail(conn, campaign_id)?
         .ok_or_else(|| AppError::General(format!("campaign '{campaign_id}' not found")))?;
+    let plan = if let Some(plan) = proposed {
+        // Project the exact stored bytes and schedule without taking a writer lock.
+        studio::project(conn, &mut detail, &plan)?;
+        Some(plan)
+    } else {
+        studio::load(conn, campaign_id)?
+    };
     let s = &detail.summary;
     let account = accounts::get_by_id(conn, &s.account_id)?
         .ok_or_else(|| AppError::General("sender account not found".into()))?;
@@ -1436,7 +1465,15 @@ pub fn preview_campaign(
         &all_eligible
     };
 
-    let selected = select_preview_samples(sample_pool, sample_count.max(1), seed);
+    let sender_display_name=plan.as_ref().map(|p|p.sender_name.clone()).or(sender_display_name);
+    let selected = if let Some(p)=plan.as_ref(){
+        let mut examples=BTreeMap::new();
+        for r in sample_pool.iter().filter(|r|matches!(r.status.as_str(),"pending"|"active")){
+            let label=p.assignments.get(&r.id).map(|a|format!("{} · {}",a.variant,a.timezone)).unwrap_or_else(||"Original".into());
+            examples.entry(p.assignments.get(&r.id).map(|a|a.variant.clone()).unwrap_or_else(||"Original".into())).or_insert((label,*r));
+        }
+        examples.into_values().collect()
+    }else{select_preview_samples(sample_pool, sample_count.max(1), seed)};
     let canonical_steps: Vec<CanonicalStep> = detail
         .steps
         .iter()
@@ -1451,7 +1488,8 @@ pub fn preview_campaign(
     for (label, recipient) in selected {
         let mut rendered_steps = Vec::new();
         let mut step1_subj = String::new();
-        for step in &canonical_steps {
+        for base in &canonical_steps {
+            let step=&studio::step(plan.as_ref(),recipient.id,base.clone());
             let subj = if step.step_order == 1 {
                 let s1 = render_template(
                     step.subject_template.as_deref().unwrap_or(""),
@@ -1541,6 +1579,8 @@ pub fn preview_campaign(
     .to_rfc3339();
 
     Ok(CampaignPreview {
+        review_sha256: None,
+        forecast: detail.performance.forecast,
         campaign_id: s.id.clone(),
         campaign_name: s.name.clone(),
         status: s.status.clone(),
@@ -1649,13 +1689,42 @@ pub fn approve_campaign(
     expected_list_sha256: &str,
     surface: &str,
 ) -> Result<CampaignApproval, AppError> {
+    approve_reviewed_campaign(conn, campaign_id, expected_steps_sha256, expected_list_sha256, surface, None)
+}
+
+pub fn approve_reviewed_campaign(
+    conn: &mut Connection,
+    campaign_id: &str,
+    expected_steps_sha256: &str,
+    expected_list_sha256: &str,
+    surface: &str,
+    version: Option<&str>,
+) -> Result<CampaignApproval, AppError> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let approval = approve_locked(&tx, campaign_id, expected_steps_sha256, expected_list_sha256, surface, version)?;
+    tx.commit()?;
+    Ok(approval)
+}
+
+fn approve_locked(
+    tx: &rusqlite::Transaction<'_>,
+    campaign_id: &str,
+    expected_steps_sha256: &str,
+    expected_list_sha256: &str,
+    surface: &str,
+    version: Option<&str>,
+) -> Result<CampaignApproval, AppError> {
     if !matches!(surface, "desktop" | "remote") {
         return Err(AppError::General(format!(
             "approval surface must be 'desktop' or 'remote', got '{surface}'"
         )));
     }
-    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
 
+    if surface == "remote" && (version.is_some() || studio::load(tx, campaign_id)?.is_some()) {
+        if version != Some(studio::review_version(tx, campaign_id)?.as_str()) {
+            return Err(AppError::General("fingerprint_mismatch: reload the campaign".into()));
+        }
+    }
     let postal = get_postal_address(&tx)?;
     if postal.is_none() {
         return Err(AppError::General(
@@ -1723,7 +1792,7 @@ pub fn approve_campaign(
         )));
     }
 
-    let account = accounts::get_by_id(&tx, &account_id)?
+    let account = accounts::get_by_id(tx, &account_id)?
         .ok_or_else(|| AppError::General("sender account not found".into()))?;
     if !account.campaign_sender {
         return Err(AppError::General(format!(
@@ -1732,7 +1801,7 @@ pub fn approve_campaign(
         )));
     }
 
-    let fp = compute_campaign_fingerprints(&tx, campaign_id)?;
+    let fp = compute_campaign_fingerprints(tx, campaign_id)?;
     if fp.eligible_count <= 0 {
         return Err(AppError::General(
             "cannot approve campaign with 0 eligible recipients".into(),
@@ -1822,7 +1891,7 @@ pub fn approve_campaign(
     )?;
 
     log_event(
-        &tx,
+        tx,
         campaign_id,
         if approval_kind == "delta" {
             "campaign_delta_approved"
@@ -1851,7 +1920,6 @@ pub fn approve_campaign(
         map_approval,
     )?;
 
-    tx.commit()?;
     Ok(approval)
 }
 
@@ -2528,7 +2596,9 @@ pub fn get_campaign_detail(
     let recipients = load_recipients(conn, campaign_id)?;
     let events = load_events(conn, campaign_id, 200)?;
     let fp = compute_campaign_fingerprints(conn, campaign_id)?;
+    let performance=studio::performance(conn,&summary,&recipients,&steps)?;
     Ok(Some(CampaignDetail {
+        performance,
         summary,
         steps,
         recipients,
@@ -2624,7 +2694,9 @@ pub fn claim_next_send(
                 window_days, window_start_hour, window_end_hour, start_date
          FROM campaigns
          WHERE status IN ('approved', 'sending') AND needs_reapproval = 0
-         ORDER BY created_at ASC, rowid ASC",
+         ORDER BY (SELECT count(*) FROM campaign_sends cs WHERE cs.campaign_id=campaigns.id
+            AND cs.status='sent' AND COALESCE(cs.sent_at,cs.claimed_at,cs.created_at)>=?1),
+            created_at ASC, rowid ASC",
     )?;
     let active_campaigns: Vec<(
         String,
@@ -2639,7 +2711,7 @@ pub fn claim_next_send(
         i32,
         Option<String>,
     )> = stmt
-        .query_map([], |r| {
+        .query_map([&day_start_utc], |r| {
             Ok((
                 r.get(0)?,
                 r.get(1)?,
@@ -2765,13 +2837,25 @@ pub fn claim_next_send(
         let total_steps = steps.len() as i32;
         let declared_slots: Vec<String> = serde_json::from_str(&slots_json).unwrap_or_default();
 
+        let experiment=studio::load(&tx,&campaign_id)?;
+        let recent=if experiment.is_some(){studio::recent(&tx,now_utc)?}else{HashMap::new()};
         // Find an eligible recipient with a due step.
-        let mut r_stmt = tx.prepare(
+        // The local sourcing job installs this opt-in view and an insert guard
+        // in one transaction. Skip held recipients so they cannot starve later
+        // verified recipients. Missing evidence (including a missing view) never
+        // falls back to the unrestricted query on a managed database.
+        let managed = get_setting(&tx, "require_verified_mailbox")?.is_some();
+        let mut r_stmt = tx.prepare(if managed {
+            "SELECT r.id, r.email, r.slots_json FROM campaign_recipients r
+             JOIN cx_outreach_current v ON v.recipient_id=r.id AND v.email=r.email
+             WHERE r.campaign_id=?1 AND r.status IN ('pending','active')
+               AND r.approved_at IS NOT NULL ORDER BY r.id ASC"
+        } else {
             "SELECT id, email, slots_json
              FROM campaign_recipients
              WHERE campaign_id = ?1 AND status IN ('pending', 'active') AND approved_at IS NOT NULL
-             ORDER BY id ASC",
-        )?;
+             ORDER BY id ASC"
+        })?;
         let candidates: Vec<(i64, String, String)> = r_stmt
             .query_map(params![campaign_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
             .collect::<Result<_, _>>()?;
@@ -2873,7 +2957,10 @@ pub fn claim_next_send(
                 continue;
             }
 
-            let canonical_step = step.to_canonical();
+            if let Some(arm)=experiment.as_ref().and_then(|p|p.assignments.get(&recipient_id)){
+                if !studio::allowed(arm,&recipient_email,now_utc,&recent,&window_days,window_start_hour,window_end_hour){continue}
+            }
+            let canonical_step = studio::step(experiment.as_ref(), recipient_id,step.to_canonical());
             let step1_subject = prev_sends
                 .iter()
                 .find(|(ord, _, _, _, _)| *ord == 1)
@@ -2901,6 +2988,7 @@ pub fn claim_next_send(
                     Err(_) => continue,
                 };
             let (sender_display_name, sender_signature) = load_account_identity(&tx, &account)?;
+            let sender_display_name=experiment.as_ref().map(|p|p.sender_name.clone()).or(sender_display_name);
             let rendered_body_plain = compose_campaign_plain_body(
                 &rendered_body_raw,
                 sender_signature.as_deref(),
@@ -2928,8 +3016,8 @@ pub fn claim_next_send(
             tx.execute(
                 "INSERT INTO campaign_sends (
                     campaign_id, recipient_id, step_order, account_id,
-                    status, rendered_subject, claimed_at, created_at, updated_at
-                ) VALUES (?1, ?2, ?3, ?4, 'sending', ?5, ?6, ?6, ?6)",
+                    status, rendered_subject, claimed_at, created_at, updated_at, rendered_body_plain
+                ) VALUES (?1, ?2, ?3, ?4, 'sending', ?5, ?6, ?6, ?6, ?7)",
                 params![
                     campaign_id,
                     recipient_id,
@@ -2937,6 +3025,7 @@ pub fn claim_next_send(
                     account_id,
                     rendered_subject,
                     now_iso,
+                    rendered_body_plain,
                 ],
             )?;
             let send_id = tx.last_insert_rowid();
@@ -4262,6 +4351,30 @@ mod tests {
     }
 
     #[test]
+    fn managed_claim_skips_unverified_mailboxes_and_fails_closed_without_view() {
+        let mut conn = setup_db();
+        let offset = FixedOffset::west_opt(5 * 3600).unwrap();
+        let now = offset.with_ymd_and_hms(2026, 11, 30, 10, 0, 0).unwrap().with_timezone(&Utc);
+        let id = create_campaign(&conn, sample_create("acc1"), "agent").unwrap().summary.id;
+        add_recipients(&conn, &id, &[
+            rec("held@acme.example", "Held", "Acme"),
+            rec("good@acme.example", "Good", "Acme"),
+        ], "agent").unwrap();
+        let fp = compute_campaign_fingerprints(&conn, &id).unwrap();
+        approve_campaign(&mut conn, &id, &fp.steps_sha256, &fp.list_sha256, "desktop").unwrap();
+        set_setting(&conn, "require_verified_mailbox", "1").unwrap();
+        assert!(claim_next_send(&mut conn, now, offset).is_err());
+        conn.execute_batch(
+            "CREATE TABLE cx_outreach_current(recipient_id INTEGER PRIMARY KEY, email TEXT);
+             INSERT INTO cx_outreach_current SELECT id, 'wrong@acme.example' FROM campaign_recipients;"
+        ).unwrap();
+        assert!(claim_next_send(&mut conn, now, offset).unwrap().0.is_none());
+        conn.execute("UPDATE cx_outreach_current SET email='good@acme.example'", []).unwrap();
+        let claim = claim_next_send(&mut conn, now, offset).unwrap().0.unwrap();
+        assert_eq!(claim.recipient_email, "good@acme.example");
+    }
+
+    #[test]
     fn claim_before_send_never_retries_ambiguity_and_enforces_cap_across_campaigns() {
         let mut conn = setup_db();
         let offset = FixedOffset::west_opt(5 * 3600).unwrap();
@@ -4331,6 +4444,12 @@ mod tests {
             claim_next_send(&mut conn, t0 + Duration::seconds(65), offset).unwrap();
         let claimed2 = claimed2.expect("second recipient claimed");
         assert_eq!(claimed2.recipient_email, "two@acme.example");
+        let stored: String = conn.query_row(
+            "SELECT rendered_body_plain FROM campaign_sends WHERE id=?1",
+            [claimed2.send_id],
+            |row| row.get(0),
+        ).unwrap();
+        assert_eq!(stored, claimed2.rendered_body_plain);
         complete_claimed_send_at(
             &mut conn,
             claimed2.send_id,
@@ -4719,4 +4838,54 @@ mod tests {
         let err = set_campaign_start_date(&mut conn, &id, Some(&today.to_string()), "desktop").unwrap_err();
         assert!(err.to_string().contains("already started"), "{err}");
     }
+    #[test]
+    fn experiment_requires_fresh_approval_and_claim_matches_sample() {
+        let mut conn = setup_db();
+        let mut cfg = sample_create("acc1");
+        cfg.window_days = Some("1,2,3,4,5,6,7".into());
+        cfg.window_start_hour = Some(0);
+        cfg.window_end_hour = Some(24);
+        cfg.daily_cap = Some(1);
+        cfg.approval_ttl_days = Some(1);
+        let c = create_campaign(&conn, cfg, "desktop").unwrap();
+        let id = &c.summary.id;
+        add_recipients(&conn,id,&[rec("a@school.example","A","North"),rec("b@school.example","B","North")],"desktop").unwrap();
+        let d = get_campaign_detail(&conn,id).unwrap().unwrap();
+        let plan = studio::Plan {campaign_id:id.clone(),sender_name:"Sam T".into(),
+            assignments:d.recipients.iter().enumerate().map(|(i,r)|(r.id,studio::Arm{
+                variant:format!("Test {i}"),timezone:"America/Chicago".into(),district:Some("North".into()),
+                subject:format!("Topic {i}"),opener:format!("Personal {i}"),followup:format!("Activity {i}"),
+            })).collect()};
+        let now=Utc::now();
+        let offset=FixedOffset::east_opt(0).unwrap();
+        approve_campaign(&mut conn,id,&d.steps_sha256,&d.list_sha256,"desktop").unwrap();
+        let mut bad=plan.clone();
+        bad.assignments.values_mut().next().unwrap().timezone="fake".into();
+        assert!(studio::stage(&mut conn,bad,&d.steps_sha256,&d.list_sha256).is_err());
+        studio::stage(&mut conn,plan,&d.steps_sha256,&d.list_sha256).unwrap();
+        assert!(claim_next_send(&mut conn,now,offset).unwrap().0.is_none());
+        assert!(approve_campaign(&mut conn,id,&d.steps_sha256,&d.list_sha256,"desktop").is_err());
+        let p=preview_campaign(&conn,id,1,None).unwrap();
+        assert_eq!(p.samples.len(),2);
+        assert_eq!(p.forecast.remaining,4);
+        assert!(p.forecast.before_expiry<4);
+        assert!(p.forecast.finish.is_some());
+        approve_campaign(&mut conn,id,&p.steps_sha256,&p.list_sha256,"desktop").unwrap();
+        let claim=claim_next_send(&mut conn,now,offset).unwrap().0.unwrap();
+        assert_eq!(claim.rendered_subject,"Topic 0");
+        assert_eq!(claim.sender_display_name.as_deref(),Some("Sam T"));
+        assert_eq!(claim.rendered_body_plain,p.samples[0].steps[0].body_plain);
+        complete_claimed_send_at(&mut conn,claim.send_id,SendOutcome::Sent{message_id:"<abc@example.org>".into(),rendered_subject:claim.rendered_subject},now).unwrap();
+        assert!(studio::record(&conn,"other",claim.recipient_id,"meeting","yes").is_err());
+        studio::record(&conn,id,claim.recipient_id,"meeting","yes").unwrap();
+        studio::record(&conn,id,claim.recipient_id,"meeting","yes").unwrap();
+        let d=get_campaign_detail(&conn,id).unwrap().unwrap();
+        assert_eq!(d.performance.variants["Test 0"]["meeting"],1);
+        assert_eq!(d.performance.variants["Test 0"]["contacted"],1);
+        conn.execute("UPDATE campaign_experiments SET plan=replace(plan,'Topic','Different')",[]).unwrap();
+        let (result,notes)=claim_next_send(&mut conn,now+Duration::minutes(5),offset).unwrap();
+        assert!(result.is_none());
+        assert_eq!(notes[0].reason,"fingerprint_mismatch");
+    }
+
 }

@@ -1,3 +1,4 @@
+pub mod history;
 use crate::error::AppError;
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
@@ -15,8 +16,8 @@ pub struct MailRule {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RuleCondition {
-    pub field: String,     // "from", "to", "subject", "body"
-    pub operator: String,  // "contains", "equals", "starts_with", "ends_with"
+    pub field: String,    // "from", "to", "subject", "body"
+    pub operator: String, // "contains", "equals", "starts_with", "ends_with"
     pub value: String,
 }
 
@@ -107,7 +108,12 @@ pub fn evaluate(
 ) -> Vec<RuleAction> {
     let mut actions = Vec::new();
     for rule in rules {
-        if !rule.is_active {
+        // Malformed legacy JSON decodes to an empty vector. Never let
+        // all() or contains("") turn a damaged rule into a catch-all.
+        if !rule.is_active
+            || rule.conditions.is_empty()
+            || rule.conditions.iter().any(|c| c.value.trim().is_empty())
+        {
             continue;
         }
         // Rule must match the account (or be global)
@@ -139,4 +145,72 @@ pub fn evaluate(
         }
     }
     actions
+}
+
+/// Mirror the editor's guards at the IPC boundary. Invalid legacy records
+/// remain listable so a person can inspect, repair or delete them.
+pub fn validate(rule: &MailRule) -> Result<(), AppError> {
+    if rule.name.trim().is_empty() || rule.conditions.is_empty() || rule.actions.is_empty() {
+        return Err(AppError::General(
+            "A rule needs a name, condition and action.".into(),
+        ));
+    }
+    if rule.conditions.iter().any(|c| {
+        !matches!(c.field.as_str(), "from" | "to" | "subject")
+            || !matches!(
+                c.operator.as_str(),
+                "equals" | "contains" | "starts_with" | "ends_with"
+            )
+            || c.value.trim().is_empty()
+    }) {
+        return Err(AppError::General(
+            "Use a nonempty sender, recipient or subject condition.".into(),
+        ));
+    }
+    if rule.actions.iter().any(|a| match a.action_type.as_str() {
+        "set_category" => !a.value.as_deref().is_some_and(history::valid_category),
+        "mark_read" | "mark_flagged" => false,
+        _ => true,
+    }) {
+        return Err(AppError::General(
+            "Unknown or unsupported mail rule action.".into(),
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn damaged_or_blank_conditions_never_match_incoming_mail() {
+        let mut rule = MailRule {
+            id: Some(1),
+            account_id: None,
+            name: "Legacy".into(),
+            priority: 0,
+            is_active: true,
+            conditions: vec![],
+            actions: vec![RuleAction {
+                action_type: "mark_read".into(),
+                value: None,
+            }],
+        };
+        let matches = |r: &MailRule| {
+            evaluate(std::slice::from_ref(r), "a@example.com", "", "", "", "a").len()
+        };
+        assert!(validate(&rule).is_err());
+        assert_eq!(matches(&rule), 0);
+        rule.conditions.push(RuleCondition {
+            field: "from".into(),
+            operator: "contains".into(),
+            value: String::new(),
+        });
+        assert!(validate(&rule).is_err());
+        assert_eq!(matches(&rule), 0);
+        rule.conditions[0].value = "example.com".into();
+        assert!(validate(&rule).is_ok());
+        assert_eq!(matches(&rule), 1);
+    }
 }

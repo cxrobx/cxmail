@@ -12,43 +12,125 @@ use cxmail_db::db;
 use rusqlite::Connection;
 use serde::Serialize;
 
-/// Outcome of scheduling a send: the new row id plus how many earlier *pending*
-/// sends to the same recipients+subject it replaced. Lets the UI tell the user
-/// "the latest schedule won" rather than silently double-queueing.
+/// Retain the existing IPC shape. Only explicit edits replace a schedule.
 #[derive(Debug, Serialize)]
 pub struct ScheduleResult {
     pub id: i64,
     pub superseded: usize,
 }
 
-/// Lowercased, trimmed, sorted, de-duplicated `to:` addresses — the recipient
-/// half of a scheduled-send identity.
-pub fn recipient_key(email: &smtp::OutgoingEmail) -> Vec<String> {
-    let mut addrs: Vec<String> = email
-        .to
+/// IMAP source of a compose action. A plain new message has no source.
+#[derive(Debug, Clone, serde::Deserialize, Serialize)]
+pub struct SourceDraft {
+    pub folder: String,
+    pub uid: u32,
+    pub draft_id: Option<String>,
+    /// Never accept a caller-supplied mailbox generation.
+    #[serde(skip_deserializing)]
+    pub uidvalidity: Option<u32>,
+}
+
+#[derive(Serialize)]
+struct Envelope<'a> {
+    #[serde(flatten)]
+    email: &'a smtp::OutgoingEmail,
+    delivery_message_id: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source_draft: Option<&'a SourceDraft>,
+}
+
+pub fn snapshot(
+    email: &smtp::OutgoingEmail,
+    message_id: &str,
+    source_draft: Option<&SourceDraft>,
+) -> Result<String, AppError> {
+    serde_json::to_string(&Envelope {
+        email,
+        delivery_message_id: message_id,
+        source_draft,
+    })
+    .map_err(|_| AppError::General("Could not save the outgoing message".into()))
+}
+
+/// Check the envelope on the trusted side for compose, scheduled mail and
+/// proposal approval. Header folding is the MIME builder's responsibility.
+pub fn validate(email: &smtp::OutgoingEmail) -> Result<(), AppError> {
+    // Only CXMail's explicit unresolved decisions are blocking. Ignore
+    // examples in quoted history and signatures, as the composer does.
+    let prose = if email.html_body.trim().is_empty() {
+        email
+            .plain_body
+            .as_deref()
+            .unwrap_or_default()
+            .split("\n>")
+            .next()
+            .unwrap_or_default()
+            .to_owned()
+    } else {
+        let (authored, _) = super::parser::draft_html_parts(&email.html_body);
+        super::parser::html_to_plain_text(authored)
+    };
+    let prose = prose
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_ascii_lowercase();
+    if [
+        "[confirm availability]",
+        "[confirm decision]",
+        "[confirm next steps]",
+    ]
+    .iter()
+    .any(|slot| prose.contains(slot))
+    {
+        return Err(AppError::General(
+            "Resolve the confirmation placeholder before sending.".into(),
+        ));
+    }
+    let unsafe_header = |s: &str| s.contains(['\r', '\n', '\0']);
+    let invalid_address = |s: &str| s != s.trim() || !cxmail_core::campaigns::is_valid_email(s);
+    if email.to.is_empty()
+        || invalid_address(&email.from_email)
+        || email
+            .to
+            .iter()
+            .chain(&email.cc)
+            .chain(&email.bcc)
+            .any(|r| invalid_address(&r.email) || r.name.as_deref().is_some_and(unsafe_header))
+    {
+        return Err(AppError::General(
+            "Check the sender and recipient addresses.".into(),
+        ));
+    }
+    if unsafe_header(&email.subject)
+        || [
+            &email.from_name,
+            &email.in_reply_to,
+            &email.references,
+            &email.list_unsubscribe,
+        ]
         .iter()
-        .map(|r| r.email.trim().to_lowercase())
-        .filter(|s| !s.is_empty())
-        .collect();
-    addrs.sort();
-    addrs.dedup();
-    addrs
+        .any(|h| h.as_deref().is_some_and(unsafe_header))
+        || email
+            .attachments
+            .iter()
+            .any(|a| unsafe_header(&a.filename) || unsafe_header(&a.content_type))
+    {
+        return Err(AppError::General(
+            "A mail header contains an invalid line break.".into(),
+        ));
+    }
+    Ok(())
 }
 
-/// Subject with surrounding/internal whitespace collapsed and lowercased, so two
-/// schedules of the same reply whose subjects differ only by stray tabs/spaces
-/// (observed in the wild — `\t` vs `\t\t`) still compare equal.
-pub fn subject_key(subject: &str) -> String {
-    subject.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
-}
-
-/// Resolve the From, supersede any earlier pending send with the same
-/// recipients + subject on this account, and insert the row.
+/// Resolve the sender and freeze the approved payload. Never infer an edit
+/// from a subject line, even when every recipient matches.
 pub fn schedule_outgoing(
     conn: &Connection,
     account_id: &str,
     email: smtp::OutgoingEmail,
     send_at: &str,
+    source_draft: Option<&SourceDraft>,
 ) -> Result<ScheduleResult, AppError> {
     // Resolve the From now, while the user is here to be told — the fire-time
     // worker deliberately sends what was already approved rather than
@@ -69,36 +151,11 @@ pub fn schedule_outgoing(
         email.from_name = Some(name);
     }
 
-    let email_json = serde_json::to_string(&email)
-        .map_err(|e| AppError::General(format!("Failed to serialize email: {}", e)))?;
-
-    let new_to = recipient_key(&email);
-    let new_subject = subject_key(&email.subject);
-
-    // Rescheduling the same email must REPLACE its prior schedule, not queue a
-    // second copy (that double-sends to the recipient). Supersede any earlier
-    // pending send on this account whose recipients + normalized subject match.
-    let mut superseded = 0usize;
-    for row in db::scheduled::list_pending(conn)? {
-        if row.account_id != account_id {
-            continue;
-        }
-        let existing: smtp::OutgoingEmail = match serde_json::from_str(&row.email_json) {
-            Ok(e) => e,
-            Err(_) => continue,
-        };
-        if recipient_key(&existing) == new_to && subject_key(&existing.subject) == new_subject {
-            db::scheduled::delete(conn, row.id)?;
-            superseded += 1;
-        }
-    }
-
+    validate(&email)?;
+    let message_id = format!("<{}@cxmail.app>", uuid::Uuid::new_v4());
+    let email_json = snapshot(&email, &message_id, source_draft)?;
     let id = db::scheduled::insert(conn, account_id, &email_json, send_at)?;
-    log::info!(
-        "Scheduled email {} for {} (account {}); superseded {} earlier pending",
-        id, send_at, account_id, superseded
-    );
-    Ok(ScheduleResult { id, superseded })
+    Ok(ScheduleResult { id, superseded: 0 })
 }
 
 #[cfg(test)]
@@ -112,7 +169,10 @@ mod tests {
             from_name: None,
             to: to
                 .iter()
-                .map(|e| EmailRecipient { name: None, email: (*e).into() })
+                .map(|e| EmailRecipient {
+                    name: None,
+                    email: (*e).into(),
+                })
                 .collect(),
             cc: vec![],
             bcc: vec![],
@@ -128,28 +188,40 @@ mod tests {
     }
 
     #[test]
-    fn subject_key_collapses_stray_whitespace() {
-        // The real duplicate differed only by `\t` vs `\t\t` in the subject;
-        // both must normalize to the same key so the second supersedes the first.
-        let a = "Re: Meeting - Wednesday,\t June 17th @ 9 am cst";
-        let b = "Re: Meeting - Wednesday,\t\t June 17th @ 9 am cst";
-        assert_eq!(subject_key(a), subject_key(b));
+    fn unresolved_decisions_only_block_authored_text() {
+        let mut outgoing = email(&["to@example.org"], "Update");
+        outgoing.html_body = "<p>[Confirm <b>decision</b>]</p>".into();
+        assert!(validate(&outgoing).is_err());
+        outgoing.html_body = "<p>OK</p><blockquote>[confirm next steps]</blockquote>".into();
+        assert!(validate(&outgoing).is_ok());
+        outgoing.html_body.clear();
+        outgoing.plain_body = Some("[confirm availability]".into());
+        assert!(validate(&outgoing).is_err());
     }
 
     #[test]
-    fn recipient_key_is_case_and_order_insensitive() {
+    fn every_recipient_and_header_is_checked() {
+        let mut outgoing = email(&["to@example.org"], "Update");
+        assert!(validate(&outgoing).is_ok());
+        outgoing.bcc.push(EmailRecipient {
+            name: None,
+            email: "invalid".into(),
+        });
+        assert!(validate(&outgoing).is_err());
+        outgoing.bcc.clear();
+        outgoing.subject = "Update\r\nBcc: extra@example.org".into();
+        assert!(validate(&outgoing).is_err());
+    }
+
+    #[test]
+    fn delivery_id_survives_without_changing_outgoing_headers() {
+        let outgoing = email(&["to@example.org"], "Update");
+        let saved = snapshot(&outgoing, "<id@cxmail.app>", None).unwrap();
+        let restored: OutgoingEmail = serde_json::from_str(&saved).unwrap();
+        assert_eq!(restored.to[0].email, "to@example.org");
         assert_eq!(
-            recipient_key(&email(&["Dana@Northwind.example", "a@b.com"], "x")),
-            recipient_key(&email(&["a@b.com", "dana@northwind.example"], "x")),
+            serde_json::from_str::<serde_json::Value>(&saved).unwrap()["delivery_message_id"],
+            "<id@cxmail.app>"
         );
-    }
-
-    #[test]
-    fn different_recipient_or_subject_does_not_match() {
-        assert_ne!(
-            recipient_key(&email(&["dana@northwind.example"], "x")),
-            recipient_key(&email(&["other@northwind.example"], "x")),
-        );
-        assert_ne!(subject_key("Re: deal terms"), subject_key("Re: invoice"));
     }
 }
