@@ -24,6 +24,63 @@ final class CampaignPlanTests: XCTestCase {
         }
     }
 
+    func testApprovalIsGuardedAndNeverRetries() async throws {
+        let url = URL(string: "https://mini.example.ts.net")
+        let fixture = APIClient(baseURL: url, fixture: true)
+        let id = "cmp_" + String(repeating: "c", count: 32)
+        let plan: CampaignChange = try await fixture.get("/api/campaign-change", query: [.init(name: "id", value: id)])
+        XCTAssertTrue(plan.valid(for: id))
+        XCTAssertFalse(plan.valid(for: id + "x"))
+        XCTAssertTrue(plan.confirmation.contains("2 will finish the original sequence"))
+        XCTAssertTrue(plan.confirmation.contains("19 already finished"))
+        XCTAssertTrue(plan.confirmation.contains("Up to 8 emails"))
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [FailingProtocol.self]
+        let store = CampaignsStore(api: APIClient(baseURL: url, session: URLSession(configuration: config)))
+        let before = Fixtures.campaignApprovals
+        FailingProtocol.calls = 0
+        store.mutating = true
+        do { _ = try await store.approveChanges(plan); XCTFail("Double tap") } catch { }
+        XCTAssertEqual(FailingProtocol.calls, 0)
+        store.mutating = false
+        defer {
+            FailingProtocol.responseCode = 502
+            FailingProtocol.responseBody = #"{"error":"The mini is unavailable"}"#
+        }
+        FailingProtocol.responseCode = 409
+        FailingProtocol.responseBody = #"{"code":"fingerprint_mismatch","error":"Reload"}"#
+        do { _ = try await store.approveChanges(plan); XCTFail("Stale plan") } catch MailError.campaignChanged { }
+        XCTAssertEqual(FailingProtocol.calls, 1)
+        FailingProtocol.responseCode = 502
+        do { _ = try await store.approveChanges(plan); XCTFail("Lost response") } catch MailError.server { }
+        XCTAssertEqual(FailingProtocol.calls, 2)
+        XCTAssertEqual(Fixtures.campaignApprovals, before)
+        XCTAssertFalse(store.mutating)
+    }
+
+    func testReviewRequiresMatchingRenderedVersionAndAllVariants() async throws {
+        let api = APIClient(baseURL: URL(string: "https://mini.example.ts.net"), fixture: true)
+        let id = "cmp_" + String(repeating: "b", count: 32)
+        let change: CampaignChange = try await api.get("/api/campaign-change", query: [.init(name: "id", value: id)])
+        var preview = try XCTUnwrap(change.preview)
+        func paired() -> CampaignChange {
+            CampaignChange(campaignId: id, progress: nil, plan: change.plan, preview: preview)
+        }
+        XCTAssertTrue(paired().valid(for: id))
+        XCTAssertNil(change.changes(since: change))
+        preview.reviewSha256 = String(repeating: "0", count: 64)
+        XCTAssertFalse(paired().valid(for: id))
+        preview = try XCTUnwrap(change.preview)
+        preview.samples?.removeLast()
+        XCTAssertFalse(paired().valid(for: id))
+        preview = try XCTUnwrap(change.preview)
+        preview.senderEmail = "other@studio.example"
+        XCTAssertFalse(paired().valid(for: id))
+        preview = try XCTUnwrap(change.preview)
+        preview.stepsSha256 = nil
+        XCTAssertFalse(paired().valid(for: id))
+    }
+
     func testReviewIsAReadOnlyRequestToConfiguredMini() async throws {
         let api = APIClient(baseURL: URL(string: "https://mini.example.ts.net"), fixture: true)
         let id = "cmp_" + String(repeating: "a", count: 32)

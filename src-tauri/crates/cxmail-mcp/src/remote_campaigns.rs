@@ -7,6 +7,8 @@
 //! `remote_send.rs`.
 
 use crate::db;
+mod stage;
+pub use stage::{approve_proposal, preview_proposal, stage_proposal};
 use crate::db::campaigns::{
     CampaignApproval, CampaignDetail, CampaignPreview, CampaignSummary,
 };
@@ -73,8 +75,15 @@ pub fn preview(
     campaign_id: &str,
     sample_count: usize,
 ) -> Result<CampaignPreview, AppError> {
-    let conn = open_db(db_path)?;
-    db::campaigns::preview_campaign(&conn, campaign_id, sample_count, None)
+    let mut conn = Connection::open_with_flags(db_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    conn.busy_timeout(Duration::from_secs(5))?;
+    let tx = conn.transaction()?;
+    let mut preview = db::campaigns::preview_campaign(&tx, campaign_id, sample_count, None)?;
+    if tx.query_row("SELECT EXISTS(SELECT 1 FROM campaign_experiments WHERE campaign_id=?1)",
+                    [campaign_id], |r| r.get::<_, bool>(0))? {
+        preview.review_sha256 = Some(db::campaigns::studio::review_version(&tx, campaign_id)?);
+    }
+    Ok(preview)
 }
 
 pub fn approve(
@@ -82,16 +91,23 @@ pub fn approve(
     campaign_id: &str,
     steps_sha256: &str,
     list_sha256: &str,
+    version: Option<&str>,
 ) -> Result<CampaignApproval, AppError> {
     let mut conn = open_db(db_path)?;
-    let approval = db::campaigns::approve_campaign(
+    let approval = db::campaigns::approve_reviewed_campaign(
         &mut conn,
         campaign_id,
         steps_sha256,
         list_sha256,
         "remote",
+        version,
     )?;
-    let summary = db::campaigns::get_campaign_summary(&conn, campaign_id)
+    notify_approval(&conn, campaign_id);
+    Ok(approval)
+}
+
+fn notify_approval(conn: &Connection, campaign_id: &str) {
+    let summary = db::campaigns::get_campaign_summary(conn, campaign_id)
         .ok()
         .flatten();
     let title = "CXMail Campaign Approved (Remote)";
@@ -103,7 +119,6 @@ pub fn approve(
         None => format!("Campaign {} approved from CXMail Remote", campaign_id),
     };
     post_macos_notification(title, &body);
-    Ok(approval)
 }
 
 pub fn resume(
@@ -235,23 +250,17 @@ pub fn set_postal_address(db_path: &str, address: &str) -> Result<Option<String>
 mod tests {
     use super::*;
 
-    struct TempDb(std::path::PathBuf);
+    pub(super) struct TempDb(pub(super) std::path::PathBuf);
     impl Drop for TempDb {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
     }
 
-    fn temp_db() -> (TempDb, String) {
-        let dir = std::env::temp_dir().join(format!(
-            "cxmail-remote-campaigns-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
+    pub(super) fn temp_db() -> (TempDb, String) {
+        // Parallel tests can start within the same clock tick on macOS.
+        let dir = std::env::temp_dir().join(format!("cxmail-remote-campaigns-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
         let path = dir.join("cxmail.db");
         let conn = Connection::open(&path).unwrap();
         db::schema::initialize(&conn).unwrap();

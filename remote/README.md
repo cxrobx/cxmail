@@ -153,10 +153,37 @@ also require the JSON/header guard. No scheduling or send tool is added to MCP.
 
 ## Campaign proposals
 
+The phone resolves `GET /api/campaign-change?id=<id>` on authenticated Remote.
+Applied experiments return a progress marker. Otherwise the signed helper
+renders the projected plan on a read-only connection. It computes the future
+steps fingerprint from the same serialized assignments used for storage. The
+phone checks the campaign ID, version, samples and approval fingerprints.
+
+The final confirmation sends `POST /api/campaigns/approve-changes` with only
+`campaign_id`, `review_sha256`, `steps_sha256` and `list_sha256`. The signed
+`remote campaign-approve --changes` helper rechecks the file and snapshot
+under one SQLite writer lock. It stages, checks both fingerprints using the
+ordinary approval rules and reads the file again before committing. A failed
+check rolls back both actions. A missing receipt requires a read of current
+status. An existing frozen review uses the ordinary approval endpoint.
+
 The authenticated `GET /api/campaign-plan?id=<id>` returns proposed plain text
 and current timing for pending recipients. The mini checks the local file and the
 read-only database in [campaign_plan.py](campaign_plan.py). It never invokes a
-send helper or writes a campaign. See [link setup](../docs/draft-links.md).
+send helper or writes a campaign. A paused experiment awaiting approval is read
+from the frozen assignment in SQLite. See [link setup](../docs/draft-links.md).
+
+Authenticated JSON `POST /api/campaigns/stage` accepts only `campaign_id` and
+`review_sha256`. Remote recomputes the review and passes these two fields on
+stdin to the separately signed `remote campaign-stage` command. No MCP tool is
+added. The helper checks the same version under BEGIN IMMEDIATE and uses the
+desktop staging transaction. Both implementations hash the ordered projections
+in [campaign_snapshot.sql](campaign_snapshot.sql) as compact UTF-8 JSON arrays.
+An unstaged version also covers the proposal bytes and modification time. The
+response identifies the paused campaign and its new version. An experiment's
+approval requires that preview version as well as both approval fingerprints.
+Ship the signed helper before restarting Remote. Check for active companion
+sends and chat first, and keep the schedule database and helper override intact.
 
 ## Security
 

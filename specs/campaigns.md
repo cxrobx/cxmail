@@ -295,3 +295,63 @@ rendered subject and the Message-ID; re-render from approved templates).
    invocation of `cxmail-mcp remote campaign-approve|campaign-resume|campaign-sender|campaign-postal-address|send-draft` with a reason
    pointing at CXMail Desktop and CXMail Remote.
 
+
+## Experiments and outcome review (v74)
+
+Desktop → Campaigns → Results reads a prepared JSON plan from a file the user
+chooses, or from `~/Library/Application Support/CXMail Outreach/<campaign_id>.json`.
+Reading changes nothing. The user can inspect each recipient, both texts and
+the sender, then select **Pause and stage for approval**. Staging checks the two
+displayed fingerprints and the exact current pending IDs under an immediate
+transaction. No tool enrolls or approves anyone. A human must review and approve
+again after staging. This version freezes enrollment and experiment copy.
+A two-step campaign can have two to six labels. Example file for pending IDs 11 and 12
+
+```json
+{
+  "campaign_id": "cmp_example",
+  "sender_name": "Sam",
+  "assignments": {
+    "11": {"variant":"A", "timezone":"America/Denver", "district":"north",
+           "subject":"Sample", "opener":"Would a sample help?", "followup":"Here is an example."},
+    "12": {"variant":"B", "timezone":"America/Chicago", "district":"south",
+           "subject":"Activity", "opener":"Here is an activity.", "followup":"Would a second example help?"}
+  }
+}
+```
+
+Use plain text with all variables resolved. A null district disables the
+organization limit for an individual address, useful for public email providers.
+The serialized plan is part of the steps fingerprint. Earlier clients computing
+the legacy hash cannot claim an experiment. The sender label applies to the
+campaign. Previously contacted people retain original copy and timing. Every
+active variant gets a sample in approval. Both preview and claim apply the same
+step override before signature, unsubscribe line and footer assembly.
+
+On iPhone the proposal and the rendered approval preview share one review.
+The preview projects the pending assignments on a read-only connection and
+includes the new steps digest, list digest and source version. Only the final
+human confirmation can apply and approve the assignment in a single transaction.
+Changed files, live edits, delivery races and replayed requests fail closed.
+A link to an applied experiment opens progress even when the plan file is gone.
+
+An assigned recipient must be inside both the sender's and their own local
+window. For grouped contacts a previous claim in the last 24 hours on the
+district or domain blocks another touch, across accounts and campaigns.
+Unknown delivery counts. Among eligible campaigns the runner prefers fewer
+successful sends today and breaks ties by creation time. It enforces the same
+account-wide daily ceilings and gap as before.
+
+The estimate uses current queues, previous sends, district spacing, step delays,
+the midpoint of the configured gap and half-hour retries. It approximates other
+campaigns as having work ready until their approval expires. The selected
+campaign's estimated finish assumes continued human renewal. The forecast stops
+at 366 days or two million candidate checks. It never changes a send time or an
+approval. No holiday calendar is applied.
+
+Reply classification reads the synced reply and suggests a class, with ambiguous
+messages left for review. All replies, including automatic replies, still stop
+further steps. In Recipients, correct a suggestion or record an outcome.
+Independent flags count once per recipient. Manually clearing one persists an
+override. No analytics write changes eligibility. Delivery health includes
+failures, unknown sends, and, when imported, aggregate domain authentication.

@@ -98,12 +98,33 @@ final class CampaignsStore {
         try await api.get("/api/campaign-preview", query: [.init(name: "id", value: id), .init(name: "samples", value: "3")])
     }
 
+    func approveChanges(_ change: CampaignChange) async throws {
+        guard let plan = change.plan, let preview = change.preview,
+              change.valid(for: change.campaignId), preview.blockers?.isEmpty == true else {
+            throw MailError.unexpected
+        }
+        try await review(preview, mode: .approve, applyingPlan: !plan.staged)
+    }
+
     /// Sends exactly the fingerprints of the preview the person was shown.
-    func review(_ preview: CampaignPreview, mode: CampaignReviewMode) async throws {
-        guard let prints = preview.fingerprints else { throw MailError.unexpected }
-        let body: [String: Any] = ["campaign_id": preview.campaignId, "steps_sha256": prints.steps, "list_sha256": prints.list]
+    func review(_ preview: CampaignPreview, mode: CampaignReviewMode, applyingPlan: Bool = false) async throws {
+        guard !mutating, let prints = preview.fingerprints else { throw MailError.unexpected }
+        var body: [String: Any] = ["campaign_id": preview.campaignId, "steps_sha256": prints.steps, "list_sha256": prints.list]
+        if mode == .approve, let version = preview.reviewSha256 {
+            guard CampaignFormat.isDigest(version) else { throw MailError.unexpected }
+            body["review_sha256"] = version
+        }
         mutating = true; defer { mutating = false }
-        _ = try await api.data(mode == .approve ? "/api/campaigns/approve" : "/api/campaigns/resume", body: body)
+        if mode == .approve {
+            struct ApprovalReceipt: Decodable {
+                let campaignId, stepsSha256, listSha256: String
+            }
+            let receipt: ApprovalReceipt = try await api.post(applyingPlan ? "/api/campaigns/approve-changes" : "/api/campaigns/approve", body: body)
+            guard receipt.campaignId == preview.campaignId, receipt.stepsSha256 == prints.steps,
+                  receipt.listSha256 == prints.list else { throw MailError.unexpected }
+        } else {
+            _ = try await api.data("/api/campaigns/resume", body: body)
+        }
         await afterMutation(preview.campaignId)
     }
 

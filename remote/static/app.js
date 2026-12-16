@@ -957,6 +957,14 @@ async function openCampaign(id) {
   catch (e) { box.replaceChildren(navbar("Campaign"), h("div", { class: "banner" }, e.message)); return; }
   renderCampaignDetail(d);
 }
+function forecastLine(f) {
+  return h("div", {class: f.before_expiry < f.remaining ? "banner warn" : "csec"},
+    h("b", {}, "Estimated finish " + (f.finish || "undetermined")),
+    h("div", {}, f.before_expiry + " of " + f.remaining + " emails before expiry. " +
+      (f.before_expiry < f.remaining ? "Further approval needed. " : "") +
+      f.sharing + " other campaigns share this mailbox. " + f.scheduled +
+      " local windows, " + f.grouped + " district limits. Assumes no replies and timely renewals."));
+}
 function renderCampaignDetail(d) {
   const box = $("#reader");
   const s = d.summary;
@@ -988,6 +996,13 @@ function renderCampaignDetail(d) {
     h("div", { class: "cstat" }, h("b", {}, String(cnt.bounced || 0)), h("span", {}, "Bounced")),
     h("div", { class: "cstat" }, h("b", {}, String(cnt.excluded || 0)), h("span", {}, "Excluded"))));
 
+  if (d.performance) {
+    if (d.performance.forecast.remaining) parts.push(forecastLine(d.performance.forecast));
+    parts.push(h("div", {class:"csec"}, h("h2", {}, "Results by recipient"),
+      ...Object.entries(d.performance.variants).map(([key, v]) => h("div", {class:"csample"},
+        h("b",{},key), h("div",{},Object.entries(v).map(([metric,n]) => n+" "+metric).join(" · ")))),
+      h("div",{class:"meta"},d.performance.health || "Authentication not checked")));
+  }
   if (s.start_date || startDateEditable(s)) parts.push(startDateSection(s));
 
   // Steps
@@ -1096,7 +1111,7 @@ function renderCampaignApproval(p, mode) {
   const parts = [navbar(isResume ? "Confirm resume" : "Confirm approval"),
     h("div", { class: "rmeta" },
       h("h1", {}, p.campaign_name),
-      h("div", { class: "meta" }, "From ", h("b", {}, p.sender_email), " · ", p.eligible_count, " eligible", p.delta_new_count ? " (" + p.delta_new_count + " new)" : ""),
+      h("div", { class: "meta" }, "From ", h("b", {}, [p.sender_display_name,p.sender_email].filter(Boolean).join(" · ")), " · ", p.eligible_count, " eligible", p.delta_new_count ? " (" + p.delta_new_count + " new)" : ""),
       h("div", { class: "meta" }, "Cap ", p.daily_cap, "/day (today ", p.sends_today_account, ") · gap ", p.min_gap_seconds, "–", p.max_gap_seconds, "s · ", fmtWindow(p)),
       h("div", { class: "meta" }, "Starts: ", h("b", {}, p.start_date ? fmtStartDate(p.start_date) + ", " + p.window_start_hour + ":00" : "as soon as you approve")),
       h("div", { class: "meta" }, "Approval valid ", p.approval_ttl_days, " days", p.start_date ? " from the start date" : "", " (expires ", fmtExpiry(p.estimated_expiry), ")"),
@@ -1108,7 +1123,8 @@ function renderCampaignApproval(p, mode) {
       ...p.blockers.map((b) => h("div", { style: "margin-top:4px" }, "• " + b))));
   }
 
-  // Three rendered samples
+  if (p.forecast?.remaining) parts.push(forecastLine(p.forecast));
+  // Render every variant.
   parts.push(h("div", { class: "csec" },
     h("h2", {}, "Rendered samples (" + (p.samples || []).length + ")"),
     ...(p.samples || []).map((sample) => h("div", { class: "csample" },
@@ -1154,6 +1170,7 @@ function renderCampaignApproval(p, mode) {
         campaign_id: p.campaign_id,
         steps_sha256: p.steps_sha256,
         list_sha256: p.list_sha256,
+        review_sha256: p.review_sha256 ?? undefined,
       });
       haptic(); toast(isResume ? "Campaign resumed" : "Campaign approved");
       refreshCampaignBadge();

@@ -233,7 +233,13 @@ struct CampaignDetailView: View {
                 if let error = state.error, detail != nil {
                     Section { Label(error, systemImage: "wifi.exclamationmark").foregroundStyle(.secondary) }
                 }
-                if let mode = summary.reviewMode {
+                if summary.pauseReason == "experiment_review", summary.reapproval {
+                    Section {
+                        NavigationLink { CampaignPlanView(store: store, id: id) } label: {
+                            Label("Review changes", systemImage: "checkmark.seal")
+                        }
+                    }
+                } else if let mode = summary.reviewMode {
                     Section {
                         NavigationLink(value: CampaignRoute.review(id, mode)) {
                             Label(reviewTitle(summary, mode), systemImage: "checkmark.seal")
@@ -245,12 +251,12 @@ struct CampaignDetailView: View {
                         Text("You’ll see rendered samples, every exclusion and the exact fingerprints before anything is sent.")
                     }
                 }
-                if !summary.isFinished, summary.tally.pending > 0 {
+                if !summary.isFinished, summary.tally.pending > 0, summary.pauseReason != "experiment_review" {
                     Section {
                         NavigationLink {
-                            CampaignPlanView(api: store.api, id: id)
+                            CampaignPlanView(store: store, id: id)
                         } label: {
-                            Label("Review proposed copy", systemImage: "doc.text.magnifyingglass")
+                            Label(detail?.performance?.variants.keys.contains(where: { $0 != "Original" }) == true ? "View campaign progress" : "Review proposed copy", systemImage: "doc.text.magnifyingglass")
                         }
                     }
                 }
@@ -258,6 +264,22 @@ struct CampaignDetailView: View {
                 progress(summary)
                 limits(summary)
                 if let detail {
+                    if let performance = detail.performance {
+                        Section("Outcomes by recipient") {
+                            if performance.forecast.remaining > 0 {
+                                Text(performance.forecast.report).font(.subheadline)
+                            }
+                            ForEach(performance.variants.keys.sorted(), id: \.self) { label in
+                                DisclosureGroup(label) {
+                                    let metrics = performance.variants[label] ?? [:]
+                                    ForEach(metrics.keys.sorted(), id: \.self) { key in
+                                        LabeledContent(key.capitalized, value: String(metrics[key] ?? 0))
+                                    }
+                                }
+                            }
+                            Text(performance.health ?? "Authentication not checked").font(.footnote)
+                        }
+                    }
                     steps(detail.steps ?? [])
                     recipients(summary, detail.recipients ?? [])
                     activity(detail.events ?? [])
@@ -574,7 +596,9 @@ struct CampaignReviewView: View {
     @State private var approvedTick = 0
 
     private var blocked: Bool { !(preview?.blockers ?? []).isEmpty }
-    private var canSubmit: Bool { preview?.fingerprints != nil && !blocked && !saving && !attempted && state != .loading }
+    private var canSubmit: Bool {
+        preview?.fingerprints != nil && !blocked && !saving && !store.mutating && !attempted && state == .loaded
+    }
     private var actionTitle: String { mode == .approve ? "Approve" : "Resume" }
 
     var body: some View {
@@ -699,6 +723,9 @@ struct CampaignReviewView: View {
                      : "Nothing sends before the start date. Sending pauses \(ttl) days after it until you approve again.")
             }
         }
+        if let forecast = p.forecast, forecast.remaining > 0 {
+            Section("Sending forecast") { Text(forecast.report).font(.subheadline) }
+        }
         if let address = p.postalAddress, !address.isEmpty {
             Section("Postal footer") { Text(address).font(.subheadline).textSelection(.enabled) }
         }
@@ -711,7 +738,9 @@ struct CampaignReviewView: View {
                             Text("Step \(step.stepOrder)").font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
                             if step.threadedReply == true { Text("Reply in thread").font(.footnote).foregroundStyle(.secondary) }
                             Spacer()
-                            if step.stepOrder > 1, let delay = step.delayDays {
+                            if step.stepOrder > 1, let seconds = p.steps?.first(where: { $0.stepOrder == step.stepOrder })?.delaySecondsOverride {
+                                Text("\(seconds) seconds later").font(.footnote).foregroundStyle(.secondary).monospacedDigit()
+                            } else if step.stepOrder > 1, let delay = step.delayDays {
                                 Text("\(delay) day\(delay == 1 ? "" : "s") later").font(.footnote).foregroundStyle(.secondary).monospacedDigit()
                             }
                         }
@@ -752,6 +781,10 @@ struct CampaignReviewView: View {
         Section {
             fingerprint("Steps", p.stepsSha256)
             fingerprint("Recipient list", p.listSha256)
+            if let version = p.reviewSha256 {
+                Text("Campaign version").font(.caption).foregroundStyle(.secondary)
+                Text(verbatim: version).font(.caption.monospaced()).textSelection(.enabled)
+            }
         } header: { Text("Approval fingerprints") } footer: {
             Text("Your approval covers exactly these. If the steps or list change, the mini refuses it and you review again.")
         }
@@ -775,7 +808,7 @@ struct CampaignReviewView: View {
         if let new = p.deltaNewCount, new > 0, new != eligible { return "\(eligible) eligible · \(new) new" }
         return "\(eligible) eligible"
     }
-    private func emails(_ p: CampaignPreview) -> Int { (p.eligibleCount ?? 0) * max(1, p.stepTotal) }
+    private func emails(_ p: CampaignPreview) -> Int { p.forecast?.remaining ?? ((p.eligibleCount ?? 0) * max(1, p.stepTotal)) }
 
     private func confirmation(_ p: CampaignPreview) -> String {
         let sender = p.senderEmail ?? "the campaign account"
@@ -788,27 +821,42 @@ struct CampaignReviewView: View {
     }
 
     private func load() async {
+        guard !saving, state != .loading else { return }
         state = .loading
+        confirming = nil
+        preview = nil
         do {
-            preview = try await store.preview(id)
+            let result = try await store.preview(id)
+            guard result.campaignId == id else { throw MailError.unexpected }
+            if result.reviewSha256 != nil, mode == .approve {
+                guard result.needsReapproval == true, result.status == "paused",
+                      let samples = result.samples, !samples.isEmpty,
+                      samples.allSatisfy({ $0.steps?.count == 2 }) else {
+                    throw MailError.server("Check the current campaign status and rendered messages before approving.")
+                }
+            }
+            preview = result
             state = .loaded; attempted = false; error = nil
         } catch {
             state = .failed(store.friendly(error))
+            attempted = true
         }
     }
 
     private func submit(_ shown: CampaignPreview) async {
-        guard !saving, !attempted, shown == preview else { return }
+        guard canSubmit, shown == preview else { return }
         saving = true; error = nil
         defer { saving = false }
         do {
             try await store.review(shown, mode: mode)
             approvedTick += 1
+            attempted = true
             if store.path.last == .review(id, mode) { store.path.removeLast() }
         } catch MailError.campaignChanged {
             // Never resend the stale fingerprints: show the new version instead.
             changed = true
             preview = nil
+            saving = false
             await load()
         } catch {
             attempted = true

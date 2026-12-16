@@ -226,6 +226,8 @@ async fn main() -> anyhow::Result<()> {
     if args.len() == 3 && args[1] == "remote" && args[2] == "build-info" {
         use cxmail_lib::secrets::require_client_id;
         println!("{}", serde_json::json!({
+            "campaign_stage": true,
+            "campaign_changes": true,
             "google_oauth": require_client_id("gmail").is_ok(),
             "outlook_oauth": require_client_id("outlook").is_ok(),
         }));
@@ -257,8 +259,12 @@ async fn main() -> anyhow::Result<()> {
         return Ok(());
     }
 
-    // Signature lookup is read-only even during startup.
-    if args.get(1).map(String::as_str) == Some("remote") && args.get(2).map(String::as_str) == Some("compose-identity") {
+    // These reads must stay read-only even during startup. Staging's only
+    // write is its guarded transaction, so it also skips startup migrations.
+    if args.get(1).map(String::as_str) == Some("remote") && (matches!(
+        args.get(2).map(String::as_str),
+        Some("compose-identity" | "campaign-preview" | "campaign-stage" | "campaign-change-preview")
+    ) || args[2..] == ["campaign-approve", "--changes"]) {
         let (code, out) = run_remote(&db_path.to_string_lossy(), &args[2..]).await;
         println!("{out}");
         std::process::exit(code);
@@ -753,8 +759,23 @@ async fn run_remote(db_path: &str, args: &[String]) -> (i32, String) {
                 Err(e) => err(e.to_string()),
             }
         }
-        Some("campaign-approve") if args.len() == 4 => {
-            match cxmail_lib::mcp_remote_campaigns::approve(db_path, &args[1], &args[2], &args[3]) {
+        Some(cmd @ ("campaign-stage" | "campaign-change-preview" | "campaign-approve"))
+            if (cmd != "campaign-approve" && args.len() == 1) || args == ["campaign-approve", "--changes"] => {
+            use cxmail_lib::mcp_remote_campaigns as campaigns;
+            let input = std::io::stdin().lock();
+            let result = match cmd {
+                "campaign-change-preview" => campaigns::preview_proposal(db_path, input),
+                "campaign-approve" => campaigns::approve_proposal(db_path, input),
+                _ => campaigns::stage_proposal(db_path, input),
+            };
+            match result {
+                Ok(receipt) => (0, receipt.to_string()),
+                Err(cxmail_lib::error::AppError::General(_)) => err("stage_conflict".into()),
+                Err(_) => err("stage_unconfirmed".into()),
+            }
+        }
+        Some("campaign-approve") if matches!(args.len(), 4 | 5) => {
+            match cxmail_lib::mcp_remote_campaigns::approve(db_path, &args[1], &args[2], &args[3], args.get(4).map(String::as_str)) {
                 Ok(a) => (0, serde_json::to_string(&a).unwrap_or_default()),
                 Err(e) => err(e.to_string()),
             }

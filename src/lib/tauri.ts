@@ -4,6 +4,7 @@ import type {
   AddRecipientsResult,
   CampaignApproval,
   CampaignDetail,
+  ExperimentPlan,
   CampaignPreview,
   CampaignSidebarSummary,
   CampaignSummary,
@@ -860,6 +861,11 @@ export const api = {
     }) => invoke<void>("publish_quickask_selection", { selection }),
   },
   campaigns: {
+    planFile: (campaignId: string) => invoke<string | null>("campaign_plan_file", {campaignId}),
+    stage: (plan: ExperimentPlan, stepsSha256: string, listSha256: string) =>
+      invoke<void>("stage_campaign_experiment", {plan, stepsSha256, listSha256}),
+    outcome: (campaignId: string, recipientId: number, kind: string, value: string) =>
+      invoke<void>("record_campaign_outcome", {campaignId, recipientId, kind, value}),
     list: (statusFilter?: string | null) =>
       invoke<CampaignSummary[]>("list_campaigns", { statusFilter: statusFilter ?? null }),
     detail: (campaignId: string) =>

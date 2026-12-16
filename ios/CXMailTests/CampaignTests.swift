@@ -105,12 +105,29 @@ final class CampaignTests: XCTestCase {
          "steps_sha256":"\(String(repeating: "a", count: 64))","list_sha256":"\(String(repeating: "b", count: 64))"}
         """
         let d = try decode(CampaignDetail.self, json)
+        XCTAssertNil(d.performance, "Older servers omit campaign outcomes")
         XCTAssertEqual(d.steps?.count, 2)
         XCTAssertNil(d.steps?[1].subjectTemplate)
         XCTAssertEqual(d.recipients?.first?.slots?["first_name"], "Avery")
         XCTAssertEqual(CampaignFormat.exclusion(d.recipients?.first?.excludeReason ?? ""), "Missing company")
         XCTAssertEqual(CampaignFormat.event(d.events?.first?.eventType ?? ""), "Paused")
         XCTAssertNotNil(CampaignFormat.date(d.events?.first?.createdAt), "SQLite datetime('now') must parse")
+    }
+
+    func testCampaignOutcomesAndRenewalForecast() throws {
+        let json = """
+        {"summary":\(Self.summaryJSON),"performance":{
+          "variants":{"A":{"assigned":6,"contacted":4,"interested":1},"B":{"assigned":4}},
+          "health":"7d domain DMARC","forecast":{"remaining":10,"before_expiry":4,
+          "finish":null,"sharing":1,"scheduled":6,"grouped":6}}}
+        """
+        let detail = try decode(CampaignDetail.self, json)
+        let p = try XCTUnwrap(detail.performance)
+        XCTAssertEqual(p.variants["A"]?["interested"], 1)
+        XCTAssertEqual(p.health, "7d domain DMARC")
+        XCTAssertTrue(p.forecast.report.contains("4 of 10 sends"))
+        XCTAssertTrue(p.forecast.report.contains("Further approval needed"))
+        XCTAssertTrue(p.forecast.report.contains("undetermined"))
     }
 
     func testPreviewDecodesAndRequiresBothFingerprints() throws {

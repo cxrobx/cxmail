@@ -93,14 +93,15 @@ struct RootView: View {
         .onChange(of: store.chatPresented) { _, showing in if showing { store.chatDocked = false } }
         .sheet(item: $planLink) { link in
             NavigationStack {
-                CampaignPlanView(api: store.api, id: link.campaignID)
+                CampaignPlanView(store: campaigns, id: link.campaignID)
                     .toolbar {
                         ToolbarItem(placement: .confirmationAction) {
-                            Button("Done") { planLink = nil }.accessibilityIdentifier("closePlan")
+                            Button("Done") { planLink = nil }.disabled(campaigns.mutating).accessibilityIdentifier("closePlan")
                         }
                     }
             }
             .id(link.id)
+            .interactiveDismissDisabled(campaigns.mutating)
             .preferredColorScheme(appearance.colorScheme)
         }
         .sheet(isPresented: $settings) { SettingsView(store: store) }
@@ -165,6 +166,7 @@ struct RootView: View {
     }
 
     private func openURL(_ url: URL) {
+        guard !campaigns.mutating else { return }
         if let link = CampaignPlanLink.parse(url) { openPlan(link); return }
         if DraftLink.parse(url) != nil {
             planLink = nil

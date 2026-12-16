@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import {
   AlertTriangle,
+  ChartNoAxesColumn,
   ArrowLeft,
   Check,
   CheckCircle2,
@@ -23,6 +24,7 @@ import {
   Trash2,
   Users,
 } from "lucide-react";
+import { Forecast, Results, Outcome } from "./Results";
 import { api } from "@/lib/tauri";
 import { useMailStore } from "@/stores/mailStore";
 import { useUIStore } from "@/stores/uiStore";
@@ -35,7 +37,7 @@ import type {
 } from "@/types/campaigns";
 
 type FilterKey = "all" | "needs_approval" | "sending" | "paused" | "stopped" | "completed";
-type DetailTab = "steps" | "recipients" | "activity";
+type DetailTab = "results" | "steps" | "recipients" | "activity";
 
 const STOP_RULE_REASONS = new Set([
   "bounce_threshold",
@@ -762,6 +764,7 @@ export default function CampaignsView() {
             ) : (
               <div className="flex-1 overflow-y-auto px-5 py-4 space-y-5">
                 {/* Blockers */}
+                <Forecast data={preview.forecast} />
                 {preview.blockers.length > 0 && (
                   <div className="rounded-lg border border-error/40 bg-error/10 p-3.5 space-y-2">
                     <div className="flex items-center gap-2 text-xs font-semibold text-error">
@@ -1368,9 +1371,10 @@ export default function CampaignsView() {
                   </span>
                 )}
                 {summary.next_send_at && (
-                  <span>Next send: {formatDateTime(summary.next_send_at)}</span>
+                  <span>Next window: {formatDateTime(detail.performance?.forecast.next ?? summary.next_send_at)}</span>
                 )}
               </div>
+              <Forecast data={detail.performance?.forecast} />
               <StartDateControl
                 key={`${summary.id}:${summary.start_date ?? ""}`}
                 summary={summary}
@@ -1386,6 +1390,7 @@ export default function CampaignsView() {
                   [
                     ["steps", `Steps (${detail.steps.length})`, Send],
                     ["recipients", `Recipients (${detail.recipients.length})`, Users],
+                    ["results", "Results", ChartNoAxesColumn],
                     ["activity", `Activity (${detail.events.length})`, Mail],
                   ] as [DetailTab, string, typeof Send][]
                 ).map(([key, label, Icon]) => (
@@ -1418,6 +1423,7 @@ export default function CampaignsView() {
 
             {/* Tab content */}
             <div className="flex-1 overflow-y-auto px-5 py-4">
+              {tab === "results" && <Results key={summary.id} detail={detail} reload={() => {void loadList(); void loadDetail(summary.id)}} />}
               {tab === "steps" && (
                 <div className="space-y-3">
                   {detail.steps.map((st) => (
@@ -1530,9 +1536,10 @@ export default function CampaignsView() {
                               <td className="px-3 py-2 text-[11px] text-content-secondary">
                                 {r.exclude_reason
                                   ? `Excluded: ${r.exclude_reason}`
-                                  : r.current_step > 0
-                                    ? `Step ${r.current_step} of ${summary.step_count}`
+                                  : (r.steps_sent ?? r.current_step ?? 0) > 0
+                                    ? `Step ${r.steps_sent ?? r.current_step} of ${summary.step_count}`
                                     : "Not sent yet"}
+                                <Outcome detail={detail} recipient={r} reload={() => void loadDetail(summary.id)} />
                               </td>
                               <td className="px-3 py-2 text-right">
                                 <div className="inline-flex items-center gap-1.5">

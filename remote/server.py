@@ -1573,6 +1573,13 @@ class Handler(BaseHTTPRequestHandler):
     server_version = "cxmail-remote"
     sys_version = ""
 
+    def log_request(self, code="-", size="-"):
+        # Proposal URLs carry private campaign identifiers.
+        if self.path.startswith("/api/campaign"):
+            self.log_message("%s campaign request %s", self.command, code)
+        else:
+            super().log_request(code, size)
+
     def log_message(self, fmt, *args):
         sys.stderr.write("%s %s\n" % (self.log_date_time_string(), fmt % args))
 
@@ -1822,6 +1829,27 @@ class Handler(BaseHTTPRequestHandler):
             if url.path == "/api/folders":
                 with db() as c:
                     return self._send(200, folders(c, q.get("account", "")))
+            if url.path == "/api/campaign-change":
+                if url.params or url.fragment:
+                    return self._err(400, "Invalid campaign link.")
+                try:
+                    with db() as c:
+                        status, plan = campaign_plan.review(c, url.query, changes=True)
+                    if status != 200 or plan.get("progress"):
+                        return self._send(status, plan)
+                    cid = plan["campaign_id"]
+                    review = {"campaign_id": cid, "review_sha256": plan["review_sha256"]}
+                    preview = (run_send_bin("campaign-preview", cid, 3) if plan["staged"]
+                               else run_send_bin("campaign-change-preview", payload=review))
+                    if not isinstance(preview, dict) or any(preview.get(k) != v for k, v in review.items()):
+                        return self._err(409, "Campaign changed. Reload to review the latest version.")
+                    return self._send(200, {"campaign_id": cid, "plan": plan, "preview": preview})
+                except (sqlite3.Error, OSError):
+                    return self._err(503, "Campaign data unavailable. Try again.")
+                except SendError as e:
+                    if str(e) == "stage_conflict":
+                        return self._err(409, "Campaign changed or too few variants remain. Refresh the proposal.")
+                    return self._err(503, "Couldn’t render the campaign. Try again.")
             if url.path == "/api/campaign-plan":
                 if url.params or url.fragment:
                     return self._err(400, "Invalid campaign link.")
@@ -2167,13 +2195,57 @@ class Handler(BaseHTTPRequestHandler):
                 except SendError as e:
                     return self._proposal_error(e)
                 return self._send(200, dict(out, ok=True))
+            if url.path in ("/api/campaigns/stage", "/api/campaigns/approve-changes"):
+                approve = url.path.endswith("/approve-changes")
+                if DEV:
+                    return self._err(403, "Campaign changes require authenticated Remote.")
+                fields = {"campaign_id", "review_sha256"}
+                if approve:
+                    for key in ("steps_sha256", "list_sha256"):
+                        self._sha256_hex(data.get(key), key)
+                        fields.add(key)
+                cid = self._campaign_id(data.get("campaign_id"))
+                version = self._sha256_hex(data.get("review_sha256"), "review_sha256")
+                if (not re.fullmatch(r"cmp_[0-9a-f]{32}", cid) or url.query or url.params or url.fragment
+                        or set(data) != fields):
+                    return self._err(400, "Invalid campaign change request.")
+                changed = {"code": "fingerprint_mismatch", "error": "Reload and review the proposal again."}
+                try:
+                    with db() as c:
+                        status, review = campaign_plan.review(c, "id=" + cid)
+                    if (status != 200 or review["staged"] or version != review["review_sha256"]
+                            or len({row["variant"] for row in review["assignments"]}) < 2):
+                        return self._send(409, changed)
+                except (sqlite3.Error, OSError):
+                    return self._err(503, "Could not check the campaign. Reload before proceeding.")
+                # Never take copy, recipient IDs, a path or a sender from the client.
+                try:
+                    if approve:
+                        out = run_send_bin("campaign-approve", "--changes", payload=data)
+                        keys = ("campaign_id", "steps_sha256", "list_sha256")
+                        if (isinstance(out, dict) and out.get("approver_surface") == "remote"
+                                and all(out.get(k) == data[k] for k in keys)):
+                            return self._send(200, {k: out[k] for k in keys})
+                        return self._err(502, "Approval outcome unknown. Check campaign status.")
+                    out = run_send_bin("campaign-stage", payload=data)
+                    if (isinstance(out, dict) and out.get("campaign_id") == cid and out.get("staged") is True
+                            and isinstance(out.get("review_sha256"), str)
+                            and re.fullmatch("[0-9a-f]{64}", out["review_sha256"])):
+                        return self._send(200, {k: out[k] for k in ("campaign_id", "staged", "review_sha256")})
+                except SendError as e:
+                    if str(e) == "stage_conflict":
+                        return self._send(409, changed)
+                return self._err(502, "Outcome unknown. Check Campaigns before proceeding.")
             if url.path in ("/api/campaigns/approve", "/api/campaigns/resume"):
                 cid = self._campaign_id(data.get("campaign_id"))
                 steps_sha = self._sha256_hex(data.get("steps_sha256"), "steps_sha256")
                 list_sha = self._sha256_hex(data.get("list_sha256"), "list_sha256")
                 subcmd = "campaign-approve" if url.path.endswith("/approve") else "campaign-resume"
                 try:
-                    out = run_send_bin(subcmd, cid, steps_sha, list_sha)
+                    extra = []
+                    if subcmd == "campaign-approve" and "review_sha256" in data:
+                        extra.append(self._sha256_hex(data["review_sha256"], "review_sha256"))
+                    out = run_send_bin(subcmd, cid, steps_sha, list_sha, *extra)
                 except SendError as e:
                     return self._campaign_error(e)
                 return self._send(200, dict(out, ok=True))

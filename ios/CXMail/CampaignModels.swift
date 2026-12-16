@@ -198,7 +198,34 @@ struct CampaignEvent: Decodable, Hashable, Identifiable {
     var createdAt: String?
 }
 
+struct CampaignForecast: Decodable, Hashable {
+    var remaining: Int
+    var next: String?
+    var beforeExpiry: Int
+    var finish: String?
+    var sharing: Int
+    var scheduled: Int
+    var grouped: Int
+
+    var report: String {
+        let renewal = beforeExpiry < remaining ? " Further approval needed." : ""
+        let mailbox = sharing == 0 ? "" : sharing == 1
+            ? " One other campaign shares this mailbox."
+            : " \(sharing) other campaigns share this mailbox."
+        let limits = scheduled == 0 ? "" : " Local windows apply to \(scheduled) recipients and district limits to \(grouped)."
+        return "\(beforeExpiry) of \(remaining) sends before expiry.\(renewal) Estimated finish with renewals and no replies is \(finish ?? "undetermined").\(mailbox)\(limits)"
+    }
+}
+
+struct CampaignPerformance: Decodable, Hashable {
+    var assignments: [String: String]?
+    var variants: [String: [String: Int]]
+    var health: String?
+    var forecast: CampaignForecast
+}
+
 struct CampaignDetail: Decodable, Hashable {
+    var performance: CampaignPerformance?
     var summary: CampaignSummary
     var steps: [CampaignStep]?
     var recipients: [CampaignRecipient]?
@@ -229,6 +256,8 @@ struct ExclusionGroup: Decodable, Hashable {
 }
 
 struct CampaignPreview: Decodable, Hashable, CampaignLimits {
+    var reviewSha256: String?
+    var forecast: CampaignForecast?
     var campaignId: String
     var campaignName: String?
     var status: String?

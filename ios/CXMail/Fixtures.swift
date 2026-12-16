@@ -399,6 +399,10 @@ extension Fixtures {
     static var postalAddress: String? = ProcessInfo.processInfo.arguments.contains("--campaign-setup-incomplete")
         ? nil : "Bluebird Studio\n100 Example Avenue, Suite 4\nSpringfield, ST 00000"
     static var campaignApprovals = 0
+    static var stagedPlans = Set<String>()
+    static var appliedPlans = Set<String>()
+    static let proposalVersion = String(repeating: "d", count: 64)
+    static let stagedVersion = String(repeating: "e", count: 64)
     static var campaignChangedOnce = false
     static var campaignListRevision = 1
     static let stepsDigest = String(repeating: "3f", count: 32)
@@ -535,14 +539,66 @@ extension Fixtures {
                  "timezone": "America/Chicago", "subject": "Open studio for \(name)", "opener": "Visit the print studio on Friday.",
                  "followup_subject": "Re: Open studio for \(name)", "followup": "Would Saturday work better?"]
             }
-            return ["campaign_id": id, "name": id.hasSuffix("a") ? "Studio weekend" : "Workshop weekend",
+            let staged = stagedPlans.contains(id)
+            return ["campaign_id": id, "staged": staged, "review_sha256": staged ? stagedVersion : proposalVersion,
+                    "name": id.hasSuffix("a") ? "Studio weekend" : "Workshop weekend",
                     "sender_name": "Morgan", "sender_email": "hello@studio.example", "window_days": "1,2,3,4,5",
                     "window_start_hour": 8, "window_end_hour": 18, "daily_cap": 10, "delay_days": 4,
                     "start_date": "2027-01-05", "assignments": rows] as [String: Any]
+        case "/api/campaign-change":
+            if appliedPlans.contains(id) { return ["campaign_id": id, "progress": true] as [String: Any] }
+            var plan = try campaignResponse("/api/campaign-plan", q: q, body: nil) as! [String: Any]
+            plan["continuing"] = 2
+            plan["completed"] = 19
+            let samples: [[String: Any]] = ["alex", "casey"].map { name in
+                ["email": "\(name)@studio.example", "label": name == "alex" ? "Invitation" : "Tour",
+                 "steps": [["step_order": 1, "subject": "Open studio for \(name)", "body_plain": "Visit the print studio on Friday."],
+                           ["step_order": 2, "subject": "Re: Open studio for \(name)", "body_plain": "Would Saturday work better?", "threaded_reply": true]]]
+            }
+            let forecast: [String: Any] = ["remaining": 8, "before_expiry": 8, "sharing": 0,
+                                         "scheduled": 3, "grouped": 0, "next": "2027-01-05T13:00:00Z"]
+            let preview: [String: Any] = ["campaign_id": id, "sender_email": "hello@studio.example", "sender_display_name": "Morgan",
+                "review_sha256": plan["review_sha256"]!, "steps_sha256": stepsDigest, "list_sha256": listDigest,
+                "daily_cap": 10, "status": "paused", "needs_reapproval": true, "samples": samples,
+                "start_date": "2027-01-05", "window_days": "1,2,3,4,5", "window_start_hour": 8, "window_end_hour": 18,
+                "blockers": ProcessInfo.processInfo.arguments.contains("--blocked-change") ? ["Postal address required"] : [],
+                "forecast": forecast]
+            return ["campaign_id": id, "plan": plan, "preview": preview] as [String: Any]
+        case "/api/campaigns/approve-changes":
+            guard body?.count == 4, body?["review_sha256"] as? String == proposalVersion,
+                  body?["steps_sha256"] as? String == stepsDigest, body?["list_sha256"] as? String == listDigest,
+                  !appliedPlans.contains(id), !ProcessInfo.processInfo.arguments.contains("--stale-plan")
+            else { throw MailError.campaignChanged }
+            appliedPlans.insert(id)
+            campaignApprovals += 1
+            campaigns[id] = ["name": "Studio weekend", "status": "sending", "needs_reapproval": false,
+                             "counts": ["total_recipients": 24, "eligible": 24, "pending": 3, "sends_sent": 40, "replied": 1]]
+            if !campaignOrder.contains(id) { campaignOrder.insert(id, at: 0) }
+            if ProcessInfo.processInfo.arguments.contains("--approval-response-lost") { throw URLError(.timedOut) }
+            return ["campaign_id": id, "steps_sha256": stepsDigest, "list_sha256": listDigest]
         case "/api/campaigns":
             return ProcessInfo.processInfo.arguments.contains("--no-campaigns") ? [[String: Any]]() : campaignOrder.map(campaignSummary)
-        case "/api/campaign": try require(); return campaignDetail(id)
-        case "/api/campaign-preview": try require(); return campaignPreview(id)
+        case "/api/campaign":
+            try require()
+            var detail = campaignDetail(id)
+            if appliedPlans.contains(id) {
+                detail["performance"] = ["variants": ["Invitation": ["assigned": 2, "contacted": 1], "Tour": ["assigned": 1]],
+                    "assignments": ["3": "Invitation"], "forecast": ["remaining": 8, "before_expiry": 8, "sharing": 0, "scheduled": 3, "grouped": 0]] as [String: Any]
+            }
+            return detail
+        case "/api/campaign-preview":
+            try require()
+            var result = campaignPreview(id)
+            if stagedPlans.contains(id) {
+                result["review_sha256"] = stagedVersion
+                result["sender_email"] = "hello@studio.example"
+                result["sender_display_name"] = "Morgan"
+                result["samples"] = [["label": "Invitation", "email": "alex@studio.example", "steps": [
+                    ["step_order": 1, "subject": "Open studio for alex", "body_plain": "Visit the print studio on Friday."],
+                    ["step_order": 2, "subject": "Re: Open studio for alex", "body_plain": "Would Saturday work better?"]
+                ]]]
+            }
+            return result
         case "/api/campaigns/approve", "/api/campaigns/resume":
             try require()
             if ProcessInfo.processInfo.arguments.contains("--campaign-changed") && !campaignChangedOnce {
@@ -552,6 +608,7 @@ extension Fixtures {
             }
             guard body?["steps_sha256"] as? String == stepsDigest, body?["list_sha256"] as? String == listDigest
             else { throw MailError.campaignChanged }
+            if stagedPlans.contains(id), body?["review_sha256"] as? String != stagedVersion { throw MailError.campaignChanged }
             campaignApprovals += 1
             let resume = path.hasSuffix("/resume")
             campaigns[id]?["status"] = resume ? "sending" : "approved"

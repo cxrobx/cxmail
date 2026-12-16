@@ -118,11 +118,19 @@ These companion schedules are separate from desktop compose-window schedules.
 
 ## Campaigns
 
-[Campaign links](../docs/draft-links.md) open the proposed copy in a separate
-read-only review. Choose a variant and recipient to read both subjects, messages
-and timing. You can also tap **Review proposed copy** from the campaign detail.
-The phone uses only the configured Tailscale server. It never substitutes live
-templates if the proposal is unavailable.
+[Campaign links](../docs/draft-links.md) open a review of proposed changes or
+the progress of an applied campaign. Opening the link and cancelling the
+confirmation leave the live campaign alone. Choose any variant and recipient
+to read both messages. Expand **Final delivery** samples to check the sender’s
+signature, postal footer and threaded replies. Check exclusions and timing here too.
+
+Tap **Approve changes** to see how many people get the new sequence, how many
+finish the old one, and the estimated next send and daily cap. Only **Approve &
+schedule** authorizes delivery. The mini applies the plan and approval together.
+A previously paused, staged plan uses its frozen copy and the same confirmation.
+Changed plans need fresh review. If the response is lost, reload the status.
+The phone never retries an approval automatically. Reopen an approved link for
+send and reply counts, the renewal forecast and results by variant.
 
 The megaphone left of Settings in the mailbox bar opens Campaigns as a sheet
 (`cxmail://campaigns`, `/settings`, `/<id>`, `/<id>/approve|resume`). Its badge
