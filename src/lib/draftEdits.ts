@@ -8,6 +8,7 @@
  * position, and the panel does focusing separately.
  */
 import type { Editor } from "@tiptap/react";
+import { installRevision } from "./writingRevisions";
 
 export interface TextRange {
   from: number;
@@ -134,4 +135,29 @@ export function locateText(editor: Editor, needle: string): boolean {
   if (!range) return false;
   editor.chain().focus().setTextSelection(range).scrollIntoView().run();
   return true;
+}
+
+/** Capture the authored range before inference. Never use a later selection
+ * to apply a response, and never flatten a designed block or inline image. */
+export function captureRewrite(editor: Editor, selection: TextRange | null) {
+  const doc = editor.state.doc;
+  const end = bodyEndPos(editor);
+  const range = selection && selection.from !== selection.to
+    ? { from: selection.from, to: selection.to }
+    : { from: 0, to: end };
+  if (range.from < 0 || range.to > end || range.to < range.from) return null;
+  let protectedContent = false;
+  doc.nodesBetween(range.from, range.to, (node) => {
+    if (node.type.name === "htmlBlock" || node.type.name === "image") protectedContent = true;
+  });
+  if (protectedContent) return null;
+  return { doc, range, text: doc.textBetween(range.from, range.to, "\n\n", "\n") };
+}
+
+export function applyRewrite(
+  editor: Editor,
+  snapshot: ReturnType<typeof captureRewrite>,
+  text: string,
+): boolean {
+  return !!snapshot && installRevision(editor, snapshot, null, text);
 }

@@ -71,6 +71,20 @@ pub fn extract(name: &str, mime: &str, bytes: &[u8]) -> Option<String> {
 /// `WALL_CLOCK` to answer. Any failure is "no text", never an error that
 /// could fail the email around the attachment.
 pub fn extract_isolated(bin: &std::path::Path, name: &str, mime: &str, bytes: &[u8]) -> Option<String> {
+    run_helper(bin, name, mime, bytes, false)
+}
+
+/// Opt-in only. Never fall back to interpreting complex files in the desktop
+/// process. Native recognition runs with the same isolation as PDF extraction.
+pub fn recognize_scan(bytes:&[u8]) -> Option<String> {
+    if !cfg!(target_os="macos") || bytes.len()>MAX_BYTES ||
+        !matches!(super::attachment_safety::sniff(bytes),"pdf"|"png"|"jpeg") {
+        return None;
+    }
+    run_helper(&helper_path()?, "scan", "application/octet-stream", bytes, true)
+}
+
+fn run_helper(bin:&std::path::Path, name:&str, mime:&str, bytes:&[u8], scan:bool) -> Option<String> {
     let home = PathBuf::from(std::env::var_os("HOME")?);
     let profile = SANDBOX_PROFILE
         .replace("HOME", &home.to_string_lossy().replace('"', ""))
@@ -81,6 +95,7 @@ pub fn extract_isolated(bin: &std::path::Path, name: &str, mime: &str, bytes: &[
         .arg(bin)
         .arg(name.replace('\0', ""))
         .arg(mime.replace('\0', ""))
+        .args(scan.then_some("--ocr"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -128,7 +143,10 @@ pub fn extract_in_process(name: &str, mime: &str, bytes: &[u8]) -> Option<String
     let name = name.to_ascii_lowercase();
     let text = std::panic::catch_unwind(|| -> Option<String> {
         if mime == "application/pdf" || name.ends_with(".pdf") {
-            pdf_extract::extract_text_from_mem(bytes).ok()
+            pdf_extract::extract_text_from_mem_by_pages(bytes).ok().map(|pages| {
+                pages.into_iter().take(256).map(|page| page.replace('\x0c'," "))
+                    .collect::<Vec<_>>().join("\x0c")
+            })
         } else if name.ends_with(".docx")
             || mime == "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
         {

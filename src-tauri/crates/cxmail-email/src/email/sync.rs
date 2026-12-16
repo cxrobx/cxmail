@@ -173,7 +173,10 @@ pub fn classify_headers(
         // 1. Sender override, 2. heuristic classifier.
         let (mut category, mut source) =
             match db::categories::get_sender_category(conn, from_email) {
-                Ok(Some(cat)) => (cat, "user".to_string()),
+                // Keep a domain default distinct from a manual decision on
+                // this message. An approved, account-specific rule may then
+                // override that default and Undo can restore it.
+                Ok(Some(cat)) => (cat, "sender".to_string()),
                 _ => {
                     let input = crate::email::categorize::ClassificationInput {
                         from_email,
@@ -234,6 +237,14 @@ pub fn classify_headers(
         ) {
             log::error!("Failed to update category for message {}: {e}", h.uid);
         }
+    }
+    // Personal rules only touch local state after ordinary classification.
+    // A missing/old table cannot prevent mail from arriving.
+    if let Err(e) = db::rules::history::apply_new(
+        conn, account_id, folder,
+        headers.iter().map(|h| (h.uid, h.from_email.as_deref().unwrap_or(""))),
+    ) {
+        log::warn!("Could not apply personal rules to this batch: {e}");
     }
 }
 
@@ -677,10 +688,6 @@ mod tests {
         conn
     }
 
-    /// v60: a synced header carrying `X-CXMail-Draft-Id` links the drafts
-    /// row, and the pointer only ever moves forward within the generation —
-    /// the sync may report the old and the new revision in either order.
-    #[test]
     /// The invariant that stops the NULL-category leak coming back.
     ///
     /// Classification used to be a separate call the caller made after
@@ -724,6 +731,51 @@ mod tests {
         assert_eq!(categories[0].as_deref(), Some("promotions"));
     }
 
+    #[test]
+    fn reviewed_rule_runs_on_new_headers_and_undo_preserves_manual_moves() {
+        use crate::db::rules::history;
+        let mut c = Connection::open_in_memory().unwrap();
+        crate::db::schema::initialize(&c).unwrap();
+        c.execute(
+            "INSERT INTO accounts(id,email,provider,imap_host,smtp_host)
+             VALUES('acct','me@example.org','imap','imap.example.org','smtp.example.org')",
+            [],
+        ).unwrap();
+
+        c.execute(
+            "INSERT INTO folders (account_id,name,folder_type) VALUES ('acct','INBOX','inbox')",
+            [],
+        ).unwrap();
+
+        let recent = |uid| {
+            let mut h = header(uid, "Project details");
+            h.date = Some(chrono::Utc::now().to_rfc3339());
+            h
+        };
+        apply_header_batch(&c, "acct", "INBOX", &[recent(1), recent(2), recent(3)], 3, 7).unwrap();
+        for uid in 1..=3 {
+            history::record_move(&c, "acct", "INBOX", uid, "social").unwrap();
+        }
+        let draft = history::Draft {
+            pattern: history::overview(&c).unwrap().proposals.remove(0).pattern,
+            skip_starred: true,
+            skip_files: false,
+        };
+        let rule = history::activate(&mut c, &draft, None).unwrap();
+        apply_header_batch(&c, "acct", "INBOX", &[recent(4)], 4, 7).unwrap();
+        let source = |c: &Connection, uid: u32| c.query_row(
+            "SELECT category_source FROM messages WHERE uid=?1", [uid], |r| r.get::<_, String>(0),
+        ).unwrap();
+        assert_eq!(source(&c, 4), format!("personal:{rule}"));
+        assert_eq!(history::undo(&mut c, rule).unwrap(), 1);
+        assert_eq!(source(&c, 1), "user");
+        assert!(!source(&c, 4).starts_with("personal:"));
+    }
+
+    /// v60: a synced header carrying `X-CXMail-Draft-Id` links the drafts
+    /// row, and the pointer only ever moves forward within the generation —
+    /// the sync may report the old and the new revision in either order.
+    #[test]
     fn apply_header_batch_links_drafts_forward_only() {
         let conn = Connection::open_in_memory().unwrap();
         crate::db::schema::initialize(&conn).unwrap();

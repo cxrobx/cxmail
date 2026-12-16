@@ -4,7 +4,7 @@ import { useUIStore } from "@/stores/uiStore";
 export const HARNESS_LABELS: Record<SessionHarness, string> = {
   t3: "T3 Code",
   herdr: "Herdr",
-  ghostty: "Claude Code in Ghostty",
+  ghostty: "Ghostty",
 };
 
 function basename(path: string): string {

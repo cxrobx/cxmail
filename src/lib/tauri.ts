@@ -1,9 +1,12 @@
 import { invoke } from "@tauri-apps/api/core";
+import { applyCorrections } from "./queuePreferences";
+import type { PersonalRuleOverview, PersonalRuleDraft, PersonalRulePreview } from "@/types/personalRules";
 import type { ChatSeed, ChatStarted } from "@/types/chat";
 import type {
   AddRecipientsResult,
   CampaignApproval,
   CampaignDetail,
+  CampaignReplyContext,
   ExperimentPlan,
   CampaignPreview,
   CampaignSidebarSummary,
@@ -21,6 +24,7 @@ import type {
   Folder,
   MessagePage,
   MessageDetail,
+  AttachmentVersion,
   SyncResult,
   ContactResult,
   SearchResult,
@@ -60,6 +64,9 @@ import type {
   RecipientProfileStatus,
   Archetype,
   NeedsYouItem,
+  NeedsYouFeedback,
+  NeedsYouHistory,
+  NeedsYouPattern,
   NeedsYouRef,
   Nudge,
   NudgeKind,
@@ -75,7 +82,7 @@ import type {
 } from "@/types/email";
 
 /**
- * Where "Open in Claude" lands, and what decided it.
+ * Where "Open in Session" lands, and what decided it.
  *
  * Four scopes, resolved most-specific-first in Rust
  * (`db::claude_repos::resolve_for_message`): a mapped `contact` (address or
@@ -137,6 +144,19 @@ export interface T3Handoff {
   /** The SSH target it ran on (the Herdr host), or null for this Mac. */
   host: string | null;
 }
+
+export interface VoiceControls {
+  rules: {id:number; recipient:string; text:string}[];
+  excluded:boolean;
+  exclusions:string[];
+  sample_count:number;
+  model:string | null;
+}
+export type VoiceChange =
+  | { kind: "pin"; text:string }
+  | { kind: "unpin"; id:number }
+  | { kind: "exclude"; enabled:boolean }
+  | { kind: "reset" };
 
 export type AIProvider = "openai" | "anthropic" | "compatible";
 
@@ -281,6 +301,8 @@ export const api = {
       }),
     sync: (accountId: string, folder: string) =>
       invoke<SyncResult>("sync_folder", { accountId, folder }),
+    pendingFlags: () => invoke<number>("pending_flag_count"),
+    retryFlags: () => invoke<void>("retry_pending_flags"),
     markRead: (accountId: string, folder: string, uids: number[]) =>
       invoke<void>("mark_as_read", { accountId, folder, uids }),
     markUnread: (accountId: string, folder: string, uids: number[]) =>
@@ -350,6 +372,12 @@ export const api = {
       invoke<MessagePage["messages"]>("get_thread", { accountId, messageId }),
     threadUidsInFolder: (accountId: string, folder: string, threadRootId: string) =>
       invoke<number[]>("get_thread_uids_in_folder", { accountId, folder, threadRootId }),
+    recentCorrespondents: (accountId: string) =>
+      invoke<{ name: string | null; email: string }[]>("recent_correspondents", {accountId}),
+    link: (id:number, accountId:string, folder:string, uid:number) =>
+      invoke<string>("message_link",{id,accountId,folder,uid}),
+    resolveLink: (key:string) =>
+      invoke<[string,string,number,string|null]>("resolve_message_link",{key}),
     searchContacts: (query: string) =>
       invoke<ContactResult[]>("search_contacts", { query }),
     unsubscribe: (accountId: string, folder: string, uid: number) =>
@@ -364,8 +392,8 @@ export const api = {
       invoke<void>("remove_unsubscribed_sender", { accountId, senderEmail }),
   },
   compose: {
-    send: (accountId: string, email: OutgoingEmail, delaySeconds?: number) =>
-      invoke<SendResult>("send_email", { accountId, email, delaySeconds: delaySeconds ?? null }),
+    send: (accountId: string, email: OutgoingEmail, delaySeconds?: number, sourceDraft?: SavedDraftRef | null, followupAt?: string | null) =>
+      invoke<SendResult>("send_email", { accountId, email, delaySeconds: delaySeconds ?? null, sourceDraft: sourceDraft ?? null, followupAt: followupAt ?? null }),
     cancelSend: (sendId: string) =>
       invoke<void>("cancel_send", { sendId }),
     saveDraft: (accountId: string, email: OutgoingEmail) =>
@@ -385,20 +413,12 @@ export const api = {
       invoke<number>("draft_watch_start", { accountId }),
     unwatchDrafts: (lease: number) =>
       invoke<void>("draft_watch_stop", { lease }),
-    downloadAttachment: (
-      accountId: string,
-      folder: string,
-      uid: number,
-      attachmentIndex: number,
-      savePath: string
-    ) =>
-      invoke<void>("download_attachment", {
-        accountId,
-        folder,
-        uid,
-        attachmentIndex,
-        savePath,
-      }),
+    attachmentHistory:(accountId:string,members:{folder:string;uid:number}[]) =>
+      invoke<AttachmentVersion[]>("attachment_history",{accountId,members}),
+    inspectAttachment:(accountId:string,folder:string,uid:number,attachmentIndex:number,action:"preview"|"recognize"|"verify") =>
+      invoke<number>("inspect_attachment",{accountId,folder,uid,attachmentIndex,action}),
+    downloadAttachment:(accountId:string,folder:string,uid:number,attachmentIndex:number) =>
+      invoke<boolean>("download_attachment",{accountId,folder,uid,attachmentIndex}),
     readFile: (path: string) =>
       invoke<[string, string, string]>("read_file_as_base64", { path }),
     fetchOutgoingAttachments: (accountId: string, folder: string, uid: number) =>
@@ -413,14 +433,21 @@ export const api = {
       invoke<SnoozedMessageView[]>("list_snoozed_messages"),
   },
   schedule: {
-    schedule: (accountId: string, email: OutgoingEmail, sendAt: string) =>
-      invoke<{ id: number; superseded: number }>("schedule_send", { accountId, email, sendAt }),
+    summary: () => invoke<[number, boolean]>("outbox_summary"),
+    findSent: (id:number) => invoke<[string,number] | null>("find_sent_copy",{id}),
+    saveConflict: (accountId:string,email:OutgoingEmail) => invoke<number>("save_conflict_copy",{accountId,email}),
+    schedule: (accountId: string, email: OutgoingEmail, sendAt: string, sourceDraft?: SavedDraftRef | null, followupAt?: string | null, holdIfLate = false) =>
+      invoke<{ id: number; superseded: number }>("schedule_send", { accountId, email, sendAt, holdIfLate, sourceDraft: sourceDraft ?? null, followupAt: followupAt ?? null }),
     list: () =>
       invoke<ScheduledEmail[]>("list_scheduled"),
-    cancel: (id: number) =>
-      invoke<void>("cancel_scheduled", { id }),
-    edit: (id: number, email: OutgoingEmail, sendAt: string) =>
-      invoke<void>("edit_scheduled", { id, email, sendAt }),
+    cancel: (row: ScheduledEmail) =>
+      invoke<void>("cancel_scheduled", { id: row.id, revision: row.revision }),
+    sendNow: (row: ScheduledEmail) =>
+      invoke<void>("send_scheduled_now", { id: row.id, revision: row.revision }),
+    edit: (row: ScheduledEmail, newSendAt: string) =>
+      invoke<void>("edit_scheduled", { id: row.id, revision: row.revision, newSendAt }),
+    recover: (id: number) => invoke<[string, OutgoingEmail]>("recover_send", { id }),
+    dismiss: (id: number) => invoke<void>("dismiss_delivery", { id }),
     /** Agent proposals: the MCP can only propose; approving happens here. */
     listProposals: (status?: SendProposal["status"]) =>
       invoke<SendProposal[]>("list_send_proposals", { status: status ?? null }),
@@ -493,6 +520,8 @@ export const api = {
       invoke<InsightStatus>("ai_get_insight_status", { accountId }),
     learnFromEdits: (accountId: string) =>
       invoke<LearnResult>("ai_learn_from_edits", { accountId }),
+    writingVoice: (accountId: string, recipient: string, change?: VoiceChange) =>
+      invoke<VoiceControls>("writing_voice", { accountId, recipient, change: change ?? null }),
     getRecipientProfile: (accountId: string, recipientEmail: string) =>
       invoke<RecipientProfileStatus>("ai_get_recipient_profile", {
         accountId,
@@ -546,13 +575,25 @@ export const api = {
     indexDocuments: (accountId: string, folder: string, uid: number) => invoke<number>("index_message_documents", { accountId, folder, uid }),
   },
   needsYou: {
-    list: () => invoke<NeedsYouItem[]>("list_needs_you"),
+    // Settings can restore eligible rows hidden by the old Wrong reason action.
+    unfiltered: () => invoke<NeedsYouItem[]>("list_needs_you"),
+    mark: (members: NeedsYouRef[], kind: NeedsYouFeedback) =>
+      invoke<string>("mark_needs_you", { members, kind }),
+    restoreMark: (id: string) => invoke<void>("restore_needs_you_mark", { id }),
+    history: () => invoke<NeedsYouHistory>("needs_you_history"),
+    decideRule: ({ account_id, sender, subject }: NeedsYouPattern, decision: "apply" | "dismiss" | "remove") =>
+      invoke<void>("decide_needs_you_rule", { accountId: account_id, sender, subject, decision }),
+    list: () => invoke<NeedsYouItem[]>("list_needs_you").then(rows => applyCorrections(rows)),
     dismiss: (accountId: string, folder: string, uid: number) =>
       invoke<void>("dismiss_needs_you", { accountId, folder, uid }),
     // Collapsed rows stand for many messages; dismissing only the representative
     // would let the row return, represented by its next member.
     dismissGroup: (members: NeedsYouRef[]) =>
-      invoke<number>("dismiss_needs_you_group", { members }),
+      invoke<string>("dismiss_needs_you_group", { members }),
+    restoreGroup: (stamp: string) => invoke<void>("restore_needs_you_group", { stamp }),
+    restorePromise: (id: number) => invoke<void>("restore_personal_promise", { id }),
+    trackPromise: (sourceId: number, expected: string, remindAt: string) =>
+      invoke<number>("track_personal_promise", { sourceId, expected, remindAt }),
   },
   nudges: {
     list: () => invoke<Nudge[]>("list_nudges"),
@@ -683,6 +724,8 @@ export const api = {
       }),
   },
   calendar: {
+    busyIntervals: (accountId: string, calendars: string[], start: string, end: string) =>
+      invoke<{start:number; end:number}[]>("calendar_busy_intervals", {accountId,calendars,start,end}),
     getEvents: (accountId: string, folder: string, uid: number) =>
       invoke<CalendarEvent[]>("get_calendar_events", { accountId, folder, uid }),
     rsvp: (eventId: number, accountId: string, response: string) =>
@@ -729,6 +772,14 @@ export const api = {
   },
   rules: {
     list: () => invoke<MailRule[]>("list_mail_rules"),
+    personal: () => invoke<PersonalRuleOverview>("personal_rules"),
+    previewPersonal: (draft: PersonalRuleDraft) =>
+      invoke<PersonalRulePreview>("preview_personal_rule", { draft }),
+    activatePersonal: (draft: PersonalRuleDraft, reviewedIds: number[] | null) =>
+      invoke<number>("activate_personal_rule", { draft, reviewedIds }),
+    dismissPersonal: (draft: PersonalRuleDraft) =>
+      invoke<void>("dismiss_personal_rule", { draft }),
+    undoPersonal: (id: number) => invoke<number>("undo_personal_rule", { id }),
     create: (rule: MailRule) => invoke<number>("create_mail_rule", { rule }),
     update: (rule: MailRule) => invoke<void>("update_mail_rule", { rule }),
     delete: (id: number) => invoke<void>("delete_mail_rule", { id }),
@@ -800,7 +851,7 @@ export const api = {
     /** Resolves to the list as saved (validated, in display order). */
     setNotifyCategories: (categories: EmailCategory[]) =>
       invoke<EmailCategory[]>("set_notify_categories", { categories }),
-    /** The SSH target whose Herdr takes Claude handoffs; empty is this Mac. */
+    /** The SSH target whose Herdr takes Session handoffs; empty is this Mac. */
     getHerdrHost: () => invoke<string>("get_herdr_host"),
     /** Resolves to the value as saved, trimmed. */
     setHerdrHost: (host: string) => invoke<string>("set_herdr_host", { host }),
@@ -861,6 +912,8 @@ export const api = {
     }) => invoke<void>("publish_quickask_selection", { selection }),
   },
   campaigns: {
+    replyContext: (campaignId: string, recipientId: number) =>
+      invoke<CampaignReplyContext>("campaign_reply_context", { campaignId, recipientId }),
     planFile: (campaignId: string) => invoke<string | null>("campaign_plan_file", {campaignId}),
     stage: (plan: ExperimentPlan, stepsSha256: string, listSha256: string) =>
       invoke<void>("stage_campaign_experiment", {plan, stepsSha256, listSha256}),

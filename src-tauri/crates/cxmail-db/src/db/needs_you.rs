@@ -1,3 +1,4 @@
+pub mod feedback;
 use cxmail_core::mail::needs_you::{collapse_key, evaluate, Candidate};
 use crate::error::AppError;
 use rusqlite::{params, Connection};
@@ -37,8 +38,9 @@ const NOT_ANSWERED_BY_LATER_SENT: &str = "NOT EXISTS (
                    AND EXISTS (SELECT 1 FROM folders sf WHERE sf.account_id = sent.account_id
                                   AND sf.name = sent.folder_name AND sf.folder_type = 'sent'))";
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MessageRef {
+    pub source_id: i64,
     pub account_id: String,
     pub folder_name: String,
     pub uid: u32,
@@ -250,6 +252,7 @@ pub fn sender_trust(conn: &Connection) -> Result<SenderTrust, AppError> {
 }
 
 struct Row {
+    source_id: i64,
     uid: u32,
     account_id: String,
     folder_name: String,
@@ -283,15 +286,24 @@ pub fn list(conn: &Connection, limit: u32, use_triage: bool) -> Result<Vec<Needs
     // single-account classification — a hidden account's own inbox must
     // classify exactly as before.
     let corr = load_correspondence(conn)?;
+    list_with_correspondence(conn, limit, use_triage, &corr)
+}
 
+pub(crate) fn list_with_correspondence(
+    conn: &Connection,
+    limit: u32,
+    use_triage: bool,
+    corr: &Correspondence,
+) -> Result<Vec<NeedsYouItem>, AppError> {
     let sql = format!(
         "SELECT m.uid, m.account_id, m.folder_name, m.subject, m.from_name, m.from_email,
                 m.date, m.snippet, m.is_read, m.is_flagged, m.has_attachments, m.category,
-                m.list_unsubscribe, m.in_reply_to, m.thread_root_id
+                m.list_unsubscribe, m.in_reply_to, m.thread_root_id, m.id
            FROM messages m
            JOIN folders f ON f.account_id = m.account_id AND f.name = m.folder_name
           WHERE f.folder_type = 'inbox'
             AND m.is_muted = 0
+            AND NOT EXISTS (SELECT 1 FROM needs_you_feedback_members fm WHERE fm.source_id=m.id)
             AND {}
             AND datetime(m.date) >= datetime('now', '-21 days')
             AND {}
@@ -329,11 +341,13 @@ pub fn list(conn: &Connection, limit: u32, use_triage: bool) -> Result<Vec<Needs
             has_list_unsubscribe: row.get::<_, Option<String>>(12)?.is_some(),
             in_reply_to: row.get(13)?,
             thread_root_id: row.get(14)?,
+            source_id: row.get(15)?,
         })
     })?;
 
     // key -> item, plus insertion order so the newest message of a group stays
     // the representative (the query is already date DESC).
+    let rules = feedback::active(conn)?;
     let mut groups: HashMap<String, NeedsYouItem> = HashMap::new();
     let mut order: Vec<String> = Vec::new();
 
@@ -378,6 +392,19 @@ pub fn list(conn: &Connection, limit: u32, use_triage: bool) -> Result<Vec<Needs
             continue;
         };
 
+        if verdict.action == cxmail_core::mail::needs_you::ActionType::Alert
+            && !rules.is_empty()
+            && !row.is_flagged
+            && !replies_to_me
+            && rules.contains(&(
+                row.account_id.clone(),
+                sender.trim().to_owned(),
+                candidate.subject.trim().to_owned(),
+            ))
+        {
+            continue;
+        }
+
         let key = collapse_key(
             verdict.action,
             &from_email,
@@ -386,6 +413,7 @@ pub fn list(conn: &Connection, limit: u32, use_triage: bool) -> Result<Vec<Needs
             row.thread_root_id.as_deref(),
         );
         let member = MessageRef {
+            source_id: row.source_id,
             account_id: row.account_id.clone(),
             folder_name: row.folder_name.clone(),
             uid: row.uid,
@@ -477,20 +505,38 @@ pub fn dismiss_group(conn: &mut Connection, members: &[MessageRef]) -> Result<us
     if members.is_empty() {
         return Ok(0);
     }
+    dismiss_with_undo(conn, members).map(|_| members.len())
+}
+
+/// A timestamp identifies exactly this dismissal. A later dismissal of the
+/// same message will have a different stamp, even if its UID was reused.
+pub fn dismiss_with_undo(conn: &mut Connection, members: &[MessageRef]) -> Result<String, AppError> {
+    if members.is_empty() || members.len() > 10000 {
+        return Err(AppError::General("Invalid queue selection".into()));
+    }
+    let stamp = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Nanos, true);
     let tx = conn.transaction()?;
-    let mut dismissed = 0usize;
     {
         let mut stmt = tx.prepare(
-            "INSERT OR REPLACE INTO needs_you_dismissals (account_id, folder_name, uid, dismissed_at)
-             VALUES (?1, ?2, ?3, datetime('now'))",
+            "INSERT INTO needs_you_dismissals (account_id, folder_name, uid, dismissed_at)
+             SELECT ?1, ?2, ?3, ?4 WHERE EXISTS (
+                SELECT 1 FROM messages WHERE account_id=?1 AND folder_name=?2 AND uid=?3 AND id=?5
+             ) ON CONFLICT(account_id, folder_name, uid) DO NOTHING",
         )?;
         for m in members {
-            stmt.execute(params![m.account_id, m.folder_name, m.uid])?;
-            dismissed += 1;
+            stmt.execute(params![m.account_id, m.folder_name, m.uid, stamp, m.source_id])?;
         }
     }
     tx.commit()?;
-    Ok(dismissed)
+    Ok(stamp)
+}
+
+pub fn restore_group(conn: &Connection, stamp: &str) -> Result<(), AppError> {
+    if chrono::DateTime::parse_from_rfc3339(stamp).is_err() {
+        return Err(AppError::General("Invalid undo token".into()));
+    }
+    conn.execute("DELETE FROM needs_you_dismissals WHERE dismissed_at=?1", [stamp])?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -640,6 +686,84 @@ mod tests {
         assert_eq!(items[0].uid, 1);
         assert_eq!(items[0].action_type, "reply");
         assert!(items[0].evidence.is_some());
+    }
+
+    #[test]
+    fn feedback_upgrade_preserves_existing_mail_and_survives_reinitialization() {
+        let mut c = setup();
+        insert_inbox(&c, 9, "sns@synologynotification.com", "Container stopped unexpectedly", "");
+        c.execute_batch("DROP TABLE needs_you_feedback_members;
+            DROP TABLE needs_you_feedback;
+            DROP TABLE needs_you_alert_rules;
+            UPDATE schema_version SET version=76;").unwrap();
+        crate::db::schema::initialize(&c).unwrap();
+        let row = list(&c, 100, false).unwrap().remove(0);
+        let mark = feedback::record(&mut c, &row.members, feedback::Kind::FalsePositive, false).unwrap();
+        crate::db::schema::initialize(&c).unwrap();
+        assert!(list(&c, 100, false).unwrap().is_empty());
+        assert_eq!(feedback::history(&c).unwrap().marks[0].id, mark);
+        feedback::restore(&c, &mark).unwrap();
+        assert_eq!(list(&c, 100, false).unwrap()[0].uid, 9);
+    }
+
+    #[test]
+    fn feedback_is_atomic_scoped_and_reversible() {
+        use feedback::{decide, history, record, restore, Decision, Kind};
+        let mut c = setup();
+        let sender = "sns@synologynotification.com";
+        let subject = "Container api in Container Manager stopped unexpectedly";
+        let add = |c: &Connection, uid| insert_inbox(c, uid, sender, subject, "It stopped unexpectedly.");
+        let rows = |c: &Connection| list(c, 100, false).unwrap();
+        add(&c, 1);
+        let stale = rows(&c).remove(0);
+        add(&c, 2);
+        assert!(record(&mut c, &stale.members, Kind::FalsePositive, false).is_err());
+        let pair = rows(&c).remove(0);
+        let id = record(&mut c, &pair.members, Kind::NotImportant, false).unwrap();
+        assert!(rows(&c).is_empty());
+        let h = history(&c).unwrap();
+        assert_eq!((h.marks.len(), h.marks[0].member_count), (1, 2));
+        assert_eq!(h.marks[0].kind, "not_important");
+        assert!(h.patterns.is_empty());
+        assert!(decide(&mut c, "a", sender, subject, Decision::Apply).is_err());
+        add(&c, 3);
+        let third = rows(&c).remove(0);
+        let other = record(&mut c, &third.members, Kind::FalsePositive, false).unwrap();
+        assert_eq!(history(&c).unwrap().patterns[0].marks, 2);
+        add(&c, 4);
+        assert_eq!(rows(&c)[0].uid, 4);
+        decide(&mut c, "a", sender, subject, Decision::Dismiss).unwrap();
+        assert_eq!(history(&c).unwrap().patterns[0].state, "dismissed");
+        assert_eq!(rows(&c)[0].uid, 4);
+        decide(&mut c, "a", sender, subject, Decision::Remove).unwrap();
+        decide(&mut c, "a", sender, subject, Decision::Apply).unwrap();
+        assert!(rows(&c).is_empty());
+        c.execute("UPDATE messages SET is_flagged=1 WHERE uid=4", []).unwrap();
+        assert_eq!(rows(&c)[0].uid, 4);
+        insert_inbox(&c, 5, sender, &format!("{subject} 2"), "It stopped unexpectedly.");
+        insert_inbox(&c, 6, "other@synologynotification.com", subject, "It stopped unexpectedly.");
+        record_correspondence(&c, sender, 1);
+        add(&c, 8);
+        c.execute("UPDATE messages SET in_reply_to='<sent-0@example.com>' WHERE uid=8", []).unwrap();
+        c.execute_batch("INSERT INTO accounts(id,email,provider,imap_host,smtp_host)
+            VALUES ('b','other@work.org','imap','imap.work.org','smtp.work.org');
+            INSERT INTO folders(account_id,name,folder_type) VALUES ('b','INBOX','inbox');
+            INSERT INTO messages(account_id,folder_name,uid,subject,from_email,date,snippet)
+            SELECT 'b',folder_name,7,subject,from_email,date,snippet FROM messages WHERE uid=4;").unwrap();
+        let visible = rows(&c).into_iter().flat_map(|r| r.members).map(|m| m.uid).collect::<HashSet<_>>();
+        assert_eq!(visible, HashSet::from([4,5,6,7,8]));
+        c.execute("UPDATE accounts SET hidden_from_aggregates=1 WHERE id='a'", []).unwrap();
+        assert!(history(&c).unwrap().marks.is_empty());
+        assert!(history(&c).unwrap().patterns.is_empty());
+        c.execute("UPDATE accounts SET hidden_from_aggregates=0", []).unwrap();
+        restore(&c, &id).unwrap();
+        assert_eq!(history(&c).unwrap().patterns[0].state, "active");
+        decide(&mut c, "a", sender, subject, Decision::Remove).unwrap();
+        assert!(history(&c).unwrap().patterns.is_empty());
+        assert_eq!(rows(&c).iter().map(|r| r.members.len()).sum::<usize>(), 7);
+        restore(&c, &other).unwrap();
+        assert_eq!(rows(&c).iter().map(|r| r.members.len()).sum::<usize>(), 8);
+        assert_eq!(c.query_row("SELECT sum(is_read) FROM messages", [], |r| r.get::<_,i64>(0)).unwrap(), 0);
     }
 
     #[test]

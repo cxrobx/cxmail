@@ -93,6 +93,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import server  # noqa: E402
 
 SCHEMA = """
+CREATE TABLE scheduled_emails(id INTEGER PRIMARY KEY,account_id TEXT,email_json TEXT,send_at TEXT,status TEXT);
+CREATE TABLE send_proposal_items(scheduled_email_id INTEGER,folder TEXT,uid INTEGER,draft_digest TEXT);
 CREATE TABLE drafts (draft_id TEXT PRIMARY KEY, account_id TEXT, folder_name TEXT, current_uid INTEGER, uidvalidity INTEGER);
 CREATE TABLE intelligence_accounts(account_id TEXT PRIMARY KEY,semantic_search INTEGER DEFAULT 0);
 INSERT INTO intelligence_accounts VALUES('a1',1),('a2',1);
@@ -409,6 +411,39 @@ class Api(unittest.TestCase):
             self.assertEqual((rows[0]["subject"], rows[0]["needs_lane"], rows[0]["needs_deadline"]),
                              ("Quarterly budget", "needs_response", "2026-12-03"))
             helper.assert_called_with("needs-you")
+
+    def test_feedback_requires_login_and_exact_decision_payload(self):
+        path = "/api/needs-you/feedback"
+        member = dict(account_id="a1", folder_name="INBOX", uid=10, source_id=19)
+        mark = dict(action="mark", kind="false_positive", members=[member])
+        rule = dict(action="rule", account_id="a1", sender="alerts@test.org", subject="Backup failed", decision="apply")
+        restore = dict(action="restore", id="850ee366-65c3-41a7-9225-785b80000e7a")
+        with patch.object(server, "run_send_bin", return_value={"ok": True, "id": restore["id"]}) as helper:
+            self.assertEqual(self.req(path, body=mark, login=None)[0], 403)
+            self.assertEqual(self.req(path, body=mark, headers={"X-CXMail-Remote": "0"})[0], 400)
+            for bad in [dict(mark, kind="done"), dict(mark, members=[]), dict(mark, members=[dict(member, uid=True)]),
+                        dict(rule, decision="always"), dict(restore, id="no"), dict(mark, body="extra")]:
+                self.assertEqual(self.req(path, body=bad)[0], 400)
+            helper.assert_not_called()
+            for change in [mark, dict(mark, kind="not_important"), restore, rule]:
+                self.assertTrue(self.j(path, body=change)["ok"])
+                helper.assert_called_with("needs-you-feedback", payload=change)
+            helper.side_effect = server.SendError("diagnostic")
+            self.assertEqual(self.req(path, body=mark)[0], 409)
+
+    def test_needs_history_and_group_identity(self):
+        history = dict(marks=[], patterns=[])
+        with patch.object(server, "run_send_bin", return_value=history) as helper:
+            self.assertEqual(self.req("/api/needs-you/history", login=None)[0], 403)
+            self.assertEqual(self.j("/api/needs-you/history"), history)
+            helper.assert_called_once_with("needs-you-history")
+            member = dict(account_id="a1", folder_name="INBOX", uid=10, source_id=19)
+            item = dict(member, lane="needs_response", members=[member], action_type="reply",
+                        request="Confirm?", deadline=None, reason="Direct question")
+            helper.return_value = [item]
+            row = self.j("/api/needs-you")[0]
+            self.assertEqual(row["needs_members"], [member])
+            self.assertEqual(row["needs_reason"], item["reason"])
 
     def test_hybrid_search_hydrates_helper_results_and_pins_cursor_scope(self):
         # Shape is the real Rust SearchPage contract; only references/snippets
@@ -1167,6 +1202,74 @@ class Api(unittest.TestCase):
             with sqlite3.connect(FIXTURE) as c:
                 c.execute("DELETE FROM drafts WHERE draft_id=?", (draft_id,))
 
+    def test_desktop_outbox_has_no_body_or_blind_recipients_and_cancel_is_owned(self):
+        with sqlite3.connect(FIXTURE) as c:
+            c.execute("INSERT INTO scheduled_emails VALUES (1,'a','{}','when','pending')")
+            c.execute("INSERT INTO scheduled_emails VALUES (2,'a',?,'later','uncertain')", (json.dumps({
+                "subject":"Phone test", "to":[{"email":"visible@example.org"}], "html_body":"private content",
+                "bcc":[{"email":"blind@example.org"}], "attachments":[{"data_base64":"private bytes"}],
+            }),))
+        try:
+            self.assertEqual(self.req('/api/outbox/desktop', login=None)[0],403)
+            desktop = self.j('/api/outbox/desktop')
+            self.assertFalse(desktop['active'])
+            self.assertEqual(desktop['rows'][0]['recipients'],'visible@example.org')
+            self.assertIsNone(desktop['rows'][0]['revision'])
+            self.assertNotIn('blind@example.org',json.dumps(desktop))
+            self.assertNotIn('private',json.dumps(desktop))
+            revision = desktop['rows'][1]['revision']
+            self.assertEqual(revision,'76f068ed92d2bec14d3e248c7b8bf2b3e63b0b8926abea1df691c71ca2c1de44')
+            route = '/api/outbox/desktop/cancel'
+            body = {'id':1,'revision':revision}
+            self.assertEqual(self.req(route, body, login=None)[0],403)
+            self.assertEqual(self.req(route, dict(body,id=True))[0],400)
+            self.assertEqual(self.req(route, dict(body,revision=''))[0],400)
+            with patch.object(server,'run_send_bin',return_value={'ok':True}) as helper:
+                self.assertEqual(self.req(route, body)[0],200)
+                helper.assert_called_once_with('cancel-desktop-schedule',1,revision)
+            with patch.object(server,'run_send_bin',side_effect=server.SendError('changed')):
+                self.assertEqual(self.req(route,body)[0],409)
+        finally:
+            with sqlite3.connect(FIXTURE) as c:
+                c.execute("DELETE FROM scheduled_emails")
+
+    def test_desktop_compose_blocks_the_same_approved_revision_only(self):
+        source = {"source_draft":{"folder":"[Gmail]/Drafts","uid":3,"uidvalidity":100}}
+        with sqlite3.connect(FIXTURE) as c:
+            c.execute("INSERT INTO scheduled_emails VALUES (9,'a1',?,'later','held')", (json.dumps(source),))
+        try:
+            body = {'account':'a1','folder':'[Gmail]/Drafts','uid':3,'digest':DIGEST,
+                    'send_at':(dt.datetime.now(dt.timezone.utc)+dt.timedelta(hours=1)).isoformat()}
+            self.assertEqual(self.req('/api/send',body)[0],409)
+            self.assertEqual(self.req('/api/schedule',body)[0],409)
+            source["source_draft"]["uidvalidity"] = 99
+            with sqlite3.connect(FIXTURE) as c:
+                c.execute("UPDATE scheduled_emails SET email_json=? WHERE id=9", (json.dumps(source),))
+            row = self.j('/api/schedule',body=body)
+            with server.schedules().db() as c:
+                epoch = c.execute("SELECT uidvalidity FROM send_epochs WHERE schedule_id=?",(row["id"],)).fetchone()
+            self.assertEqual(epoch[0], 100)
+        finally:
+            with sqlite3.connect(FIXTURE) as c:
+                c.execute("DELETE FROM scheduled_emails WHERE id=9")
+
+    def test_phone_cannot_take_an_existing_desktop_delivery(self):
+        with sqlite3.connect(FIXTURE) as c:
+            c.execute("INSERT INTO scheduled_emails VALUES (8,'a1','{}','when','pending')")
+            c.execute("INSERT INTO send_proposal_items VALUES (8,'[Gmail]/Drafts',3,?)",(DIGEST,))
+        try:
+            body = {'account':'a1','folder':'[Gmail]/Drafts','uid':3,'digest':DIGEST,
+                    'send_at':(dt.datetime.now(dt.timezone.utc)+dt.timedelta(hours=1)).isoformat()}
+            with patch.object(server,'run_send_bin') as helper:
+                self.assertEqual(self.req('/api/send',body)[0],409)
+                self.assertEqual(self.req('/api/schedule',body)[0],409)
+                helper.assert_not_called()
+            self.assertEqual(self.j('/api/scheduled'),[])
+        finally:
+            with sqlite3.connect(FIXTURE) as c:
+                c.execute("DELETE FROM scheduled_emails")
+                c.execute("DELETE FROM send_proposal_items")
+
     def test_schedule_review_idempotency_cancel_and_send_now_guard(self):
         body = {'account': 'a1', 'folder': '[Gmail]/Drafts', 'uid': 3, 'digest': DIGEST,
                 'send_at': (dt.datetime.now(dt.timezone.utc) + dt.timedelta(hours=1)).isoformat()}
@@ -1219,13 +1322,15 @@ class Api(unittest.TestCase):
         self.assertIn({"event": {"type": "assistant_text", "text": "pong"}}, got)
         self.assertIn("remote chat a1 INBOX 10", open(CALLS).read())
         self.j("/api/chat/answer", body={"request_id": "r1", "allow": True, "remember": True})
-        self.assertIn('"request_id": "r1", "allow": true, "remember": true', open(CALLS).read())
         self.j("/api/chat/stop", body={})
         while True:
             r = self.j("/api/chat/events?chat=%d&after=%d" % (cid, seq))
             seq = r["seq"]
             if not r["alive"]:
                 break
+        # HTTP acknowledges the pipe write. Only the subprocess exiting
+        # guarantees the fixture has recorded the answer before the assertion.
+        self.assertIn('"request_id": "r1", "allow": true, "remember": true', open(CALLS).read())
         self.assertEqual(self.req("/api/chat/send", {"text": "again"})[0], 409)
 
     def test_chat_send_relays_validated_images(self):

@@ -212,8 +212,8 @@ function openMenu(m) {
   const multi = m.to ? m.to.length + m.cc.length > 1 : true;
   box.replaceChildren(...[
     h("div", { class: "peek" }, h("div", { class: "from" }, m.draft ? "Draft" : who(m)), h("div", { class: "subj" }, m.subject)),
-    m.draft ? null : menuItem("sparkle", "Open in Claude (T3)", () => openInClaude(m), "claude"),
-    m.draft ? null : menuItem("chat", "Ask Claude in Chat", () => askInChat(m), "claude"),
+    m.draft ? null : menuItem("sparkle", "Open in Session", () => openInSession(m), "claude"),
+    m.draft ? null : menuItem("chat", "Ask in Chat", () => askInChat(m), "claude"),
     m.draft ? null : h("div", { class: "msep" }),
     m.draft ? menuItem("send", "Review & send", () => { location.hash = route(m); }) : null,
     m.draft ? null : menuItem("reply", "Reply", () => replyTo(m, "reply")),
@@ -297,7 +297,7 @@ function renderReader(m, images) {
     tool("archive", "Archive", () => act("archive", m)),
     tool(m.starred ? "starOn" : "star", m.starred ? "Unstar" : "Star", () => act(m.starred ? "unstar" : "star", m)),
     tool("folder", "Move", () => openMove(m)),
-    tool("sparkle", "Claude", () => claudeChoice(m)),
+    tool("sparkle", "Chat", () => chatChoice(m)),
     tool(multi ? "replyAll" : "reply", "Reply", () => (multi ? openMenuReply(m) : replyTo(m, "reply")))));
   box.replaceChildren(...parts);
 }
@@ -335,26 +335,27 @@ async function act(action, m, extra) {
   }
 }
 
-function claudeChoice(m) {
+function chatChoice(m) {
   const box = $("#menu");
-  box.replaceChildren(h("div", { class: "peek" }, h("div", { class: "from" }, "Claude"), h("div", { class: "subj" }, m.subject)),
-    menuItem("chat", "Ask Claude in Chat", () => askInChat(m), "claude"),
-    menuItem("sparkle", "Open in Claude (T3 thread)", () => openInClaude(m), "claude"));
+  box.replaceChildren(h("div", { class: "peek" }, h("div", { class: "from" }, "Chat"), h("div", { class: "subj" }, m.subject)),
+    menuItem("chat", "Ask in Chat", () => askInChat(m), "claude"),
+    menuItem("sparkle", "Open in Session", () => openInSession(m), "claude"));
   $("#menuSheet").classList.add("open");
 }
 
-// ─── Open in Claude → a T3 thread on the mini ────────────
-async function openInClaude(m) {
-  toast("Starting a Claude thread in T3…", 20000);
+// ─── Open in Session → a new session on the mini ────────────
+async function openInSession(m) {
+  toast("Opening a session…", 20000);
   try {
     const r = await api("/api/claude-thread", { account: m.account, folder: m.folder, uid: m.uid });
     if (r.url && r.url.startsWith("https://app.t3.codes/threads/")) { location.href = r.url; return; }
+    if (r.harness === "herdr") { toast("Opened a session in Herdr on the mini.", 5000); return; }
     const where = r.mapped ? r.project.split("/").pop() : "home";
     toast("Started in T3 (" + where + "): " + r.title + ". Open the T3 app.", 5000);
   } catch (e) { toast("Couldn't start it: " + e.message, 5000); }
 }
 
-// ─── Claude chat ─────────────────────────────────────────
+// ─── Chat ─────────────────────────────────────────
 // The mini runs CXMail's own chat bridge (the desktop panel's launch and
 // permission gate); this is the panel. Event handling mirrors the desktop's
 // applyChatEvent (src/lib/chatEvents.ts).
@@ -412,14 +413,14 @@ function applyEvent(ev) {
       for (const i of chat.items) if (i.kind === "permission" && i.state === "pending") i.state = "expired";
       const crashed = chat.alive && ev.code !== 0 && ev.code !== null && ev.code !== undefined;
       const tail = (ev.stderr_tail || "").trim().split("\n").slice(-3).join("\n");
-      if (crashed) chat.items.push({ kind: "notice", id: nid("n"), text: "Claude stopped unexpectedly (exit " + ev.code + ")." + (tail ? "\n" + tail : ""), tone: "error" });
+      if (crashed) chat.items.push({ kind: "notice", id: nid("n"), text: "Chat stopped unexpectedly (exit " + ev.code + ")." + (tail ? "\n" + tail : ""), tone: "error" });
       chat.alive = false; chat.busy = false;
       break;
     }
   }
 }
 function turnError(subtype) {
-  if (subtype === "error_max_turns") return "Claude hit its turn limit. Ask it to continue.";
+  if (subtype === "error_max_turns") return "Chat hit its turn limit. Ask it to continue.";
   if (subtype === "error_during_execution") return "Something went wrong during that turn.";
   return "That turn ended with an error (" + subtype + ").";
 }
@@ -473,8 +474,8 @@ function renderChat() {
   const nearBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 80;
   log.replaceChildren();
   if (!chat.items.length) {
-    log.append(h("div", { class: "chatempty" }, h("b", {}, chat.subject ? "Ask about this email" : "Ask Claude"),
-      chat.subject ? "“" + chat.subject + "”. Claude can read it and the thread, search your mail and notes, and draft a reply. Anything that changes mail asks you first."
+    log.append(h("div", { class: "chatempty" }, h("b", {}, chat.subject ? "Ask about this email" : "Ask about your mail"),
+      chat.subject ? "“" + chat.subject + "”. Chat can read it and the thread, search your mail and notes, and draft a reply. Anything that changes mail asks you first."
         : "It runs on the Mac mini with your CXMail tools. Search, summarize, draft replies. Anything that changes mail asks you first."));
   }
   for (const i of chat.items) {

@@ -82,7 +82,7 @@ const PALETTE_ITEMS = [
   "Compose new message",
   "Search all accounts…",
   "Snooze until tomorrow",
-  "Open in Claude",
+  "Open in Session",
   "Toggle reading pane",
 ];
 

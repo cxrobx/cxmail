@@ -1,3 +1,4 @@
+import { mailViews } from "@/lib/mailViews";
 import { useState, useEffect, useRef, useMemo, useCallback } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import { useAccountStore } from "@/stores/accountStore";
@@ -22,7 +23,6 @@ import {
   RefreshCw,
   Mail,
   Clock,
-  BellRing,
   CalendarDays,
   Reply,
   Pin,
@@ -273,8 +273,8 @@ export default function CommandPalette({ open, onClose }: CommandPaletteProps) {
         keywords: "session claude t3 herdr ghostty terminal handoff",
       });
       cmds.push({
-        id: "msg-ask-claude-chat",
-        label: "Ask Claude About This Email",
+        id: "msg-ask-in-chat",
+        label: "Ask in Chat",
         category: "Message",
         icon: Sparkles,
         action: () => { onClose(); void useChatStore.getState().askAboutEmail({ account_id: acct, folder, uid }); },
@@ -305,17 +305,11 @@ export default function CommandPalette({ open, onClose }: CommandPaletteProps) {
       });
     }
 
-    // Special views (sidebar icon parity: Clock/Send/BellRing/CalendarDays)
-    const specialViews = [
-      { id: "view-snoozed", label: "Snoozed", view: "snoozed" as const, icon: Clock, keywords: "snoozed sleeping wake" },
-      { id: "view-scheduled", label: "Scheduled", view: "scheduled" as const, icon: Send, keywords: "scheduled send later outgoing" },
-      { id: "view-followups", label: "Follow-ups", view: "followups" as const, icon: BellRing, keywords: "followup follow up reminders" },
-      { id: "view-calendar", label: "Calendar", view: "calendar" as const, icon: CalendarDays, keywords: "calendar events meetings" },
-    ];
-    for (const view of specialViews) {
+    for (const [index, view] of mailViews.entries()) {
       cmds.push({
         id: view.id,
         label: view.label,
+        keys: ["⌘", String(index + 2)],
         category: "Navigation",
         icon: view.icon,
         action: () => { setSpecialView(view.view); onClose(); },
@@ -410,8 +404,8 @@ export default function CommandPalette({ open, onClose }: CommandPaletteProps) {
 
     // UI actions
     cmds.push({
-      id: "chat-claude",
-      label: "Chat with Claude",
+      id: "open-chat",
+      label: "Open Chat",
       category: "Actions",
       icon: Sparkles,
       action: () => { onClose(); useChatStore.getState().setOpen(true); },

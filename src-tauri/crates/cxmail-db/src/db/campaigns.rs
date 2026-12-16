@@ -13,6 +13,7 @@
 //!   sender account.
 
 pub mod studio;
+pub mod reply_context;
 use crate::db::{accounts, identities};
 use crate::error::AppError;
 use chrono::{DateTime, Duration, FixedOffset, Local, NaiveDate, NaiveDateTime, TimeZone, Utc};
@@ -3005,8 +3006,8 @@ pub fn claim_next_send(
             tx.execute(
                 "INSERT INTO campaign_sends (
                     campaign_id, recipient_id, step_order, account_id,
-                    status, rendered_subject, claimed_at, created_at, updated_at
-                ) VALUES (?1, ?2, ?3, ?4, 'sending', ?5, ?6, ?6, ?6)",
+                    status, rendered_subject, claimed_at, created_at, updated_at, rendered_body_plain
+                ) VALUES (?1, ?2, ?3, ?4, 'sending', ?5, ?6, ?6, ?6, ?7)",
                 params![
                     campaign_id,
                     recipient_id,
@@ -3014,6 +3015,7 @@ pub fn claim_next_send(
                     account_id,
                     rendered_subject,
                     now_iso,
+                    rendered_body_plain,
                 ],
             )?;
             let send_id = tx.last_insert_rowid();
@@ -4408,6 +4410,12 @@ mod tests {
             claim_next_send(&mut conn, t0 + Duration::seconds(65), offset).unwrap();
         let claimed2 = claimed2.expect("second recipient claimed");
         assert_eq!(claimed2.recipient_email, "two@acme.example");
+        let stored: String = conn.query_row(
+            "SELECT rendered_body_plain FROM campaign_sends WHERE id=?1",
+            [claimed2.send_id],
+            |row| row.get(0),
+        ).unwrap();
+        assert_eq!(stored, claimed2.rendered_body_plain);
         complete_claimed_send_at(
             &mut conn,
             claimed2.send_id,

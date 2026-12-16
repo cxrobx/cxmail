@@ -27,7 +27,7 @@ it.each([
   const apply = vi.fn().mockReturnValue(true), close = vi.fn();
   render(<SelectionFeedback mode="editable" selection={selection} onApply={apply} onClose={close} />);
   expect(screen.getByRole("dialog")).toBeInTheDocument();
-  expect(screen.queryByRole("button", { name: "Give Claude feedback on selection" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Give Chat feedback on selection" })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: label }));
   await waitFor(() => expect(apply).toHaveBeenCalledWith("rewritten"));
   expect(call).toHaveBeenCalledWith(selection.text, tone);
@@ -148,12 +148,12 @@ it("opens as one compact row and grows when the user reaches for the field", () 
   expect(screen.getByRole("button", { name: "Close feedback" })).toBeInTheDocument();
 });
 
-it("names Claude only where the request actually goes to the Claude chat", () => {
+it("names Chat for received mail and describes changes for editable text", () => {
   const { unmount } = render(<SelectionFeedback mode="editable" selection={selection} onClose={vi.fn()} onApply={vi.fn()} />);
-  expect(screen.getByRole("textbox").getAttribute("aria-label")).not.toMatch(/claude/i);
+  expect(screen.getByRole("textbox")).toHaveAccessibleName("Describe the change");
   unmount();
   render(<SelectionFeedback mode="readonly" selection={selection} onClose={vi.fn()} onAsk={vi.fn()} />);
-  expect(screen.getByRole("textbox", { name: "Ask Claude about this passage" })).toBeInTheDocument();
+  expect(screen.getByRole("textbox", { name: "Ask about this passage in Chat" })).toBeInTheDocument();
 });
 
 it("asks before a passage would end a chat in progress, and sends only once confirmed", async () => {

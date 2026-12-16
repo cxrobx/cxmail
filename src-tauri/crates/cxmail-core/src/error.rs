@@ -12,6 +12,10 @@ pub enum AppError {
     #[error("IMAP error: {0}")]
     Imap(String),
 
+    /// SMTP DATA may have been accepted even if its acknowledgement was lost.
+    #[error("Delivery could not be confirmed. Check Sent before sending again.")]
+    DeliveryUnconfirmed,
+
     #[error("OAuth2 error: {0}")]
     OAuth2(String),
 

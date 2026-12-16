@@ -85,7 +85,7 @@ export const useChatStore = create<ChatState>()(
           set({ started, gen: started.gen, alive: true, starting: false });
           return true;
         } catch (e) {
-          set({ starting: false, items: [notice(`Couldn't start Claude: ${errText(e)}`)] });
+          set({ starting: false, items: [notice(`Couldn't start Chat: ${errText(e)}`)] });
           return false;
         }
       },
@@ -97,17 +97,17 @@ export const useChatStore = create<ChatState>()(
 
       askAboutPassage: async (seed, quote, note) => {
         if (!quote.trim() || !note.trim()) return;
-        // Start with the selected email, just like Ask Claude about this email.
+        // Start with the selected email, just like Ask Chat about this email.
         // Never send the passage into an unseeded chat after a launch failure.
         set({ open: true });
-        if (get().starting) throw new Error("Claude is starting. Try again in a moment.");
+        if (get().starting) throw new Error("Chat is starting. Try again in a moment.");
         // A chat already about this email keeps its history: the passage is a
         // follow-up, not a reason to start over.
         if (get().alive && sameSeed(get().seed, seed)) {
           // `send` drops a message while busy; say so rather than lose the note.
-          if (get().busy) throw new Error("Claude is still answering. Try again when it finishes.");
+          if (get().busy) throw new Error("Chat is still answering. Try again when it finishes.");
         } else if (!await get().startNew(seed)) {
-          throw new Error("Couldn't start Claude. Try again.");
+          throw new Error("Couldn't start Chat. Try again.");
         }
         await get().send(passagePrompt(quote, note));
       },

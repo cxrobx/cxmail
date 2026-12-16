@@ -1,0 +1,249 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" /><meta
+    name="viewport"
+    content="width=device-width,initial-scale=1"
+  /><style>
+    body {
+      margin: 0;
+      font: 14px/1.55 var(--font-sans, system-ui);
+      color: var(--foreground, #262625);
+    }
+    * {
+      box-sizing: border-box;
+    }
+    button {
+      cursor: pointer;
+      font: inherit;
+      border: 0;
+      background: transparent;
+      color: inherit;
+      border-radius: 7px;
+      padding: 6px 10px;
+      font-size: 12px;
+      font-weight: 540;
+    }
+    nav,
+    footer,
+    header,
+    .row,
+    .note,
+    .bar {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    nav {
+      font-size: 12px;
+      margin-bottom: 12px;
+      gap: 3px;
+      color: var(--muted-foreground, #797979);
+    }
+    nav button[aria-pressed="true"] {
+      background: var(--secondary, #8882);
+      color: var(--foreground, #333);
+    }
+    article {
+      --dim: #656760;
+      --border: #e7e7e2;
+      --blue: #2458c4;
+      --warn: #924f15;
+      --tint: #fcf2df;
+      background: #fffefa;
+      color: #272723;
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      overflow: hidden;
+    }
+    @media (prefers-color-scheme: dark) {
+      article {
+        background: #23211f;
+        color: #efeeea;
+        --border: #3c3936;
+        --dim: #b1afa9;
+        --blue: #93b7ff;
+        --warn: #f4bd7a;
+        --tint: #493824;
+      }
+    }
+    header,
+    footer {
+      padding: 12px 18px;
+      background: #92929209;
+    }
+    header {
+      border-bottom: 1px solid var(--border);
+    }
+    .sp {
+      flex: 1;
+    }
+    small,
+    .label {
+      color: var(--dim);
+      font-size: 12px;
+    }
+    .row {
+      border-bottom: 1px solid var(--border);
+      padding: 10px 0;
+      font-size: 13px;
+    }
+    .label {
+      width: 42px;
+    }
+    .chip {
+      font-size: 12px;
+      background: #8881;
+      padding: 3px 8px;
+      border-radius: 6px;
+    }
+    section {
+      padding: 0 20px;
+    }
+    .body {
+      font-size: 15px;
+      line-height: 1.6;
+      max-width: 550px;
+      padding: 20px 0;
+    }
+    p {
+      margin: 0 0 14px;
+    }
+    .note {
+      margin: 0 0 14px;
+      padding: 10px 12px;
+      border-radius: 9px;
+      background: var(--tint);
+      color: var(--warn);
+      font-size: 13px;
+    }
+    .note span {
+      flex: 1;
+      min-width: 155px;
+    }
+    .note button {
+      border: 1px solid currentColor;
+    }
+    mark {
+      background: var(--tint);
+      color: var(--warn);
+      padding: 2px 5px;
+      border-radius: 4px;
+    }
+    footer {
+      border-top: 1px solid var(--border);
+    }
+    footer button {
+      border: 1px solid var(--border);
+    }
+    .primary {
+      background: #275fc4;
+      color: white;
+      padding: 7px 18px;
+    }
+    button:disabled {
+      opacity: 0.55;
+      cursor: default;
+    }
+    .bar {
+      padding: 12px 0;
+      color: var(--muted-foreground, #777);
+      font-size: 11.5px;
+    }
+  </style>
+  <nav aria-label="Example states"></nav>
+  <article>
+    <header>
+      <b>Winter collection proofs</b><span class="sp"></span
+      ><small>Reply</small>
+    </header>
+    <section>
+      <div class="row">
+        <span class="label">From</span>Chris &lt;chris@studio.example&gt;
+      </div>
+      <div class="row">
+        <span class="label">To</span><span class="chip">Maya Chen</span
+        ><span id="to"></span>
+      </div>
+      <div class="body">
+        <p>Hi Maya,</p>
+        <p id="text"></p>
+        <p>Thanks,<br />Chris</p>
+      </div>
+      <div class="note"></div>
+    </section>
+    <footer>
+      <button class="primary" disabled>Send</button
+      ><button disabled>Send Later</button><span class="sp"></span
+      ><small id="status"></small>
+    </footer>
+  </article>
+  <div class="bar">Design study · Fictional mail · Sending disabled</div>
+  <script>
+    const states = [
+      [
+        "Recipients",
+        "<mark>theo@</mark>",
+        "The cover looks great. Let’s go ahead with the print run.",
+        "Finish the second address in To before sending.",
+        "Fix address",
+      ],
+      [
+        "AI draft",
+        "",
+        "Could we review the final proof <mark>[confirm availability]</mark>?",
+        "Confirm a time before sending this reply.",
+        "Choose time",
+      ],
+      [
+        "Attachment",
+        "",
+        "I’ve attached the final cover. Can you check the crop?",
+        "This message mentions an attachment, but no file is attached.",
+        "Add file",
+      ],
+      [
+        "Draft conflict",
+        "",
+        "The cover looks great. Let’s go ahead with the print run.",
+        "A newer version was saved on your phone. Both copies are available.",
+        "Compare drafts",
+      ],
+    ];
+    const $ = (s) => document.querySelector(s);
+    function show(i) {
+      $("nav").innerHTML = states
+        .map(
+          ([n], j) =>
+            '<button aria-pressed="' +
+            (i === j) +
+            '" onclick="show(' +
+            j +
+            ')">' +
+            n +
+            "</button>",
+        )
+        .join("");
+      const [_, to, body, note, action] = states[i];
+      $("#to").innerHTML = to;
+      $("#text").innerHTML = body;
+      $(".note").innerHTML =
+        "<span>" + note + "</span><button>" + action + "</button>";
+      $(".note button").onclick = () => {
+        if (i === 0)
+          $("#to").innerHTML = '<span class="chip">theo@studio.example</span>';
+        if (i === 1)
+          $("#text").innerText =
+            "Could we review the final proof Tuesday at 10 AM Eastern?";
+        $(".note").textContent = [
+          "Both addresses are complete.",
+          "Tuesday at 10 AM Eastern · Studio calendar",
+          "Cover.pdf · 1.8 MB",
+          "On your phone · “Can we adjust the crop before we print?”",
+        ][i];
+      };
+      $("#status").textContent = i === 3 ? "Review changes" : "Draft saved";
+    }
+    show(0);
+  </script>
+</html>

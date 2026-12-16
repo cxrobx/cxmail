@@ -119,6 +119,9 @@ describe("placeholders", () => {
     ["TODO: follow up", ["TODO"]],
     ["Ship TK before Friday", ["TK"]],
     // Lowercase, but a keyword rescues it.
+    ["[confirm availability]", ["[confirm availability]"]],
+    ["[confirm decision]", ["[confirm decision]"]],
+    ["[confirm next steps]", ["[confirm next steps]"]],
     ["Send by [insert date here] please", ["[insert date here]"]],
     // Capitalised with NO keyword — only the capitalisation signal catches
     // these, so they're what pins that half of looksLikeSlot.

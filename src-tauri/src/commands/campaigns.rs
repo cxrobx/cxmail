@@ -59,6 +59,21 @@ pub async fn get_campaign_detail(
 }
 
 #[tauri::command]
+pub async fn campaign_reply_context(
+    state: State<'_, AppState>,
+    campaign_id: String,
+    recipient_id: i64,
+) -> Result<db::campaigns::reply_context::ReplyContext, AppError> {
+    let id = validate_non_empty_id("campaign_id", &campaign_id)?;
+    if recipient_id <= 0 {
+        return Err(AppError::General("Invalid campaign recipient".into()));
+    }
+    let mut conn = state.open_read_conn()?;
+    let tx = conn.transaction()?;
+    db::campaigns::reply_context::get(&tx, &id, recipient_id)
+}
+
+#[tauri::command]
 pub async fn get_campaign_sidebar_summary(
     state: State<'_, AppState>,
 ) -> Result<CampaignSidebarSummary, AppError> {

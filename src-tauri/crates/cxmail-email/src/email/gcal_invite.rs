@@ -106,7 +106,7 @@ pub async fn deliver_approved_invite(
         let conn = ctx.db().safe_lock();
         db::gcal::clear_invite_approval(&conn, approved.event_id)?;
         return Err(AppError::General(
-            "The approved recipient list is empty; nothing was sent. Ask Claude to request approval again."
+            "The approved recipient list is empty; nothing was sent. Request a new approval in Chat."
                 .to_string(),
         ));
     }

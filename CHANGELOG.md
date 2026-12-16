@@ -5,10 +5,12 @@ All notable changes to CXMail are documented here.
 ## Unreleased
 
 ### Changed
+- **Switch inboxes on Mac.** Click an account or group above the message list. The arrow next to a group reveals its accounts. Choose Mail groups or Individual accounts in Settings → General → Inbox tabs.
+- **Chat across Mac, iPhone and the web.** Ask in Chat keeps the conversation inside CXMail. Open in Session hands the message to your chosen external app.
 - **Replying marks the thread read.** Once you reply in a thread, from CXMail on the Mac or phone or from Gmail web, the next sync marks the unread inbox messages that came before your reply as read, in Gmail too. Mail that arrives after your reply stays unread, a message you mark unread yourself stays unread, and mail you send yourself doesn't count as a reply.
 - **Stopped campaigns no longer read "Finished".** Desktop, Remote and iPhone list Stopped and Completed separately (the old Done/Finished group mixed them), and a stopped campaign that never sent anything reads "Stopped · never sent". Badges and what needs attention are unchanged.
-- **Finished chat turns fold.** Once Claude answers, its steps (tool calls, interim notes, approvals) collapse into one "Worked for 34s · searched mail, read 3 emails" row above the reply; tap to see each step.
-- **Claude chat on iPhone, rebuilt on T3 Code's layout.** Tool calls fold into one work-log line ("Searched mail, read 2 emails · 4s") that opens to each step; approvals sit above the composer and close the keyboard; a Working capsule and a scroll-to-end button float above a composer the transcript never runs under. Replies are unboxed with copy and time; your messages are neutral bubbles.
+- **Finished chat turns fold.** Once Chat answers, its steps (tool calls, interim notes, approvals) collapse into one "Worked for 34s · searched mail, read 3 emails" row above the reply; tap to see each step.
+- **Chat on iPhone, rebuilt on T3 Code's layout.** Tool calls fold into one work-log line ("Searched mail, read 2 emails · 4s") that opens to each step; approvals sit above the composer and close the keyboard; a Working capsule and a scroll-to-end button float above a composer the transcript never runs under. Replies are unboxed with copy and time; your messages are neutral bubbles.
 - **Paper-toned light mode on iPhone.** The inbox, reader, chat and composer use a warm paper canvas (#F4F1EC) with lighter cards (#FAF8F4) instead of a near-white.
 
 ### Fixed
@@ -21,6 +23,9 @@ All notable changes to CXMail are documented here.
 - **Wide emails cropped on the closed Duo.** Fixed-width HTML now fits the native reader, recalculates after rotation or pane resizing, and preserves the full footer. Responsive emails retain their normal size; email scripts remain disabled and image permissions are unchanged.
 
 ### Added
+- **Follow through on replies.** Needs You separates requests, conversations waiting for a response and promises you made. Return to the original message, set a reminder or prepare an editable reply.
+- **Review changes before sending.** Check for newer mail, compare draft revisions and recover a saved local copy from Outbox. If delivery is uncertain, review the message before retrying it.
+- **Find supporting mail.** Open the messages behind an answer, search indexed attachments and preview a proposed rule against existing mail.
 - **Agents can withdraw a proposal they replaced.** `withdraw_send_proposal(proposal_id)` takes a pending agent-made proposal off your approval list (same result as Reject; it can only stop sends). Proposals now show the whole email (desktop: *Show full email*), flag a draft that changed since it was proposed, and a proposal where every draft changed says nothing in it can send and offers only Reject.
 - **Agents can propose scheduled sends; you approve the batch.** The new MCP tool `propose_scheduled_send(account_id, drafts, send_at)` snapshots existing drafts (every To/Cc/Bcc, subject, a digest of the stored draft) into a pending proposal and schedules nothing. Approve it in Scheduled → *Awaiting your approval* (or through CXMail Remote's `/api/send-proposals`), where every recipient is listed and any item can be left out; a draft edited since the proposal is refused rather than scheduled in its changed form. Proposals expire unapproved at their send time or after 48 hours. Approved drafts become ordinary scheduled sends, fired by the CXMail app (schema v73).
 - **Delete a campaign that never sent anything.** Desktop, Remote and iPhone offer Delete, behind a confirmation, for any campaign with no send attempts that isn't sending, approved-but-unsent included. Anything that sent keeps its history and is refused ("stop it instead"). Agents get `campaign_delete`, which only removes a never-sent, never-approved draft or stopped campaign, so replacing a draft no longer leaves stopped copies behind.
@@ -35,7 +40,7 @@ All notable changes to CXMail are documented here.
 - **iOS appearance setting.** Choose System, Light or Dark in Settings; the app remembers the choice on this device.
 - **Shared sender image trust and authentication.** Desktop and iOS use the same trusted-sender list. Images load automatically only when the current message passes Google From-domain authentication and has no Medium/High risk or Junk flag. A discreet domain-authentication indicator explains the result; Show once remains separate from trust. CSS images, stale decisions and offline caches cannot bypass the gate.
 - **Open a draft from an agent.** The MCP's new `open_draft` tool opens a specific draft in the compose window and brings CXMail to the front. `compose_draft` and `edit_draft` results now carry a `cxmail://draft/<id>` link that does the same from anywhere on the Mac, and it keeps working after the draft is re-saved.
-- **Herdr host (Settings → Claude handoff).** *Open in Claude* and *Continue in terminal* can start their session in the Herdr on another Mac: enter an SSH target such as `user@host`, or leave it blank for this Mac. A session that can't open there says why and opens nothing, rather than starting on the wrong Mac.
+- **Herdr host (Settings → Open sessions in).** *Open in Session* and *Continue in terminal* can start their session in the Herdr on another Mac: enter an SSH target such as `user@host`, or leave it blank for this Mac. A session that can't open there says why and opens nothing, rather than starting on the wrong Mac.
 
 ## 1.1.0 (2026-10-18)
 

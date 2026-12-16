@@ -245,7 +245,7 @@
   font-size: var(--font-size-list);
 }
 
-/* Transient highlight for a row changed by Claude (MCP live bridge). The
+/* Transient highlight for a row changed by Chat (MCP live bridge). The
    keyframe animates background-color, overriding the row's static Tailwind
    background for the duration, then reverts when the animation ends. */
 @keyframes cxRowFlash {

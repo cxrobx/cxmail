@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { api } from "@/lib/tauri";
+import { CampaignResponses } from "./ReplyContext";
 import type { CampaignDetail, CampaignRecipient, ExperimentPlan, SendForecast } from "@/types/campaigns";
 
 export function Forecast({ data: f }: { data?: SendForecast }) {
@@ -49,6 +50,7 @@ export function Results({detail: d, reload}: Props) {
     catch(e){setError(String(e))}finally{setBusy(false)}
   }
   return <section className="space-y-4 text-xs text-content-secondary">
+    <CampaignResponses detail={d}/>
     <h3 className="font-semibold text-content">Outcomes by recipient</h3>
     <div className="overflow-x-auto">
       <table className="w-full text-right tabular-nums">

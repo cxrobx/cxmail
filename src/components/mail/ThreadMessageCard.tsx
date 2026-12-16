@@ -8,6 +8,7 @@ import { splitTrailingQuote } from "@/lib/quoteToggle";
 import type { MessageDetail, MessageSummary } from "@/types/email";
 
 interface ThreadMessageCardProps {
+  threadMembers?: MessageSummary[] | null;
   member: MessageSummary;
   /** This member is an UNSENT draft (it lives in the account's drafts
    * folder). It renders as a draft and is never expandable — see the card
@@ -52,6 +53,7 @@ interface ThreadMessageCardProps {
  */
 export default function ThreadMessageCard({
   member,
+  threadMembers,
   isDraft = false,
   isExpanded,
   detail,
@@ -177,6 +179,7 @@ export default function ThreadMessageCard({
     if (!detail) return null;
     return (
       <ExpandedBody
+        threadMembers={threadMembers}
         detail={detail}
         accountId={resolvedAccountId}
         folder={resolvedFolder}
@@ -206,12 +209,13 @@ export default function ThreadMessageCard({
 }
 
 interface ExpandedBodyProps {
+  threadMembers?: MessageSummary[] | null;
   detail: MessageDetail;
   accountId: string | null;
   folder: string | null;
 }
 
-function ExpandedBody({ detail, accountId, folder }: ExpandedBodyProps) {
+function ExpandedBody({ detail, accountId, folder, threadMembers }: ExpandedBodyProps) {
   const split = useMemo(() => {
     const html = detail.sanitized_html ?? "";
     return splitTrailingQuote(html);
@@ -250,6 +254,7 @@ function ExpandedBody({ detail, accountId, folder }: ExpandedBodyProps) {
       )}
       {detail.attachments.length > 0 && accountId && folder && (
         <AttachmentList
+          threadMembers={threadMembers}
           accountId={accountId}
           folder={folder}
           uid={detail.uid}

@@ -1,4 +1,11 @@
-import { useState, useCallback, useMemo, useRef, useEffect } from "react";
+import RecipientHint from "./RecipientHint";
+import { checkReview, type ThreadReview } from "@/lib/threadReview";
+import DraftComparison from "./DraftComparison";
+import MeetingTimes from "./MeetingTimes";
+import { draftFiles } from "@/lib/draftCompose";
+import { plainBodyToComposeHtml } from "@/lib/mailto";
+import { bodyEndPos } from "@/lib/draftEdits";
+import { useState, useCallback, useMemo, useRef, useEffect, useId } from "react";
 import { useEditor, EditorContent } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
 import Placeholder from "@tiptap/extension-placeholder";
@@ -75,7 +82,8 @@ import {
 import { draftConflictTarget } from "@/lib/draftConflict";
 import { fetchDraftReload } from "@/lib/draftReload";
 import AIAssistPanel, { type AssistLaunch } from "./AIAssistPanel";
-import type { DraftSnapshot } from "@/lib/draftValidation";
+import { findPlaceholders, type DraftSnapshot } from "@/lib/draftValidation";
+import { parseRecipientInput } from "@/lib/recipientInput";
 import FollowupPopover from "./FollowupPopover";
 import { useDockDrag } from "@/hooks/useDockDrag";
 import { formatPresetDate } from "@/components/shared/DateTimePickerMenu";
@@ -90,6 +98,7 @@ const SCHEDULE_PRESET_ICONS: Record<SchedulePreset["key"], LucideIcon> = {
 };
 
 interface ComposeModalProps {
+  recovered?: OutgoingEmail;
   onClose: () => void;
   mode?: ComposeMode;
   /** A single address (back-compat) or many — mailto deep-links pass an array
@@ -110,7 +119,7 @@ interface ComposeModalProps {
    * the account cannot send as it, which is what makes it safe to pass a
    * snapshot's `from_email` blindly. */
   fromAddress?: string;
-  replyContext?: { accountId: string; folder: string; uid: number };
+  replyContext?: { accountId: string; folder: string; uid: number; review?: ThreadReview };
   suggestedReplyText?: string;
   draftContext?: { accountId: string; folder: string; uid: number };
   /** True when reopening a draft whose Message-ID was minted by CXMail (`@cxmail.app`). */
@@ -196,17 +205,18 @@ function base64ByteLength(b64: string): number {
 export default function ComposeModal({
   onClose,
   mode = "new",
+  recovered,
   defaultTo,
-  defaultCc,
-  defaultBcc,
-  defaultSubject,
-  defaultBody,
-  defaultAttachments,
+  defaultCc = recovered?.cc.map(r => r.email),
+  defaultBcc = recovered?.bcc.map(r => r.email),
+  defaultSubject = recovered?.subject,
+  defaultBody = recovered?.html_body,
+  defaultAttachments = recovered?.attachments,
   quotedHtml,
-  inReplyTo,
-  referencesHeader,
+  inReplyTo = recovered?.in_reply_to ?? undefined,
+  referencesHeader = recovered?.references ?? undefined,
   accountId: propAccountId,
-  fromAddress: propFromAddress,
+  fromAddress: propFromAddress = recovered?.from_email,
   replyContext,
   suggestedReplyText,
   draftContext,
@@ -258,17 +268,35 @@ export default function ComposeModal({
     replyDefaultFrom,
   );
 
-  const [to, setTo] = useState<Recipient[]>(() => {
+  const [toChips, setTo] = useState<Recipient[]>(() => {
+    if (recovered) return recovered.to;
     if (!defaultTo) return [];
     const list = Array.isArray(defaultTo) ? defaultTo : [defaultTo];
     return list.filter(Boolean).map((email) => ({ name: null, email }));
   });
-  const [cc, setCc] = useState<Recipient[]>(
-    defaultCc ? defaultCc.map((e) => ({ name: null, email: e })) : []
+  const [ccChips, setCc] = useState<Recipient[]>(
+    recovered?.cc ?? (defaultCc ? defaultCc.map((e) => ({ name: null, email: e })) : [])
   );
-  const [bcc, setBcc] = useState<Recipient[]>(
-    defaultBcc ? defaultBcc.filter(Boolean).map((email) => ({ name: null, email })) : []
+  const [bccChips, setBcc] = useState<Recipient[]>(
+    recovered?.bcc ?? (defaultBcc ? defaultBcc.filter(Boolean).map((email) => ({ name: null, email })) : [])
   );
+  // A typed address can still be in the input when Send, Schedule or Save
+  // is clicked. Do not rely on blur or a React state update to finalize it.
+  const [recipientInput, setRecipientInput] = useState({ to: "", cc: "", bcc: "" });
+  const { to, cc, bcc, incompleteField } = useMemo(() => {
+    const t = parseRecipientInput(recipientInput.to);
+    const c = parseRecipientInput(recipientInput.cc);
+    const b = parseRecipientInput(recipientInput.bcc);
+    return {
+      to: [...toChips, ...(t ?? [])],
+      cc: [...ccChips, ...(c ?? [])],
+      bcc: [...bccChips, ...(b ?? [])],
+      incompleteField: !t ? "To" : !c ? "Cc" : !b ? "Bcc" : null,
+    };
+  }, [toChips, ccChips, bccChips, recipientInput]);
+  const submitting = useRef(false);
+  const incompleteRef = useRef(incompleteField);
+  incompleteRef.current = incompleteField;
   const [subject, setSubject] = useState(defaultSubject || "");
   const [showCcBcc, setShowCcBcc] = useState(
     (defaultCc?.length ?? 0) > 0 || (defaultBcc?.length ?? 0) > 0
@@ -280,8 +308,10 @@ export default function ComposeModal({
   const isDocked = !isFloating && !isInline;
   const dock = useDockDrag(dockBoxRef, isDocked && !isMinimized);
   const [isSending, setIsSending] = useState(false);
+  const [checkSent, setCheckSent] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
   const [showScheduleMenu, setShowScheduleMenu] = useState(false);
+  const [holdIfLate,setHoldIfLate] = useState(false);
   const [showCustomSchedule, setShowCustomSchedule] = useState(false);
   const [customScheduleDate, setCustomScheduleDate] = useState("");
   const [trackOpens, setTrackOpens] = useState(false);
@@ -289,16 +319,20 @@ export default function ComposeModal({
   // Effective gate for the toggle UI: service configured AND the From account
   // has tracking enabled. Recomputes when the From selector changes mid-compose.
   const trackingConfigured = trackingServiceConfigured && !!fromAccount?.track_opens_enabled;
-  const [showAttachmentWarning, setShowAttachmentWarning] = useState(false);
+  const [attachmentWarning, setAttachmentWarning] = useState<{ sendAt?: Date } | null>(null);
   const [followupRemindAt, setFollowupRemindAt] = useState<string | null>(null);
   const [attachments, setAttachments] = useState<OutgoingAttachment[]>(defaultAttachments ?? []);
   const [draftContextState, setDraftContextState] = useState<SavedDraftRef | null>(
     draftContext ? { folder: draftContext.folder, uid: draftContext.uid } : null,
   );
-  // Set when Claude edits this draft while the user has unsaved local changes:
+  // Set when Chat edits this draft while the user has unsaved local changes:
   // holds the pending envelope so the conflict banner can offer Reload / Keep mine.
+  const [compare, setCompare] = useState(false);
+  const [showTimes, setShowTimes] = useState(false);
+  const [needsTime, setNeedsTime] = useState(false);
+  const [reloadHeaders, setReloadHeaders] = useState<{reply:string|null; refs:string|null}>();
   const [mcpUpdate, setMcpUpdate] = useState<McpActivity | null>(null);
-  // Bumped by applyMcpReload once it has applied a Claude edit. The reseed effect
+  // Bumped by applyMcpReload once it has applied an edit from Chat. The reseed effect
   // (declared right after the snapshot effect) then rebases lastSavedHashRef onto
   // the settled snapshot so the debounced autosave the reload scheduled skips.
   const [reloadSettleTick, setReloadSettleTick] = useState(0);
@@ -349,7 +383,7 @@ export default function ComposeModal({
   const finalizedRef = useRef(false);
   // signatureLoaded must be state so the insertion effect re-runs even when no signature exists.
   const [signatureLoaded, setSignatureLoaded] = useState(false);
-  const signatureInsertedRef = useRef(false);
+  const signatureInsertedRef = useRef(!!recovered);
   const userClearedSignatureRef = useRef(false);
   const signaturePresetsRef = useRef<SignaturePreset[]>(signaturePresets);
   signaturePresetsRef.current = signaturePresets;
@@ -361,11 +395,12 @@ export default function ComposeModal({
   // Autosave: serial promise queue. saveOrEdit() chains a new closure that uses
   // latestDraftRef at execution time. The queue serializes IMAP operations.
   const saveQueueRef = useRef<Promise<unknown>>(Promise.resolve());
+  const savingRevision = useRef(false);
   const lastSavedHashRef = useRef<string | null>(null);
   const autosaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  // True while a conflict banner is shown (Claude edited a draft the user has
+  // True while a conflict banner is shown (Chat edited a draft the user has
   // unsaved changes to). Suppresses autosave so the modal's stale content can't
-  // silently overwrite Claude's edit on the new UID before the user decides.
+  // silently overwrite Chat's edit on the new UID before the user decides.
   const mcpReloadPendingRef = useRef(false);
   // Always-current ref so unmount + online handlers can read latest values
   const draftContextStateRef = useRef<SavedDraftRef | null>(draftContextState);
@@ -399,7 +434,8 @@ export default function ComposeModal({
   // account or its tracking flag changes (including mid-compose From switches).
   // The backend gate is authoritative even if a stale trackOpens slips through.
   useEffect(() => {
-    setTrackOpens(trackingServiceConfigured && !!fromAccount?.track_opens_enabled);
+    setTrackOpens(trackingServiceConfigured && !!fromAccount?.track_opens_enabled &&
+      (resolvedAccountId !== propAccountId || recovered?.track_opens !== false));
   }, [resolvedAccountId, trackingServiceConfigured, fromAccount?.track_opens_enabled]);
 
   /** Resolve contextual signature + available presets via the Rust resolver,
@@ -601,8 +637,8 @@ export default function ComposeModal({
       // so editor.getHTML() is the single source of truth for the body.
       html_body: editor?.getHTML() || "",
       plain_body: getPlainBody(editor) || null,
-      in_reply_to: inReplyTo || null,
-      references: referencesHeader || null,
+      in_reply_to: reloadHeaders ? reloadHeaders.reply : inReplyTo || null,
+      references: reloadHeaders ? reloadHeaders.refs : referencesHeader || null,
       track_opens: trackOpens,
       attachments,
     };
@@ -650,14 +686,18 @@ export default function ComposeModal({
     [editor],
   );
 
-  const hashDraft = (o: OutgoingEmail): string =>
+  // Each file imported by the editor is immutable. Replacing a file with
+  // another bearing the same name must dirty the draft, without copying its
+  // base64 data on every keystroke.
+  const fileIds = useRef(new WeakMap<OutgoingAttachment,number>());
+  const nextFileId = useRef(0);
+  const hashDraft = ({attachments:files, ...headersAndBody}: OutgoingEmail): string =>
     JSON.stringify({
-      to: o.to.map((r) => r.email),
-      cc: o.cc.map((r) => r.email),
-      bcc: o.bcc.map((r) => r.email),
-      subject: o.subject,
-      html: o.html_body,
-      attachments: (o.attachments ?? []).map((a) => a.filename),
+      ...headersAndBody,
+      attachments: (files ?? []).map(file => {
+        if (!fileIds.current.has(file)) fileIds.current.set(file,++nextFileId.current);
+        return fileIds.current.get(file);
+      }),
     });
 
   const hasMeaningfulContent = (snap: { outgoing: OutgoingEmail; editorText: string }): boolean => {
@@ -712,7 +752,9 @@ export default function ComposeModal({
   useEffect(() => {
     if (!editor) return;
     const snapshot = () => {
-      latestDraftRef.current = { outgoing: buildOutgoingEmail(), editorText: editor.getText() };
+      const editorText = editor.getText();
+      setNeedsTime(/\[confirm availability\]/i.test(editorText));
+      latestDraftRef.current = { outgoing: buildOutgoingEmail(), editorText };
       didInitRef.current = true;
       if (signatureInsertedRef.current) {
         const html = editor.getHTML();
@@ -730,7 +772,7 @@ export default function ComposeModal({
     editor.on("update", snapshot);
     return () => { editor.off("update", snapshot); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [editor, to, cc, bcc, subject, attachments, trackOpens, inReplyTo, referencesHeader, fromAccount, fromAddress?.email]);
+  }, [editor, to, cc, bcc, subject, attachments, trackOpens, inReplyTo, referencesHeader, reloadHeaders, fromAccount, fromAddress?.email]);
 
   // Rebase the saved-hash baseline after an MCP reload settles. Declared AFTER the
   // snapshot effect so React runs it later in the SAME commit — by which point
@@ -799,9 +841,9 @@ export default function ComposeModal({
         }
         const accountId = resolvedAccountIdRef.current;
         if (!accountId) { console.debug("saveOrEdit: skip — no account"); return; }
-        // Don't bail on finalizedRef here — manual Save Draft sets finalizedRef
-        // immediately after awaiting, and pop-out/send drain the queue first.
-        // The post-await finalizedRef check below handles the in-flight race.
+        // A queued save still owns the UID it started from. Never adopt its
+        // result over a newer revision discovered while IMAP was in flight.
+        const revision = reloadRequestRef.current;
         const snap = latestDraftRef.current;
         if (!snap) { console.debug("saveOrEdit: skip — no snapshot"); return; }
         if (!hasMeaningfulContent(snap)) { console.debug("saveOrEdit: skip — empty content"); return; }
@@ -809,6 +851,7 @@ export default function ComposeModal({
         if (currentHash === lastSavedHashRef.current) { console.debug("saveOrEdit: skip — no changes"); return; }
 
         setSaveStatus("saving");
+        savingRevision.current = true;
         try {
           const ref = draftContextStateRef.current
             ? await api.compose.editDraft(
@@ -818,6 +861,12 @@ export default function ComposeModal({
                 snap.outgoing,
               )
             : await api.compose.saveDraft(accountId, snap.outgoing);
+
+          if (revision !== reloadRequestRef.current || mcpReloadPendingRef.current) {
+            savedError = new Error("This draft changed while saving. Review the latest revision.");
+            setSaveStatus("idle");
+            return;
+          }
 
           // If the user finalized (sent / discarded / popped out) while this
           // save was awaiting IMAP, delete the just-created draft to avoid an orphan.
@@ -847,7 +896,7 @@ export default function ComposeModal({
           setLastSavedAt(new Date());
         } catch (e) {
           // T666: the server holds a newer revision than this window (saved on
-          // another device, or by Claude). Nothing was written. Hand it to the
+          // another device, or by Chat). Nothing was written. Hand it to the
           // listener a live update uses: adopt the newer UID, then show the
           // Reload / Keep mine banner, since this window has unsaved edits.
           const moved = draftConflictTarget(e);
@@ -880,6 +929,8 @@ export default function ComposeModal({
             });
             // Leave lastSavedHashRef unchanged so the next change naturally retries.
           }
+        } finally {
+          savingRevision.current = false;
         }
       });
       // Swallow rejections on the queue so one failure doesn't poison subsequent saves.
@@ -895,9 +946,9 @@ export default function ComposeModal({
   // 2s debounced autosave. Triggered by any change to form fields or editor content.
   // Each fire calls saveOrEdit() which enqueues at most one save per debounce window.
   const scheduleAutosave = useCallback(() => {
-    if (finalizedRef.current) return;
+    if (finalizedRef.current || submitting.current) return;
     if (!signatureInsertedRef.current) return;
-    // Suppressed while a Claude-conflict banner is awaiting the user's choice.
+    // Suppressed while a draft conflict banner is awaiting the user's choice.
     if (mcpReloadPendingRef.current) return;
     if (autosaveTimerRef.current) clearTimeout(autosaveTimerRef.current);
     autosaveTimerRef.current = setTimeout(() => {
@@ -937,7 +988,7 @@ export default function ComposeModal({
   // the latest hash diverges from the last saved one.
   useEffect(() => {
     const onOnline = () => {
-      if (finalizedRef.current) return;
+      if (finalizedRef.current || submitting.current) return;
       const snap = latestDraftRef.current;
       if (!snap) return;
       if (hashDraft(snap.outgoing) === lastSavedHashRef.current) return;
@@ -952,7 +1003,7 @@ export default function ComposeModal({
     return () => {
       if (autosaveTimerRef.current) clearTimeout(autosaveTimerRef.current);
       if (!didInitRef.current) return;
-      if (finalizedRef.current) return;
+      if (finalizedRef.current || submitting.current) return;
       const snap = latestDraftRef.current;
       if (!snap) return;
       if (!hasMeaningfulContent(snap)) return;
@@ -978,7 +1029,11 @@ export default function ComposeModal({
     if (autosaveTimerRef.current) clearTimeout(autosaveTimerRef.current);
     try {
       const loaded = await fetchDraftReload(
-        () => api.messages.fetchBody(env.account_id, env.folder, env.uid),
+        async () => {
+          const fresh = await api.messages.fetchBody(env.account_id, env.folder, env.uid);
+          const files = await draftFiles(fresh,env.account_id,env.folder,env.uid);
+          return {fresh,files};
+        },
         () => latestDraftRef.current ? hashDraft(latestDraftRef.current.outgoing) : null,
         () => request === reloadRequestRef.current,
       );
@@ -987,14 +1042,20 @@ export default function ComposeModal({
         setMcpUpdate(env);
         return;
       }
-      const fresh = loaded.value;
+      const {fresh,files} = loaded.value;
+      setAttachments(files);
+      setReloadHeaders({reply:fresh.in_reply_to??null,refs:fresh.references??null});
+      setFromAddressOverride(fresh.from_email || null);
+      aiDraftRef.current = null;
       const freshTo = fresh.to_list.map((a) => ({ name: a.name, email: a.email }));
       const freshCc = fresh.cc_list.map((a) => ({ name: a.name, email: a.email }));
       setSubject(fresh.subject ?? "");
       setTo(freshTo);
       setCc(freshCc);
-      if (freshCc.length > 0) setShowCcBcc(true);
-      editor.commands.setContent(fresh.sanitized_html ?? "");
+      setBcc(fresh.bcc_list ?? []);
+      setRecipientInput({ to: "", cc: "", bcc: "" });
+      if (freshCc.length > 0 || fresh.bcc_list?.length) setShowCcBcc(true);
+      editor.commands.setContent(fresh.sanitized_html || plainBodyToComposeHtml(fresh.plain_text || ""));
       // The fetched HTML already carries the data-cx-signature marker, so block
       // the signature-insertion effect from appending a second signature.
       signatureInsertedRef.current = true;
@@ -1019,7 +1080,7 @@ export default function ComposeModal({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [editor]);
 
-  // Listen for Claude edits to the draft this modal is editing. Match on
+  // Listen for Chat edits to the draft this modal is editing. Match on
   // account + the expunged old UID equalling our current UID.
   useEffect(() => {
     const onDraftUpdated = (e: Event) => {
@@ -1040,7 +1101,11 @@ export default function ComposeModal({
       setDraftContextState(newCtx);
 
       const snap = latestDraftRef.current;
-      const isDirty = !!snap && hashDraft(snap.outgoing) !== lastSavedHashRef.current;
+      const isDirty = savingRevision.current || !!incompleteRef.current ||
+        (!!snap && hashDraft(snap.outgoing) !== lastSavedHashRef.current);
+      // The previous hash only described the old UID. Keep mine has to
+      // write even if the local content still matches that old baseline.
+      lastSavedHashRef.current = null;
       if (isDirty) {
         ++reloadRequestRef.current; // Invalidate any older fetch still in flight.
         // Don't clobber unsaved edits. Suppress autosave + surface a banner.
@@ -1082,6 +1147,47 @@ export default function ComposeModal({
     };
   }, [hasSavedDraft, resolvedAccountId]);
 
+  const saveBoth = async () => {
+    if (!mcpUpdate || incompleteField || submitting.current) return;
+    const expected = reloadRequestRef.current;
+    submitting.current = true;
+    setIsSending(true);
+    try {
+      await saveQueueRef.current;
+      if (reloadRequestRef.current !== expected || !latestDraftRef.current || !resolvedAccountIdRef.current) return;
+      const copy = latestDraftRef.current.outgoing;
+      const result = await api.compose.saveDraft(resolvedAccountIdRef.current, copy);
+      window.dispatchEvent(new CustomEvent("cxmail:refresh-messages"));
+      if (reloadRequestRef.current !== expected) {
+        setSendError("Your copy was saved. Another revision arrived during the save.");
+        return;
+      }
+      ++reloadRequestRef.current;
+      draftContextStateRef.current = result;
+      setDraftContextState(result);
+      lastSavedHashRef.current = hashDraft(copy);
+      mcpReloadPendingRef.current = false;
+      setMcpUpdate(null);
+      setCompare(false);
+      setLastSavedAt(new Date());
+      setSaveStatus("saved");
+      useUIStore.getState().addToast({type:"success",message:"Both drafts saved. You’re editing your copy."});
+      if (hashDraft(latestDraftRef.current.outgoing)!==lastSavedHashRef.current) scheduleAutosave();
+    } catch(e) {setSendError(String(e));}
+    finally {submitting.current=false;setIsSending(false);}
+  };
+
+  // Local-only recovery never enters the delivery worker. Persist a single
+  // snapshot per conflicting revision even if the editor is later closed.
+  const backedUp = useRef<McpActivity | null>(null);
+  useEffect(() => {
+    if (!mcpUpdate || !latestDraftRef.current || backedUp.current === mcpUpdate) return;
+    backedUp.current = mcpUpdate;
+    void api.schedule.saveConflict?.(mcpUpdate.account_id, latestDraftRef.current.outgoing)
+      .then(() => window.dispatchEvent(new CustomEvent("cxmail:scheduled-changed")))
+      .catch(() => setSendError("Couldn’t retain a local recovery copy. Save both before closing."));
+  }, [mcpUpdate]);
+
   const handleMcpReload = useCallback(async () => {
     const env = mcpUpdate;
     setMcpUpdate(null);
@@ -1093,7 +1199,7 @@ export default function ComposeModal({
     setMcpUpdate(null);
     mcpReloadPendingRef.current = false;
     // Persist the user's local edits onto the new (live) UID — draftContextStateRef
-    // already points at it — so Claude's server-side copy is overwritten with what
+    // already points at it — so Chat's server-side copy is overwritten with what
     // the user kept. The content is dirty by definition here, so this writes.
     saveOrEdit().catch((e) => console.error("Keep-mine autosave failed:", e));
   }, [saveOrEdit]);
@@ -1314,28 +1420,64 @@ export default function ComposeModal({
     ],
   );
 
-  const handleSend = () => {
-    if (!resolvedAccountId || to.length === 0) return;
-    const plainText = editor?.getText() || "";
-    if (!hasAttachments && detectAttachmentMention(plainText)) {
-      setShowAttachmentWarning(true);
-      return;
+  const canFinalize = () => {
+    if (submitting.current || finalizedRef.current || mcpReloadPendingRef.current) return false;
+    if (incompleteField) {
+      setSendError(`Finish the address in ${incompleteField} before continuing.`);
+      return false;
     }
-    executeSend();
+    return true;
   };
 
-  const executeSend = async () => {
-    if (!resolvedAccountId || to.length === 0) return;
-    // Set early so any in-flight autosave's completion bails and deletes its
-    // freshly-created draft (avoiding orphans).
-    finalizedRef.current = true;
-    if (autosaveTimerRef.current) clearTimeout(autosaveTimerRef.current);
-    // Drain any in-flight save so cleanup uses the right UID.
-    await saveQueueRef.current;
+  const handleSend = () => { void executeSend(); };
+
+  const executeSend = async (sendAt?: Date, attachmentOverride = false) => {
+    if (checkSent || !resolvedAccountId || !to.length || !canFinalize()) return;
+    if ((recovered || reloadHeaders) && fromAddressOverride && fromAddressOverride.toLowerCase() !== fromAddress?.email.toLowerCase()) {
+      setSendError("The saved sender is unavailable. Choose a From address before sending.");
+      return;
+    }
+    if (!attachmentOverride && !hasAttachments && detectAttachmentMention(editor?.getText() || "")) {
+      setAttachmentWarning({ sendAt });
+      return;
+    }
+    const unresolved = findPlaceholders(editor?.getText() ?? "")
+      .filter((slot) => /^\[confirm (availability|decision|next steps)\]$/i.test(slot));
+    if (unresolved.length) {
+      setSendError(`Resolve ${unresolved.join(", ")} before sending.`);
+      return;
+    }
+    // Claim synchronously. Let an already-running save publish its revision
+    // before taking the cleanup reference. Never delete it on an SMTP error.
+    submitting.current = true;
     setIsSending(true);
     setSendError(null);
+    if (autosaveTimerRef.current) clearTimeout(autosaveTimerRef.current);
     try {
-      const result = await api.compose.send(resolvedAccountId, buildOutgoingEmail(), undoSendDelaySeconds);
+      const outgoing = buildOutgoingEmail();
+      const reload = reloadRequestRef.current;
+      await saveQueueRef.current;
+      if (replyContext?.review) await checkReview(replyContext);
+      if (mcpReloadPendingRef.current || reload !== reloadRequestRef.current ||
+          incompleteRef.current || resolvedAccountIdRef.current !== resolvedAccountId ||
+          (latestDraftRef.current && (
+            outgoing.from_email !== latestDraftRef.current.outgoing.from_email ||
+            outgoing.attachments !== latestDraftRef.current.outgoing.attachments ||
+            hashDraft(outgoing) !== hashDraft(latestDraftRef.current.outgoing)
+          ))) {
+        throw new Error("The draft changed. Review it before sending.");
+      }
+      // A later device edit may change the live ref during SMTP. Cleanup must
+      // only ever address the revision that was actually submitted.
+      const saved = draftContextStateRef.current;
+      if (sendAt) {
+        await scheduleOutgoing(resolvedAccountId, outgoing, sendAt);
+        return;
+      }
+      const sentBody = editor?.getText()?.trim() ?? "";
+      const appliedDraft = aiDraftRef.current;
+      const result = await api.compose.send(resolvedAccountId, outgoing, undoSendDelaySeconds, saved, followupRemindAt);
+      finalizedRef.current = true;
 
       // Remember the chosen From for the next fresh compose. Replies that kept
       // their natural account (propAccountId set, dropdown untouched) don't
@@ -1356,12 +1498,11 @@ export default function ComposeModal({
             recipientEmail?: string | null;
           }
         | undefined;
-      if (aiDraftRef.current && (replyContext || to.length > 0)) {
-        const sentBody = editor?.getText()?.trim() ?? "";
+      if (appliedDraft && (replyContext || to.length > 0)) {
         if (sentBody.length > 0) {
           voiceLearning = {
             accountId: resolvedAccountId,
-            aiDraft: aiDraftRef.current,
+            aiDraft: appliedDraft,
             sentBody,
             recipientEmail: to[0]?.email ?? null,
           };
@@ -1372,20 +1513,15 @@ export default function ComposeModal({
       if (result.send_id) {
         // Delayed send: SMTP hasn't run yet. Defer draft cleanup until send-completed
         // fires so a failed send leaves the original draft intact for recovery.
-        // Use draftContextStateRef so autosaved drafts get cleaned up too.
-        const cleanupRef = draftContextStateRef.current
-          ? { accountId: resolvedAccountId, folder: draftContextStateRef.current.folder, uid: draftContextStateRef.current.uid }
-          : draftContext
-          ? { accountId: draftContext.accountId, folder: draftContext.folder, uid: draftContext.uid }
-          : undefined;
         setActiveSend({
           sendId: result.send_id,
+          recovery: [resolvedAccountId, outgoing],
           subject: subject || "(no subject)",
           startedAt: Date.now(),
           delaySeconds: undoSendDelaySeconds,
-          draftCleanup: cleanupRef,
           voiceLearning,
         });
+        window.dispatchEvent(new CustomEvent("cxmail:scheduled-changed"));
       } else if (voiceLearning) {
         // Immediate send already succeeded — log the edit now (no cancel possible)
         api.ai
@@ -1398,81 +1534,45 @@ export default function ComposeModal({
           .catch(() => {});
       }
 
-      // Create follow-up reminder if one was set
-      if (followupRemindAt && result.message_id && to.length > 0) {
-        const senderAccount = accounts.find((a) => a.id === resolvedAccountId);
-        try {
-          await api.followup.create(
-            resolvedAccountId,
-            result.message_id,
-            senderAccount?.email || "",
-            to[0]?.email || "",
-            subject || null,
-            followupRemindAt,
-          );
-        } catch (e) {
-          console.error("Failed to create follow-up reminder:", e);
-        }
-      }
-
-      // Immediate (non-delayed) send: SMTP already succeeded since `send` would
-      // have thrown otherwise — safe to clean up the draft now. Prefer the
-      // autosaved UID over the original draftContext (autosave may have replaced it).
-      const cleanupCtx = draftContextStateRef.current
-        ? { accountId: resolvedAccountId, folder: draftContextStateRef.current.folder, uid: draftContextStateRef.current.uid }
-        : draftContext;
-      if (!result.send_id && cleanupCtx) {
-        try {
-          await api.messages.delete(cleanupCtx.accountId, cleanupCtx.folder, [cleanupCtx.uid]);
-        } catch (e) {
-          console.error("Failed to clean up sent draft:", e);
-        }
-        window.dispatchEvent(new CustomEvent("cxmail:refresh-messages"));
-      }
-
       onClose();
     } catch (e) {
-      // Send failed — un-finalize so autosave can resume.
-      finalizedRef.current = false;
+      // A missing SMTP acknowledgement is not a rejected submission.
+      // Keep the editable draft, but require an explicit Outbox review.
+      if (String(e).includes("Delivery could not be confirmed")) {
+        setCheckSent(true);
+        window.dispatchEvent(new CustomEvent("cxmail:scheduled-changed"));
+      }
+      // A failure after acceptance must never re-enable the same send.
+      if (!finalizedRef.current) {
+        submitting.current = false;
+        setIsSending(false);
+        scheduleAutosave();
+      }
       setSendError(String(e));
-      setIsSending(false);
     }
   };
 
-  const handleScheduleSend = async (sendAt: Date) => {
-    if (!resolvedAccountId || to.length === 0) return;
-    setIsSending(true);
-    setSendError(null);
-    try {
-      const res = await api.schedule.schedule(resolvedAccountId, buildOutgoingEmail(), sendAt.toISOString());
-      // Same last-used rule as executeSend.
-      if (!propAccountId || fromOverrideId !== null) {
-        useUIStore.getState().setLastFromAccountId(resolvedAccountId);
-      }
-      // Make the scheduled state + exact time unmistakable, and surface when a
-      // re-schedule replaced an earlier one (so "the latest wins" is visible).
-      const when = sendAt.toLocaleDateString(undefined, {
-        weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit",
-      });
-      useUIStore.getState().addToast({
-        type: "success",
-        message:
-          res.superseded > 0
-            ? `Scheduled to send ${when} — replaced ${res.superseded} earlier scheduled send${res.superseded > 1 ? "s" : ""} to this recipient`
-            : `Scheduled to send ${when}`,
-        duration: 6000,
-      });
-      window.dispatchEvent(new CustomEvent("cxmail:scheduled-changed"));
-      finalizedRef.current = true;
-      onClose();
-    } catch (e) {
-      setSendError(String(e));
-      setIsSending(false);
+  const scheduleOutgoing = async (resolvedAccountId: string, email: OutgoingEmail, sendAt: Date) => {
+    await api.schedule.schedule(resolvedAccountId, email, sendAt.toISOString(), draftContextStateRef.current, followupRemindAt, holdIfLate);
+    finalizedRef.current = true;
+    // Same last-used rule as executeSend.
+    if (!propAccountId || fromOverrideId !== null) {
+      useUIStore.getState().setLastFromAccountId(resolvedAccountId);
     }
+    const when = sendAt.toLocaleDateString(undefined, {
+      weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit",
+    });
+    useUIStore.getState().addToast({
+      type: "success",
+      message: `Scheduled to send ${when}`,
+      duration: 6000,
+    });
+    window.dispatchEvent(new CustomEvent("cxmail:scheduled-changed"));
+    onClose();
   };
 
   const handleSaveDraft = async () => {
-    if (!resolvedAccountId) return;
+    if (!resolvedAccountId || !canFinalize()) return;
     if (autosaveTimerRef.current) clearTimeout(autosaveTimerRef.current);
     try {
       // Enqueue + await. The serial queue ensures any in-flight save plus this
@@ -1495,16 +1595,21 @@ export default function ComposeModal({
   };
 
   const handleDiscard = async () => {
-    finalizedRef.current = true;
+    if (submitting.current || finalizedRef.current || mcpReloadPendingRef.current) return;
+    const reload = reloadRequestRef.current;
+    submitting.current = true;
     if (autosaveTimerRef.current) clearTimeout(autosaveTimerRef.current);
-    // Drain any in-flight autosave first — its post-await finalized check will
-    // delete the just-created draft (so we don't double-delete or miss it).
     await saveQueueRef.current;
+    if (mcpReloadPendingRef.current || reload !== reloadRequestRef.current) {
+      submitting.current = false;
+      return;
+    }
+    finalizedRef.current = true;
     // Prefer the autosaved UID over the original draftContext if autosave landed
     // before finalization. After draining, draftContextStateRef holds the latest.
     const ctx = draftContextStateRef.current
       ? { accountId: resolvedAccountId!, folder: draftContextStateRef.current.folder, uid: draftContextStateRef.current.uid }
-      : draftContext;
+      : null;
     if (ctx) {
       try {
         await api.messages.delete(ctx.accountId, ctx.folder, [ctx.uid]);
@@ -1517,7 +1622,7 @@ export default function ComposeModal({
   };
 
   const handlePopOut = async () => {
-    if (!onPopOut) return;
+    if (!onPopOut || !canFinalize()) return;
     if (autosaveTimerRef.current) clearTimeout(autosaveTimerRef.current);
     // Force a flush of any unsaved typing — `await saveQueueRef.current` only
     // drains saves that were already enqueued by the 2s debounce, so it can
@@ -1525,7 +1630,13 @@ export default function ComposeModal({
     // hashes-out a no-op when nothing changed, so this is safe even when
     // there's nothing to save. Without this, the floating window would mount
     // pointing at a stale draftContext UID and could leave IMAP out of sync.
-    await saveOrEdit();
+    try {
+      await saveOrEdit({ throwOnError: true });
+    } catch (e) {
+      setSendError(String(e));
+      return;
+    }
+    if (!canFinalize()) return;
     finalizedRef.current = true;
     onPopOut(buildOutgoingEmail(), draftContextStateRef.current, resolvedAccountId);
 
@@ -1690,7 +1801,8 @@ export default function ComposeModal({
             )}
           </div>
         )}
-        <RecipientField label="To" recipients={to} onChange={setTo}>
+        <RecipientField label="To" recipients={toChips} onChange={setTo}
+          input={recipientInput.to} setInput={(value) => setRecipientInput((prev) => ({ ...prev, to: value }))}>
           {!showCcBcc && (
             <button
               onClick={() => setShowCcBcc(true)}
@@ -1702,10 +1814,14 @@ export default function ComposeModal({
         </RecipientField>
         {showCcBcc && (
           <>
-            <RecipientField label="Cc" recipients={cc} onChange={setCc} />
-            <RecipientField label="Bcc" recipients={bcc} onChange={setBcc} />
+            <RecipientField label="Cc" recipients={ccChips} onChange={setCc}
+              input={recipientInput.cc} setInput={(value) => setRecipientInput((prev) => ({ ...prev, cc: value }))} />
+            <RecipientField label="Bcc" recipients={bccChips} onChange={setBcc}
+              input={recipientInput.bcc} setInput={(value) => setRecipientInput((prev) => ({ ...prev, bcc: value }))} />
           </>
         )}
+        {resolvedAccountId && <RecipientHint key={resolvedAccountId} accountId={resolvedAccountId}
+          sender={fromAddress?.email ?? fromAccount?.email ?? ""} to={to} cc={cc} bcc={bcc}/>}
       </div>
 
       {/* Subject */}
@@ -1744,7 +1860,7 @@ export default function ComposeModal({
         </button>
       </div>
 
-      {/* Claude-conflict banner: shown when Claude edited this draft while the
+      {/* Draft conflict banner: shown when Chat edited this draft while the
           user has unsaved local changes. Non-destructive — the user chooses. */}
       {mcpUpdate && (
         <div className="flex items-center justify-between gap-2 border-b border-warning/30 bg-warning/10 px-4 py-2">
@@ -1753,18 +1869,20 @@ export default function ComposeModal({
             <span className="truncate">
               {mcpUpdate.tool === "another-device"
                 ? "This draft was updated on another device. You have unsaved edits."
-                : "Claude updated this draft. You have unsaved edits."}
+                : "Chat updated this draft. You have unsaved edits."}
             </span>
           </div>
-          <div className="flex shrink-0 items-center gap-1.5">
-            <button
+          <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+            <button className="rounded-md px-2 py-1 text-xs text-content" onClick={()=>setCompare(!compare)}>{compare?"Hide comparison":"Compare drafts"}</button>
+            <button className="rounded-md px-2 py-1 text-xs text-content" onClick={()=>void saveBoth()} disabled={isSending || !!incompleteField}>Save both</button>
+            <button disabled={isSending}
               onClick={handleMcpReload}
               className="rounded-md bg-warning/20 px-2.5 py-1 text-xs font-medium text-warning hover:bg-warning/30"
             >
               Reload
             </button>
             <button
-              onClick={handleMcpKeepMine}
+              disabled={isSending} onClick={handleMcpKeepMine}
               className="rounded-md px-2.5 py-1 text-xs text-content-secondary hover:text-content"
             >
               Keep mine
@@ -1772,6 +1890,10 @@ export default function ComposeModal({
           </div>
         </div>
       )}
+
+      {mcpUpdate && compare && latestDraftRef.current && <DraftComparison
+        key={mcpUpdate.account_id+":"+mcpUpdate.folder+":"+mcpUpdate.uid}
+        account={mcpUpdate.account_id} folder={mcpUpdate.folder} uid={mcpUpdate.uid} local={latestDraftRef.current.outgoing}/>}
 
       {/* Toolbar */}
       {editor && (
@@ -1801,7 +1923,7 @@ export default function ComposeModal({
           replyContext={replyContext}
           selection={assistSelection}
           onReviewCount={setReviewCount}
-          onAIDraftGenerated={(draft) => {
+          onAIDraftApplied={(draft) => {
             aiDraftRef.current = draft;
           }}
         />
@@ -1862,6 +1984,24 @@ export default function ComposeModal({
         </div>
       )}
 
+      {needsTime && !showTimes && <div className="flex items-center gap-2 border-t border-border-subtle px-4 py-2 text-xs text-warning">
+        Confirm availability before sending.
+        <button className="ml-auto text-accent" onClick={()=>setShowTimes(true)}>Choose time</button>
+      </div>}
+      {showTimes && resolvedAccountId && editor && <MeetingTimes key={resolvedAccountId}
+        accountId={resolvedAccountId} subject={subject} recipient={to.length===1?to[0].email:undefined}
+        onClose={()=>setShowTimes(false)} onInsert={text=>{
+          let position:number|undefined;
+          const end=bodyEndPos(editor);
+          editor.state.doc.descendants((node,pos)=>{
+            if(!node.isText || position!==undefined || pos>=end)return;
+            const offset=node.text?.search(/\[confirm availability\]/i)??-1;
+            if(offset>=0)position=pos+offset;
+          });
+          if(position===undefined){setSendError("The time placeholder changed. Your draft was left intact.");return;}
+          editor.view.dispatch(editor.state.tr.insertText(text,position,position+"[confirm availability]".length));
+          setShowTimes(false);setSendError(null);
+        }}/>}
       {/* Error */}
       {sendError && (
         <div className="border-t border-border bg-error/10 px-4 py-2 text-xs text-error">
@@ -1876,7 +2016,7 @@ export default function ComposeModal({
           <div className="relative flex">
             <button
               onClick={handleSend}
-              disabled={to.length === 0 || isSending}
+              disabled={to.length === 0 || isSending || checkSent}
               className="flex items-center gap-1.5 rounded-l-md bg-accent px-4 py-1.5 text-sm font-medium text-content transition-colors hover:bg-accent-hover disabled:opacity-50"
             >
               {isSending && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
@@ -1884,7 +2024,7 @@ export default function ComposeModal({
             </button>
             <button
               onClick={() => setShowScheduleMenu(!showScheduleMenu)}
-              disabled={to.length === 0 || isSending}
+              disabled={to.length === 0 || isSending || checkSent}
               className="flex items-center rounded-r-md border-l border-accent/30 bg-accent px-1.5 py-1.5 text-content transition-colors hover:bg-accent-hover disabled:opacity-50"
             >
               <ChevronDown className="h-3.5 w-3.5" />
@@ -1896,13 +2036,17 @@ export default function ComposeModal({
                 <div className="px-2 py-1.5 text-xs font-medium text-content-muted">
                   Schedule send
                 </div>
+                <label className="flex items-start gap-2 border-b border-border-subtle px-2 py-2 text-xs text-content-secondary">
+                  <input type="checkbox" checked={holdIfLate} onChange={e=>setHoldIfLate(e.target.checked)}/>
+                  Hold for review if more than an hour late
+                </label>
                 {buildSchedulePresets().map((preset) => {
                   const Icon = SCHEDULE_PRESET_ICONS[preset.key];
                   return (
                     <button
                       key={preset.key}
                       onClick={() => {
-                        handleScheduleSend(preset.date);
+                        void executeSend(preset.date);
                         setShowScheduleMenu(false);
                       }}
                       className="flex w-full items-center gap-2.5 rounded-md px-2 py-2 text-left text-sm text-content-secondary hover:bg-surface hover:text-content"
@@ -1935,7 +2079,7 @@ export default function ComposeModal({
                       <button
                         onClick={() => {
                           if (customScheduleDate) {
-                            handleScheduleSend(new Date(customScheduleDate));
+                            void executeSend(new Date(customScheduleDate));
                             setShowScheduleMenu(false);
                             setShowCustomSchedule(false);
                             setCustomScheduleDate("");
@@ -2178,11 +2322,11 @@ export default function ComposeModal({
         />
       )}
 
-      {showAttachmentWarning && (
+      {attachmentWarning && (
         <div
           className="fixed inset-0 z-[100] flex items-center justify-center bg-overlay"
-          onKeyDown={(e) => { if (e.key === "Escape") setShowAttachmentWarning(false); }}
-          onClick={() => setShowAttachmentWarning(false)}
+          onKeyDown={(e) => { if (e.key === "Escape") setAttachmentWarning(null); }}
+          onClick={() => setAttachmentWarning(null)}
           tabIndex={-1}
         >
           <div
@@ -2195,21 +2339,22 @@ export default function ComposeModal({
             </div>
             <div className="px-4 py-4">
               <p className="text-sm text-content-secondary">
-                Your message mentions an attachment, but no files are attached. Send anyway?
+                Your message mentions an attachment, but no files are attached. {attachmentWarning.sendAt ? "Schedule anyway?" : "Send anyway?"}
               </p>
             </div>
             <div className="flex items-center justify-end gap-2 border-t border-border-subtle px-4 py-3">
               <button
-                onClick={() => setShowAttachmentWarning(false)}
+                onClick={() => setAttachmentWarning(null)}
                 className="rounded-md bg-elevated px-4 py-2 text-sm text-content-secondary hover:bg-elevated"
               >
                 Go Back
               </button>
+              <button className="rounded px-2 py-1 text-xs text-accent" onClick={() => {setAttachmentWarning(null); void handleAddAttachment();}}>Add file</button>
               <button
-                onClick={() => { setShowAttachmentWarning(false); executeSend(); }}
+                onClick={() => { setAttachmentWarning(null); void executeSend(attachmentWarning.sendAt, true); }}
                 className="rounded-md bg-accent px-4 py-2 text-sm font-medium text-content hover:bg-accent-hover"
               >
-                Send Anyway
+                {attachmentWarning.sendAt ? "Schedule Anyway" : "Send Anyway"}
               </button>
             </div>
           </div>
@@ -2324,41 +2469,49 @@ function EditorToolbar({
 interface RecipientFieldProps {
   label: string;
   recipients: Recipient[];
+  input: string;
+  setInput: (text: string) => void;
   onChange: (recipients: Recipient[]) => void;
   children?: React.ReactNode;
 }
 
-function RecipientField({ label, recipients, onChange, children }: RecipientFieldProps) {
-  const [input, setInput] = useState("");
+function RecipientField({ label, recipients, onChange, input, setInput, children }: RecipientFieldProps) {
   const [suggestions, setSuggestions] = useState<ContactResult[]>([]);
+  const [highlight, setHighlight] = useState(-1);
+  const [expanded, setExpanded] = useState<number | null>(null);
+  const listId = useId();
   const [showSuggestions, setShowSuggestions] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
-  const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  const searchContacts = useCallback(async (query: string) => {
-    if (query.length < 2) {
-      setSuggestions([]);
-      return;
-    }
-    try {
-      const results = await api.messages.searchContacts(query);
-      // Filter out already-added recipients
-      const existing = new Set(recipients.map((r) => r.email));
-      setSuggestions(results.filter((c) => !existing.has(c.email)));
-    } catch {
-      setSuggestions([]);
-    }
-  }, [recipients]);
+  const request = useRef(0);
 
   const handleInputChange = (value: string) => {
     setInput(value);
-    if (debounceRef.current) clearTimeout(debounceRef.current);
-    debounceRef.current = setTimeout(() => searchContacts(value), 200);
+    setHighlight(-1);
+    setSuggestions([]);
     setShowSuggestions(true);
   };
 
-  const addRecipient = (recipient: Recipient) => {
-    onChange([...recipients, recipient]);
+  useEffect(() => {
+    const id = ++request.current;
+    if (input.length < 2) return;
+    const timer = setTimeout(async () => {
+      try {
+        const results = await api.messages.searchContacts(input);
+        if (request.current !== id) return;
+        const existing = new Set(recipients.map((r) => r.email));
+        setSuggestions(results.filter((c) => !existing.has(c.email)));
+      } catch {
+        if (request.current === id) setSuggestions([]);
+      }
+    }, 200);
+    return () => {
+      request.current++;
+      clearTimeout(timer);
+    };
+  }, [input, recipients]);
+
+  const addRecipients = (added: Recipient[]) => {
+    onChange([...recipients, ...added]);
     setInput("");
     setSuggestions([]);
     setShowSuggestions(false);
@@ -2366,13 +2519,27 @@ function RecipientField({ label, recipients, onChange, children }: RecipientFiel
   };
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key === "Enter" || e.key === "Tab" || e.key === ",") {
-      e.preventDefault();
-      const trimmed = input.trim().replace(/,$/, "");
-      if (trimmed && trimmed.includes("@")) {
-        addRecipient({ name: null, email: trimmed });
-      } else if (suggestions.length > 0) {
-        addRecipient({ name: suggestions[0].name, email: suggestions[0].email });
+    if (e.nativeEvent.isComposing) return;
+    if (showSuggestions && suggestions.length) {
+      if (e.key==="ArrowDown" || e.key==="ArrowUp") {
+        e.preventDefault();
+        const next=e.key==="ArrowDown"?(highlight+1)%suggestions.length:highlight<=0?suggestions.length-1:highlight-1;
+        setHighlight(next);
+        document.getElementById(listId+"-"+next)?.scrollIntoView?.({block:"nearest"});
+        return;
+      }
+      if(e.key==="Escape"){e.preventDefault();e.stopPropagation();setShowSuggestions(false);setHighlight(-1);return;}
+      if(e.key==="Enter" && suggestions[highlight]){e.preventDefault();addRecipients([suggestions[highlight]]);return;}
+    }
+    if (e.key === "Enter" || e.key === "Tab" || e.key === "," || e.key === ";") {
+      if (!input.trim() && e.key === "Tab") return;
+      const parsed = parseRecipientInput(input);
+      if (parsed?.length) {
+        e.preventDefault();
+        addRecipients(parsed);
+      } else if (e.key === "Enter") {
+        e.preventDefault();
+        setHighlight(-1);
       }
     } else if (e.key === "Backspace" && !input && recipients.length > 0) {
       onChange(recipients.slice(0, -1));
@@ -2392,14 +2559,16 @@ function RecipientField({ label, recipients, onChange, children }: RecipientFiel
             key={i}
             className="flex items-center gap-1 rounded bg-surface px-2 py-0.5 text-xs text-content-secondary"
           >
-            {r.name || r.email}
-            <button onClick={() => removeRecipient(i)} className="text-content-muted hover:text-content">
+            <button title={r.email} aria-expanded={expanded===i} onClick={()=>setExpanded(expanded===i?null:i)}>{expanded===i || !r.name ? r.email : r.name}</button>
+            <button aria-label={"Remove "+r.email} onClick={() => removeRecipient(i)} className="text-content-muted hover:text-content">
               <X className="h-3 w-3" />
             </button>
           </span>
         ))}
         <input
           ref={inputRef}
+          role="combobox" aria-label={label} aria-autocomplete="list" aria-expanded={showSuggestions && suggestions.length>0}
+          aria-controls={listId} aria-activedescendant={showSuggestions && suggestions[highlight]?listId+"-"+highlight:undefined}
           type="text"
           value={input}
           onChange={(e) => handleInputChange(e.target.value)}
@@ -2414,12 +2583,13 @@ function RecipientField({ label, recipients, onChange, children }: RecipientFiel
 
       {/* Suggestions dropdown */}
       {showSuggestions && suggestions.length > 0 && (
-        <div className="absolute left-14 top-full z-50 mt-1 w-[calc(100%-70px)] rounded-md border border-border bg-surface-solid py-1 shadow-lg">
+        <div role="listbox" id={listId} className="absolute left-14 top-full z-50 mt-1 max-h-56 overflow-auto w-[calc(100%-70px)] rounded-md border border-border bg-surface-solid py-1 shadow-lg">
           {suggestions.map((s, i) => (
             <button
               key={i}
-              onMouseDown={(e) => { e.preventDefault(); addRecipient({ name: s.name, email: s.email }); }}
-              className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-sm hover:bg-elevated"
+              role="option" id={listId+"-"+i} aria-selected={highlight===i}
+              onMouseDown={e=>e.preventDefault()} onClick={()=>addRecipients([s])}
+              className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-sm hover:bg-elevated aria-selected:bg-elevated"
             >
               <span className="text-content">{s.name || s.email}</span>
               {s.name && <span className="text-xs text-content-muted">&lt;{s.email}&gt;</span>}

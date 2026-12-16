@@ -285,7 +285,7 @@ fn portable_path(path: &str, home: Option<&Path>) -> String {
 /// The phone's prompt (`server.py::claude_prompt`), opened from the Mac.
 fn t3_prompt(account_id: &str, folder: &str, uid: u32, row: &MessageRow, repo: Option<&ResolvedRepo>) -> String {
     let mut lines = vec![
-        "I'm in a CXMail-spawned Claude session scoped to one specific email, opened from CXMail on \
+        "I'm in a CXMail session scoped to one specific email, opened from CXMail on \
 my Mac. Help me think through it: summarize, draft replies, whatever I ask."
             .to_string(),
         String::new(),

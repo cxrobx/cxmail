@@ -283,7 +283,7 @@ async fn deliver(
             message,
         ))
         .await
-        .map_err(|e| AppError::Imap(format!("SMTP send failed: {}", e)))?;
+        .map_err(|_| AppError::DeliveryUnconfirmed)?;
 
     log::info!("Email sent successfully with Message-ID: {}", msg_id);
     Ok(msg_id.to_owned())

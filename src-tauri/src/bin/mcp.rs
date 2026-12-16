@@ -26,6 +26,46 @@
 use cxmail_lib::mcp::server::CxMailMcp;
 use rmcp::{transport::stdio, ServiceExt};
 
+// The companion authenticates the user. Mailbox writes go through the same
+// group validation and rule eligibility checks as the macOS UI.
+fn phone_feedback(path: &std::path::Path, history: bool) -> anyhow::Result<serde_json::Value> {
+    use cxmail_lib::db::needs_you::{feedback, MessageRef};
+    use std::io::Read;
+
+    #[derive(serde::Deserialize)]
+    #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+    enum Change {
+        Mark { members: Vec<MessageRef>, kind: feedback::Kind },
+        Restore { id: String },
+        Rule { account_id: String, sender: String, subject: String, decision: feedback::Decision },
+    }
+    if history {
+        let mut conn = cxmail_lib::open_mail_read_conn(path)?;
+        let snapshot = conn.transaction()?;
+        return Ok(serde_json::to_value(feedback::history(&snapshot)?)?);
+    }
+    let change: Change = serde_json::from_reader(std::io::stdin().lock().take(2_097_153))?;
+    // Never initialize or migrate a mailbox on behalf of a phone request.
+    let mut conn = rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    conn.busy_timeout(std::time::Duration::from_secs(5))?;
+    conn.pragma_update(None, "foreign_keys", true)?;
+    match change {
+        Change::Mark { members, kind } => {
+            let triage = cxmail_email::email::triage_gate::effective_mode().may_surface();
+            let id = feedback::record(&mut conn, &members, kind, triage)?;
+            return Ok(serde_json::json!({"ok":true, "id":id}));
+        }
+        Change::Restore { id } => {
+            let id = uuid::Uuid::parse_str(&id)?.to_string();
+            feedback::restore(&conn, &id)?;
+        }
+        Change::Rule { account_id, sender, subject, decision } => {
+            feedback::decide(&mut conn, &account_id, &sender, &subject, decision)?;
+        }
+    }
+    Ok(serde_json::json!({"ok":true}))
+}
+
 fn voice_export(db_path: &std::path::Path, output: &std::path::Path) -> anyhow::Result<()> {
     use cxmail_lib::db::{schema, voice_origins};
     use std::io::{BufWriter, Write};
@@ -128,6 +168,19 @@ async fn main() -> anyhow::Result<()> {
     }
     if std::env::args().any(|a| a == "--risk-eval") {
         return cxmail_mcp::risk_eval::run(&db_path).await;
+    }
+
+    if args.len() == 3 && args[1] == "remote"
+        && matches!(args[2].as_str(), "needs-you-history" | "needs-you-feedback")
+    {
+        match phone_feedback(&db_path, args[2] == "needs-you-history") {
+            Ok(data) => println!("{data}"),
+            Err(_) => {
+                println!("{}", serde_json::json!({"error":"Could not update Needs You. Refresh and try again."}));
+                std::process::exit(1);
+            }
+        }
+        return Ok(());
     }
 
     // The phone's queue and mail answers share the desktop's read-only paths.
@@ -680,6 +733,15 @@ async fn run_remote(db_path: &str, args: &[String]) -> (i32, String) {
             },
             None => err("uid must be a number".into()),
         },
+        Some("cancel-desktop-schedule") if args.len() == 3 => {
+            let Some(id) = args[1].parse::<i64>().ok().filter(|n| *n > 0) else {
+                return err("Invalid schedule ID".into());
+            };
+            match cxmail_mcp::outbox::cancel(db_path, id, &args[2]) {
+                Ok(()) => (0, serde_json::json!({"ok":true}).to_string()),
+                Err(e) => err(e.to_string()),
+            }
+        }
         // Agent-proposed scheduled sends: human review and decision only
         // (specs/scheduled-send-proposals.md). The MCP can propose; it has no
         // tool that reaches these.

@@ -36,7 +36,7 @@ describe("SessionHarnessSection", () => {
     render(<SessionHarnessSection />);
     const t3 = screen.getByRole("radio", { name: "T3 Code" });
     await waitFor(() => expect(t3).toHaveAttribute("aria-checked", "true"));
-    fireEvent.click(screen.getByRole("radio", { name: "Claude Code in Ghostty" }));
+    fireEvent.click(screen.getByRole("radio", { name: "Ghostty" }));
     await screen.findByRole("alert");
     expect(t3).toHaveAttribute("aria-checked", "true");
   });
@@ -55,6 +55,6 @@ describe("describeHandoff", () => {
       kind: "terminal", harness: "ghostty", working_dir: "/w", repo: null, missing_repo_path: "/gone",
     });
     expect(missing.type).toBe("error");
-    expect(missing.message).toContain("Claude Code in Ghostty — /gone isn't there");
+    expect(missing.message).toContain("Ghostty — /gone isn't there");
   });
 });

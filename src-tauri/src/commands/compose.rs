@@ -1,5 +1,5 @@
 use crate::db;
-use crate::email::{draft_local, draft_revisions, imap, parser, smtp, tracking};
+use crate::email::{draft_local, draft_revisions, imap, smtp};
 use crate::error::AppError;
 use crate::AppState;
 use crate::LockExt;
@@ -9,8 +9,7 @@ use crate::LockExt;
 pub(crate) use crate::email::attachment_file::read_attachment_from_path;
 use base64::Engine;
 use serde::Serialize;
-use std::path::PathBuf;
-use tauri::{Emitter, Manager, State};
+use tauri::{Emitter, State};
 
 #[derive(Debug, Clone, Serialize)]
 pub struct SendResult {
@@ -35,6 +34,8 @@ pub async fn send_email(
     account_id: String,
     email: smtp::OutgoingEmail,
     delay_seconds: Option<u32>,
+    followup_at: Option<String>,
+    source_draft: Option<super::schedule::SourceDraft>,
 ) -> Result<SendResult, AppError> {
     let account = {
         let conn = state.db.safe_lock();
@@ -54,143 +55,56 @@ pub async fn send_email(
         email.from_name = Some(name);
     }
 
-    maybe_inject_tracking_pixel(&state.db, &account, &mut email).await;
-
+    crate::email::scheduling::validate(&email)?;
     let delay = delay_seconds.unwrap_or(0);
-
-    // Pre-generate a message_id so we can return it immediately (for follow-up reminders)
+    if delay > 300 {
+        return Err(AppError::General("Invalid Undo delay".into()));
+    }
     let message_id = format!("<{}@cxmail.app>", uuid::Uuid::new_v4());
+    let db = state.db.clone();
+    let id = super::schedule::enqueue(&state, &account_id, source_draft, |tx, source| {
+        let json = crate::email::scheduling::snapshot(&email, &message_id, source)?;
+        let id = db::scheduled::hold(tx, &account_id, &json, delay)?;
+        db::scheduled::set_reminder(tx, id, followup_at.as_deref())?;
+        Ok(id)
+    })?;
+    let send_id = id.to_string();
 
-    if delay > 0 {
-        // Undo send: delay before actually sending
-        let send_id = uuid::Uuid::new_v4().to_string();
-        let (cancel_tx, cancel_rx) = tokio::sync::oneshot::channel::<()>();
-
-        {
-            let mut pending = state.pending_sends.safe_lock();
-            pending.insert(send_id.clone(), cancel_tx);
+    // No external side effects (including tracker registration) before claim.
+    let delivery_id = message_id.clone();
+    let deliver = async move {
+        if !db::scheduled::release(&db.safe_lock(), id)? {
+            return Ok::<_, AppError>(false);
         }
-
-        let send_id_clone = send_id.clone();
-        let delayed_message_id = message_id.clone();
-        let app_handle = app.clone();
-        tokio::spawn(async move {
-            let sleep = tokio::time::sleep(std::time::Duration::from_secs(delay as u64));
-
-            tokio::select! {
-                _ = sleep => {
-                    // Timer expired — send the email
-                    match smtp::send_email_with_message_id(&account, &email, Some(&delayed_message_id)).await {
-                        Ok(_msg_id) => {
-                            log::info!("Delayed send {} completed", send_id_clone);
-                            if let Err(e) = app_handle.emit("send-completed", &send_id_clone) {
-                                log::error!("Failed to emit send-completed event: {e}");
-                            }
-                        }
-                        Err(e) => {
-                            log::error!("Delayed send {} failed: {}", send_id_clone, e);
-                            if let Err(emit_err) = app_handle.emit("send-failed", serde_json::json!({
-                                "sendId": send_id_clone,
-                                "error": e.to_string(),
-                            })) {
-                                log::error!("Failed to emit send-failed event: {emit_err}");
-                            }
-                        }
-                    }
-                }
-                _ = cancel_rx => {
-                    // Cancelled by user
-                    log::info!("Send {} cancelled by user", send_id_clone);
-                    if let Err(e) = app_handle.emit("send-cancelled", &send_id_clone) {
-                        log::error!("Failed to emit send-cancelled event: {e}");
-                    }
-                }
-            }
-
-            // Clean up pending_sends
-            if let Some(state) = app_handle.try_state::<AppState>() {
-                let mut pending = state.pending_sends.safe_lock();
-                pending.remove(&send_id_clone);
-            }
-        });
-
-        Ok(SendResult {
-            send_id: Some(send_id),
-            message_id,
-        })
-    } else {
-        // Immediate send (no delay)
-        let msg_id = smtp::send_email(&account, &email).await?;
-        Ok(SendResult {
-            send_id: None,
-            message_id: msg_id,
-        })
-    }
-}
-
-/// Inject an open-tracking pixel when the per-message flag AND the account's
-/// track_opens_enabled flag are set AND a tracker service_url is configured.
-/// Infallible by design: tracking failures are logged, never abort a send.
-/// Shared by the interactive send path and the scheduled-send worker.
-pub(crate) async fn maybe_inject_tracking_pixel(
-    db: &std::sync::Mutex<rusqlite::Connection>,
-    account: &db::accounts::Account,
-    email: &mut smtp::OutgoingEmail,
-) {
-    if !email.track_opens.unwrap_or(false) || !account.track_opens_enabled {
-        return;
-    }
-
-    let (config, tracking_api_key) = {
-        let conn = db.safe_lock();
-        match (db::tracking::get_config(&conn), db::tracking::get_api_key(&conn)) {
-            (Ok(config), Ok(api_key)) => (config, api_key),
-            (Err(e), _) | (_, Err(e)) => {
-                log::error!("Failed to load tracking config, sending without pixel: {e}");
-                return;
-            }
+        crate::delivery::maybe_inject_tracking_pixel(&db, &account, &mut email).await;
+        let result = smtp::send_email_with_message_id(&account, &email, Some(&delivery_id)).await;
+        crate::delivery::record_delivery(&db.safe_lock(), id, &result);
+        if result.is_ok() { crate::delivery_cleanup::after_send(&db, id); }
+        result.map(|_| true)
+    };
+    if delay == 0 {
+        if !deliver.await? {
+            return Err(AppError::General("Delivery was interrupted. Review Outbox.".into()));
         }
-    };
-    let Some(service_url) = config.service_url.as_deref() else {
-        return;
-    };
-
-    let pixel_code = tracking::generate_pixel_code();
-    email.html_body = tracking::inject_tracking_pixel(&email.html_body, service_url, &pixel_code);
-
-    // Register pixel with remote tracker service
-    if let Some(api_key) = &tracking_api_key {
-        let client = reqwest::Client::new();
-        let register_url = format!("{}/api/pixels", service_url.trim_end_matches('/'));
-        if let Err(e) = client
-            .post(&register_url)
-            .bearer_auth(api_key)
-            .json(&serde_json::json!({ "pixel_code": pixel_code }))
-            .send()
-            .await
-        {
-            log::error!("Failed to register tracking pixel with remote service: {e}");
+        return Ok(SendResult { send_id: None, message_id });
+    }
+    let event_id = send_id.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_secs(delay.into())).await;
+        let event = match deliver.await {
+            Ok(true) => app.emit("send-completed", &event_id),
+            Ok(false) => app.emit("send-cancelled", &event_id),
+            Err(e) => app.emit("send-failed", serde_json::json!({
+                "sendId": event_id,
+                "error": e.to_string(),
+            })),
+        };
+        if let Err(e) = event {
+            log::warn!("Could not notify the compose window of delivery: {e}");
         }
-    }
-
-    // Store pixel locally
-    let to_email = email.to.first().map(|r| r.email.clone()).unwrap_or_default();
-    let pixel = db::tracking::TrackingPixel {
-        id: None,
-        pixel_code,
-        account_id: account.id.clone(),
-        message_id: None,
-        to_email,
-        subject: Some(email.subject.clone()),
-        open_count: 0,
-        first_open_at: None,
-        last_open_at: None,
-        created_at: String::new(),
-    };
-    let conn = db.safe_lock();
-    if let Err(e) = db::tracking::insert_pixel(&conn, &pixel) {
-        log::error!("Failed to store tracking pixel locally: {e}");
-    }
+        let _ = app.emit("scheduled-send-processed", 1);
+    });
+    Ok(SendResult { send_id: Some(send_id), message_id })
 }
 
 #[tauri::command]
@@ -198,16 +112,9 @@ pub async fn cancel_send(
     state: State<'_, AppState>,
     send_id: String,
 ) -> Result<(), AppError> {
-    let cancel_tx = {
-        let mut pending = state.pending_sends.safe_lock();
-        pending.remove(&send_id)
-    };
-    if let Some(tx) = cancel_tx {
-        let _ = tx.send(());
-        Ok(())
-    } else {
-        Err(AppError::NotFound("No pending send with that ID".to_string()))
-    }
+    let id = send_id.parse::<i64>()
+        .map_err(|_| AppError::General("Invalid send ID".into()))?;
+    db::scheduled::undo(&state.db.safe_lock(), id)
 }
 
 /// Build the draft's raw MIME.
@@ -685,69 +592,6 @@ pub async fn read_file_as_base64(
     Ok((filename, content_type, b64))
 }
 
-
-/// Download an attachment from a message. Fetches the raw message, extracts the attachment,
-/// and saves it to the specified path.
-#[tauri::command]
-pub async fn download_attachment(
-    state: State<'_, AppState>,
-    account_id: String,
-    folder: String,
-    uid: u32,
-    attachment_index: usize,
-    save_path: String,
-) -> Result<(), AppError> {
-    log::info!(
-        "download_attachment: enter account={} folder={} uid={} index={} save_path={:?}",
-        account_id, folder, uid, attachment_index, save_path
-    );
-
-    let account = {
-        let conn = state.db.safe_lock();
-        db::accounts::get_by_id(&conn, &account_id)?
-            .ok_or_else(|| AppError::NotFound("Account not found".to_string()))?
-    };
-
-    let mut session = imap::connect_for_account(&account).await?;
-    log::info!("download_attachment: IMAP connected for uid={}", uid);
-    let _ = imap::select_folder(&mut session, &folder).await?;
-    log::info!("download_attachment: folder selected for uid={}", uid);
-    let raw_body = imap::fetch_body(&mut session, uid).await?;
-    log::info!(
-        "download_attachment: fetched body uid={} bytes={}",
-        uid,
-        raw_body.len()
-    );
-    let _ = imap::disconnect(session, &account.email).await;
-
-    let (filename, data) = parser::extract_attachment(&raw_body, attachment_index)
-        .ok_or_else(|| AppError::NotFound("Attachment not found".to_string()))?;
-    log::info!(
-        "download_attachment: extracted filename={:?} bytes={}",
-        filename,
-        data.len()
-    );
-
-    let path = if save_path.is_empty() {
-        // Default to Downloads
-        dirs::download_dir()
-            .unwrap_or_else(|| PathBuf::from("/tmp"))
-            .join(&filename)
-    } else {
-        PathBuf::from(&save_path)
-    };
-
-    std::fs::write(&path, &data).map_err(|e| {
-        log::error!(
-            "download_attachment: fs::write failed path={:?} err={}",
-            path, e
-        );
-        AppError::Io(e)
-    })?;
-
-    log::info!("Attachment saved to {:?}", path);
-    Ok(())
-}
 
 /// Fetch a message's real (non-inline) attachments as `OutgoingAttachment`s
 /// (filename, content_type, base64 bytes) so they can be reloaded into the

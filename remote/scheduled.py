@@ -35,6 +35,8 @@ class ScheduledQueue:
                     send_at TEXT NOT NULL, due REAL NOT NULL, subject TEXT NOT NULL,
                     recipients TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending',
                     note TEXT, created REAL NOT NULL);
+                CREATE TABLE IF NOT EXISTS send_epochs (
+                    schedule_id INTEGER PRIMARY KEY, uidvalidity INTEGER NOT NULL);
                 CREATE UNIQUE INDEX IF NOT EXISTS one_active_draft
                     ON sends(account, folder, uid) WHERE status IN ('pending','sending');
             """)
@@ -69,7 +71,7 @@ class ScheduledQueue:
                             "AND status IN ('pending','sending')", ref).fetchone()
         return dict(row) if row else None
 
-    def add(self, ref, digest, send_at):
+    def add(self, ref, digest, send_at, uidvalidity=None):
         send_at, due = self.when(send_at)
         with self.operation_lock:
             previous = self.active(ref)
@@ -90,6 +92,11 @@ class ScheduledQueue:
                 cursor = c.execute("INSERT INTO sends(account,folder,uid,digest,send_at,due,subject,recipients,created) "
                                    "VALUES (?,?,?,?,?,?,?,?,?)",
                                    (*ref, digest, send_at, due, preview.get('subject') or '(no subject)', recipients, time.time()))
+                # An old queue may predate generation tracking. Lock new rows to
+                # the UID generation known when the person reviewed their draft.
+                c.execute('DELETE FROM send_epochs WHERE schedule_id=?', (cursor.lastrowid,))
+                if uidvalidity:
+                    c.execute('INSERT INTO send_epochs VALUES (?,?)', (cursor.lastrowid, uidvalidity))
                 row = c.execute('SELECT * FROM sends WHERE id=?', (cursor.lastrowid,)).fetchone()
             return self.public(row)
 
@@ -100,8 +107,10 @@ class ScheduledQueue:
     def list(self):
         with self.db() as c:
             # Pending first, then recent outcomes so failures cannot disappear.
-            rows = c.execute("SELECT * FROM sends ORDER BY CASE status WHEN 'pending' THEN 0 "
-                             "WHEN 'sending' THEN 1 ELSE 2 END, CASE WHEN status='pending' THEN due ELSE -created END LIMIT 200").fetchall()
+            rows = c.execute("SELECT * FROM sends WHERE status IN ('pending','sending','uncertain') OR id IN "
+                             "(SELECT id FROM sends WHERE status IN ('sent','cancelled') ORDER BY id DESC LIMIT 200) "
+                             "ORDER BY CASE status WHEN 'pending' THEN 0 "
+                             "WHEN 'sending' THEN 1 ELSE 2 END, CASE WHEN status='pending' THEN due ELSE -created END").fetchall()
         return [self.public(row) for row in rows]
 
     def cancel(self, ident):
@@ -147,6 +156,9 @@ class ScheduledQueue:
             while True:
                 try:
                     self.run_due()
+                    # A queue on disk alone is not evidence of a working sender.
+                    with open(self.path + '.active', 'wb'):
+                        pass
                 except Exception as error:
                     # A storage error must not kill the resident due scan. Any
                     # already-claimed row remains non-retryable.

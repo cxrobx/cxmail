@@ -221,7 +221,7 @@ pub struct CalendarConnection {
 
 
 
-async fn account_and_client(
+pub(super) async fn account_and_client(
     state: &AppState,
     account_id: &str,
 ) -> Result<(db::accounts::Account, GcalClient), AppError> {

@@ -1,4 +1,6 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
+import { useModalFocus } from "@/hooks/useModalFocus";
+import PersonalRules from "./PersonalRules";
 import { X, Plus, Trash2, ArrowLeft, ShieldAlert, RefreshCw, AlertTriangle } from "lucide-react";
 import { api } from "@/lib/tauri";
 import { cn } from "@/lib/utils";
@@ -59,6 +61,9 @@ function decodeAction(encoded: string): RuleAction {
 }
 
 export default function RulesManager({ onClose }: Props) {
+  const dialog = useRef<HTMLDivElement>(null);
+  useModalFocus(dialog, true);
+  const [operationError, setOperationError] = useState("");
   const [rules, setRules] = useState<MailRule[]>([]);
   const [loading, setLoading] = useState(true);
   const [editing, setEditing] = useState<MailRule | null>(null);
@@ -69,11 +74,12 @@ export default function RulesManager({ onClose }: Props) {
 
   const load = async () => {
     setLoading(true);
+    setOperationError("");
     try {
       const list = await api.rules.list();
       setRules(list);
     } catch (e) {
-      console.error("Failed to load rules:", e);
+      setOperationError(String(e));
     } finally {
       setLoading(false);
     }
@@ -106,7 +112,7 @@ export default function RulesManager({ onClose }: Props) {
       const result = await api.rules.reclassifyAll();
       setReclassifyResult(result);
     } catch (e) {
-      console.error("Failed to reclassify messages:", e);
+      setOperationError(String(e));
     } finally {
       setReclassifying(false);
     }
@@ -117,7 +123,7 @@ export default function RulesManager({ onClose }: Props) {
       await api.rules.delete(id);
       await load();
     } catch (e) {
-      console.error("Failed to delete rule:", e);
+      setOperationError(String(e));
     }
   };
 
@@ -143,7 +149,7 @@ export default function RulesManager({ onClose }: Props) {
       setEditing(null);
       await load();
     } catch (e) {
-      console.error("Failed to save rule:", e);
+      setErrors([String(e)]);
     } finally {
       setSaving(false);
     }
@@ -197,7 +203,20 @@ export default function RulesManager({ onClose }: Props) {
       onClick={onClose}
     >
       <div
-        className="w-[560px] max-h-[90vh] overflow-hidden rounded-xl border border-border bg-base-solid shadow-2xl flex flex-col"
+        ref={dialog}
+        role="dialog"
+        aria-modal="true"
+        aria-label="Mail Rules"
+        tabIndex={-1}
+        onKeyDown={(e) => {
+          if (e.key === "Escape" && !e.defaultPrevented) {
+            e.stopPropagation();
+            e.preventDefault();
+            if (editing) setEditing(null);
+            else onClose();
+          }
+        }}
+        className="w-[min(560px,94vw)] max-h-[90vh] overflow-hidden rounded-xl border border-border bg-base-solid shadow-2xl flex flex-col"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
@@ -219,7 +238,7 @@ export default function RulesManager({ onClose }: Props) {
                 : "Mail Rules"}
             </h2>
           </div>
-          <button onClick={onClose} className="text-content-muted hover:text-content">
+          <button aria-label="Close mail rules" onClick={onClose} className="text-content-muted hover:text-content">
             <X className="h-4 w-4" />
           </button>
         </div>
@@ -241,6 +260,8 @@ export default function RulesManager({ onClose }: Props) {
                 </button>
               </div>
 
+              <PersonalRules />
+              {operationError && <p role="alert" className="mb-2 text-xs text-error">{operationError}</p>}
               {/* Backfill: apply current rules + junk detector to existing messages */}
               <div className="mb-3 rounded-md border border-border-subtle bg-surface p-2.5">
                 <div className="flex items-center justify-between gap-2">

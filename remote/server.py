@@ -12,6 +12,8 @@ break. See remote/README.md for the LaunchAgent and Tailscale Serve setup.
 """
 
 import base64
+import contextlib
+import fcntl
 import binascii
 import json
 import datetime as dt
@@ -202,6 +204,29 @@ SUMMARY_COLS = (
     "m.thread_root_id, m.message_id"
 )
 
+def valid_needs_feedback(data):
+    """Only forward typed decisions. The signed helper rechecks group membership
+    and proposed scopes against the mini's current mailbox before writing."""
+    action = data.get("action")
+    if action == "restore":
+        return (set(data) == {"action", "id"} and isinstance(data["id"], str)
+                and re.fullmatch(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", data["id"]) is not None)
+    if action == "rule":
+        return (set(data) == {"action", "account_id", "sender", "subject", "decision"}
+                and data["decision"] in ("apply", "dismiss", "remove")
+                and all(isinstance(data[k], str) and data[k] for k in ("account_id", "sender", "subject")))
+    if action != "mark" or set(data) != {"action", "members", "kind"}:
+        return False
+    members = data["members"]
+    return (data["kind"] in ("not_important", "false_positive")
+            and isinstance(members, list) and bool(members)
+            and all(isinstance(m, dict) and set(m) == {"source_id", "account_id", "folder_name", "uid"}
+                    and type(m["uid"]) is int and 0 < m["uid"] <= 4294967295
+                    and type(m["source_id"]) is int and 0 < m["source_id"] < 2**63
+                    and isinstance(m["account_id"], str) and m["account_id"]
+                    and isinstance(m["folder_name"], str) and m["folder_name"] for m in members))
+
+
 def needs_you_rows(conn, queue, account):
     # Needs You is an aggregate queue and uses the desktop's hidden-account rule.
     visible = {a["id"] for a in accounts(conn) if not a["hidden"]}
@@ -222,6 +247,9 @@ def needs_you_rows(conn, queue, account):
             row.update(from_name=item["from_name"], from_email=item["from_email"])
         row.update(needs_lane=item["lane"], needs_action=item["action_type"],
                    needs_evidence=item["request"], needs_deadline=item["deadline"])
+        if item["lane"] == "needs_response":
+            row["needs_members"] = item.get("members", [])
+            row["needs_reason"] = item.get("reason")
         rows.append(row)
     return rows
 
@@ -1049,6 +1077,85 @@ def _run_send_bin(args, payload):
     return log_send_timings(data) if args and args[0] == "send-draft" else data
 
 
+@contextlib.contextmanager
+def draft_delivery_guard(ref, digest):
+    """Serialize ownership decisions with the desktop proposal approver.
+
+    Never write through the mailbox connection. The OS releases this separate
+    local lock on crash. No agent command creates a phone schedule.
+    """
+    with open(DB_PATH + '.delivery-lock', 'a+b') as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise ScheduleConflict('Another delivery is being reviewed. Check Outbox before continuing.')
+        with db() as c:
+            match = c.execute("""
+                SELECT 1 FROM send_proposal_items i JOIN scheduled_emails s ON s.id=i.scheduled_email_id
+                 WHERE s.account_id=? AND i.folder=? AND i.uid=? AND i.draft_digest=?
+                   AND s.status IN ('pending','sending','sent','uncertain') LIMIT 1
+            """, (*ref, digest.lower())).fetchone()
+            epoch_row = c.execute("SELECT uidvalidity FROM sync_state WHERE account_id=? AND folder_name=?",
+                                  ref[:2]).fetchone()
+            epoch = epoch_row[0] if epoch_row else None
+            if not epoch:
+                pointer = c.execute("SELECT uidvalidity FROM drafts WHERE account_id=? AND folder_name=? AND current_uid=?",
+                                    ref).fetchone()
+                epoch = pointer[0] if pointer else None
+            if not match and epoch:
+                match = c.execute("""
+                    SELECT 1 FROM scheduled_emails
+                    WHERE account_id=? AND status IN ('held','pending','sending','sent','uncertain')
+                      AND CASE WHEN json_valid(email_json) THEN
+                          json_extract(email_json,'$.source_draft.folder')=?
+                          AND json_extract(email_json,'$.source_draft.uid')=?
+                          AND json_extract(email_json,'$.source_draft.uidvalidity')=?
+                      ELSE 0 END LIMIT 1
+                    """, (*ref, epoch)).fetchone()
+        if match:
+            raise ScheduleConflict('This exact draft already has a desktop delivery. Check Outbox and Sent first.')
+        yield epoch
+
+
+def desktop_outbox(c):
+    """Only To, subject, timing and state leave the mini. SQL projects away
+    body, Bcc and attachments before the JSON reaches the HTTP response."""
+    def revision(ident, account, when, raw):
+        h = hashlib.sha256()
+        for value in (str(ident), account, when, raw):
+            h.update(value.encode('utf-8'))
+            h.update(b'\0')
+        return h.hexdigest()
+
+    c.create_function('cxmail_revision', 4, revision)
+    # Read only one payload at a time. Delivery history is bounded independently
+    # of open work, so a burst of sends cannot hide an older uncertain item.
+    rows = c.execute("""
+        SELECT id, account_id, send_at, status,
+            CASE WHEN json_valid(email_json) THEN json_extract(email_json, '$.subject') END AS subject,
+            CASE WHEN json_valid(email_json) THEN json_extract(email_json, '$.to') END AS recipients,
+            CASE WHEN status='pending' THEN cxmail_revision(id,account_id,send_at,email_json) END AS revision
+          FROM scheduled_emails
+         WHERE status <> 'sent' OR id IN (
+             SELECT id FROM scheduled_emails WHERE status='sent' ORDER BY id DESC LIMIT 25
+         )
+         ORDER BY CASE status WHEN 'uncertain' THEN 0 WHEN 'failed' THEN 1
+                              WHEN 'pending' THEN 2 WHEN 'sent' THEN 4 ELSE 3 END,
+                  CASE WHEN status='sent' THEN -id ELSE julianday(send_at) END
+    """)
+    items = []
+    for r in rows:
+        items.append({'id': r['id'], 'account': r['account_id'], 'send_at': r['send_at'],
+                      'subject': r['subject'] or '(no subject)', 'status': r['status'],
+                      'revision': r['revision'],
+                      'recipients': ', '.join(a['email'] for a in addr_list(r['recipients']))})
+    try:
+        active = 0 <= time.time() - os.path.getmtime(DB_PATH + '.active') < 95
+    except OSError:
+        active = False
+    return {'active': active, 'rows': items}
+
+
 def schedules():
     global SCHEDULES
     with SCHEDULE_INIT_LOCK:
@@ -1063,11 +1170,11 @@ def schedules():
 
 
 def claude_prompt(msg, repo, prompt=""):
-    """The desktop's Open in Claude prompt (claude_handoff.rs::build_prompt),
+    """The desktop's Open in Session prompt (claude_handoff.rs::build_prompt),
     minus the scratch folder and pre-fetched attachments a T3 thread has no
     use for."""
     lines = [
-        "I'm in a CXMail-spawned Claude session scoped to one specific email, opened "
+        "I'm in a CXMail session scoped to one specific email, opened "
         "from CXMail Remote on my phone. Help me think through it: summarize, draft "
         "replies, whatever I ask.",
         "",
@@ -1100,7 +1207,7 @@ def claude_prompt(msg, repo, prompt=""):
 
 
 def resolve_repo(account, folder, uid):
-    """Same resolver as the desktop's Open in Claude, via the MCP."""
+    """Same resolver as the desktop's Open in Session, via the MCP."""
     try:
         out = MCP.call("resolve_project_repo", {"account_id": account, "folder": folder, "uid": uid})
         data = json.loads(out)
@@ -1259,7 +1366,7 @@ def start_herdr_session(msg, prompt=""):
 
 
 class Chat:
-    """One Claude chat at a time, like the desktop panel. The process is
+    """One chat at a time, like the desktop panel. The process is
     CXMail's own `cxmail-mcp remote chat` bridge: the desktop chat's launch,
     flags and permission gate, over JSON lines. This class only relays lines
     and holds the transcript's events for the phone to long-poll."""
@@ -1665,6 +1772,14 @@ class Handler(BaseHTTPRequestHandler):
                         return self._send(409,{"error":str(e),"code":"search_superseded"})
                     except SearchBusy as e:
                         return self._send(429,{"error":str(e),"code":"search_busy"})
+            if url.path == "/api/needs-you/history":
+                try:
+                    history = run_send_bin("needs-you-history")
+                except SendError:
+                    return self._err(502, "Couldn’t load feedback from the mini.")
+                if not isinstance(history, dict) or not all(isinstance(history.get(k), list) for k in ("marks", "patterns")):
+                    return self._err(502, "Unexpected feedback history from the mini.")
+                return self._send(200, history)
             if url.path == "/api/needs-you":
                 try:
                     queue = run_send_bin("needs-you")
@@ -1753,6 +1868,9 @@ class Handler(BaseHTTPRequestHandler):
             if url.path == "/api/drafts":
                 with db() as c:
                     return self._send(200, PENDING.apply(list_drafts(c, q.get("account"))))
+            if url.path == '/api/outbox/desktop':
+                with db() as c:
+                    return self._send(200, desktop_outbox(c))
             if url.path == '/api/scheduled':
                 return self._send(200, schedules().list())
             if url.path == "/api/draft-preview":
@@ -1937,6 +2055,17 @@ class Handler(BaseHTTPRequestHandler):
             if not isinstance(data, dict):
                 raise ValueError("JSON object required")
             url = urllib.parse.urlparse(self.path)
+            if url.path == "/api/needs-you/feedback":
+                if not valid_needs_feedback(data):
+                    return self._err(400, "Invalid Needs You decision.")
+                try:
+                    result = run_send_bin("needs-you-feedback", payload=data)
+                except SendError:
+                    return self._err(409, "Couldn’t confirm the change. Refresh Needs You and try again.")
+                if (not isinstance(result, dict) or result.get("ok") is not True
+                        or (data["action"] == "mark" and not result.get("id"))):
+                    return self._err(502, "Unexpected feedback response from the mini.")
+                return self._send(200, result)
             if url.path == "/api/notifications/disable":
                 return self._send(200, notifications().disable(data))
             if url.path == "/api/notifications/device":
@@ -2137,6 +2266,18 @@ class Handler(BaseHTTPRequestHandler):
                 except SendError as e:
                     return self._err(409, str(e))
                 return self._send(200, {"ok": True})
+            if url.path == '/api/outbox/desktop/cancel':
+                ident = data.get('id')
+                if isinstance(ident, bool) or not isinstance(ident, int) or not 0 < ident < (1 << 63):
+                    return self._err(400, 'A positive schedule ID is required.')
+                revision = self._sha256_hex(data.get('revision'), 'revision')
+                try:
+                    result = run_send_bin('cancel-desktop-schedule', ident, revision)
+                except SendError:
+                    raise ScheduleConflict('Cancellation was not confirmed. Refresh the desktop Outbox.')
+                if not isinstance(result, dict) or result.get('ok') is not True:
+                    raise ScheduleConflict('Could not verify cancellation. Refresh the desktop Outbox.')
+                return self._send(200, {'ok': True})
             if url.path == '/api/scheduled/cancel':
                 schedules().cancel(int(data.get('id')))
                 return self._send(200, {'ok': True})
@@ -2163,9 +2304,9 @@ class Handler(BaseHTTPRequestHandler):
                     token = draft_cache_token(c, ref)
                 try:
                     queue = schedules()
-                    if url.path == '/api/schedule':
-                        return self._send(200, queue.add(ref, digest, data.get('send_at')))
-                    with queue.operation_lock:
+                    with queue.operation_lock, draft_delivery_guard(ref, digest) as epoch:
+                        if url.path == '/api/schedule':
+                            return self._send(200, queue.add(ref, digest, data.get('send_at'), uidvalidity=epoch))
                         if queue.active(ref):
                             raise ScheduleConflict('This draft is scheduled. Cancel its schedule before sending now.')
                         out = run_send_bin("send-draft", ref[0], ref[1], ref[2], digest)

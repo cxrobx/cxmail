@@ -113,3 +113,18 @@ describe('useKeyboardShortcuts while typing', () => {
     expect(api.messages.toggleStar).toHaveBeenCalledTimes(1);
   });
 });
+
+it('keeps keyboard selection and read status scoped to the exact search hit',()=>{
+  const sent={...msg,folder_name:'Sent',is_read:false};
+  useMailStore.setState({
+    searchQuery:'proof', searchResults:[{...msg,is_read:false},{...msg,uid:9},sent] as never,
+    pendingMessageActionKeys:new Set([messageSelectionKey('a',9,'INBOX')])
+  });
+  setup();
+  act(()=>{press(document.body,{key:'j'})});
+  expect(useMailStore.getState().selectedMessageFolder).toBe('Sent');
+  act(()=>useMailStore.getState().markMessageRead(7,'a','Sent'));
+  expect(useMailStore.getState().searchResults.map(row=>row.is_read)).toEqual([false,undefined,true]);
+  act(()=>{press(document.body,{key:'k'})});
+  expect(useMailStore.getState().selectedMessageFolder).toBe('INBOX');
+});

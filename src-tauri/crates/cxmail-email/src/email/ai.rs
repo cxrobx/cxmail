@@ -749,6 +749,13 @@ pub fn build_voice_ctx_for_recipient(
 ) -> Option<String> {
     let recipient_norm = recipient_email.trim().to_lowercase();
 
+    if !recipient_norm.is_empty() && crate::db::voice_profiles_recipient::preference(
+        conn, account_id, &recipient_norm,
+    ).map(|p| p.0).unwrap_or(true) {
+        let rules = crate::db::voice_pinned_rules::list_effective(conn, account_id, &recipient_norm)
+            .ok()?.into_iter().map(|r| r.rule).collect::<Vec<_>>();
+        return build_voice_context_full("{}", "[]", None, None, &[], &[], &rules);
+    }
     let account_profile = crate::db::voice_profiles::get_by_account(conn, account_id)
         .ok()
         .flatten();

@@ -18,6 +18,8 @@ pub struct AttachmentMeta {
     pub size_bytes: u64,
     pub content_id: Option<String>,
     pub is_inline: bool,
+    /// SHA-256 of decoded bytes. None for files cached before v75.
+    pub content_sha256: Option<String>,
 }
 
 /// Un-escape JSON-style backslash sequences that some senders (notably Amazon)

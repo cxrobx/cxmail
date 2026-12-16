@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from "react";
+import { useState, useCallback } from "react";
 import { api } from "@/lib/tauri";
 import { Sparkles, Loader2, AlertCircle, ChevronDown, ChevronRight, Settings } from "lucide-react";
 import AIProviderSettings from "./AIProviderSettings";
@@ -9,21 +9,19 @@ interface AISummaryProps {
   uid: number;
 }
 
-export default function AISummary({ accountId, folder, uid }: AISummaryProps) {
+// A new selection gets fresh state during render, before any effect can
+// run. An old async completion can never populate the next message's UI.
+export default function AISummary(props: AISummaryProps) {
+  const identity = JSON.stringify([props.accountId, props.folder, props.uid]);
+  return <MessageAISummary key={identity} {...props} />;
+}
+
+function MessageAISummary({ accountId, folder, uid }: AISummaryProps) {
   const [summary, setSummary] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [collapsed, setCollapsed] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
-
-  // Reset state when message changes
-  useEffect(() => {
-    setSummary(null);
-    setIsLoading(false);
-    setError(null);
-    setCollapsed(false);
-    setShowSettings(false);
-  }, [accountId, folder, uid]);
 
   const handleSummarize = useCallback(async () => {
     setIsLoading(true);

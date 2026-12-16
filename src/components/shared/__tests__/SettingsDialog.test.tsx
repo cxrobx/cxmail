@@ -1,3 +1,4 @@
+import { useMailPreferences } from "@/stores/mailPreferences";
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { render, screen, fireEvent } from "@testing-library/react";
 import SettingsDialog from "@/components/shared/SettingsDialog";
@@ -44,6 +45,17 @@ const CREAM = {
 
 describe("SettingsDialog", () => {
   beforeEach(reset);
+
+  it("persists the choice between mail groups and individual inbox tabs", () => {
+    render(<SettingsDialog />);
+    fireEvent.click(screen.getByRole("button", { name: "General" }));
+    fireEvent.click(screen.getByRole("button", { name: "Individual accounts" }));
+    expect(useMailPreferences.getState().inboxTabs).toBe("accounts");
+    const saved = JSON.parse(localStorage.getItem("cxmail-mail-preferences")!);
+    expect(saved.state.inboxTabs).toBe("accounts");
+    fireEvent.click(screen.getByRole("button", { name: "Mail groups" }));
+    expect(useMailPreferences.getState().inboxTabs).toBe("groups");
+  });
 
   it("renders nothing at all while closed", () => {
     useUIStore.setState({ settingsOpen: false });

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, waitFor } from '@testing-library/react';
+import { act, render, waitFor } from '@testing-library/react';
 import ReadingPane from '@/components/mail/ReadingPane';
 import { useMailStore } from '@/stores/mailStore';
 import { api } from '@/lib/tauri';
@@ -100,4 +100,31 @@ describe('ReadingPane account resolution', () => {
     await waitFor(() => expect(api.messages.fetchBody).toHaveBeenCalled());
     expect(api.messages.fetchBody).toHaveBeenCalledWith(LAST_BROWSED_ACCOUNT, 'Archive', 42);
   });
+});
+
+it("records a cached revisit after a fast switch without marking the skipped message", async () => {
+  const messages = [101, 102].map((uid) => ({
+    account_id: OWNING_ACCOUNT, uid, folder_name: "INBOX", is_read: false,
+  })) as import("@/types/email").MessageSummary[];
+  vi.mocked(api.messages.markRead).mockResolvedValue(undefined);
+  vi.mocked(api.messages.fetchBody).mockImplementation(async (_, __, uid) => ({
+    uid, subject: "Fixture " + uid, from_name: "Sam", from_email: "sam@example.org",
+    to_list: [], cc_list: [], bcc_list: [], date: null, plain_text: "body",
+    sanitized_html: null, attachments: [], is_read: false, is_flagged: false,
+    list_unsubscribe: null, list_unsubscribe_post: null, message_id: null,
+    references: null, in_reply_to: null,
+  }));
+  useMailStore.setState({
+    messages, selectedAccountId: OWNING_ACCOUNT, selectedFolder: "INBOX",
+    selectedMessageUid: 101, selectedMessageAccountId: OWNING_ACCOUNT, selectedMessageFolder: "INBOX",
+  });
+  const view = render(<ReadingPane />);
+  await view.findByText("Fixture 101");
+  act(() => useMailStore.getState().setSelectedMessage(102, OWNING_ACCOUNT, "INBOX"));
+  await view.findByText("Fixture 102");
+  act(() => useMailStore.getState().setSelectedMessage(101, OWNING_ACCOUNT, "INBOX"));
+  await view.findByText("Fixture 101");
+  await waitFor(() => expect(api.messages.markRead).toHaveBeenCalledWith(OWNING_ACCOUNT, "INBOX", [101]));
+  expect(api.messages.markRead).toHaveBeenCalledTimes(1);
+  expect(useMailStore.getState().messages.map((row) => row.is_read)).toEqual([true, false]);
 });

@@ -1,5 +1,12 @@
 import type { Account } from "@/types/email";
 
+/** An empty group must stay empty. Only direct selection includes hidden mail. */
+export function groupInboxIds(accounts: Account[], name: string) {
+  return accounts
+    .filter((a) => a.group_name === name && !a.hidden_from_aggregates)
+    .map((a) => a.id);
+}
+
 /** The slice of mail-store state that decides what a search is scoped to. */
 export interface SearchScopeView {
   isUnifiedInbox: boolean;
@@ -28,12 +35,12 @@ export function searchScopeIds(
   view: SearchScopeView,
 ): string[] | undefined {
   if (view.selectedAccountGroup) {
-    return accounts
-      .filter((a) => a.group_name === view.selectedAccountGroup && !a.hidden_from_aggregates)
-      .map((a) => a.id);
+    return groupInboxIds(accounts, view.selectedAccountGroup);
   }
   const isAccountScoped =
-    !view.isUnifiedInbox && view.specialView === null && view.selectedGroupId === null;
+    !view.isUnifiedInbox &&
+    view.specialView === null &&
+    view.selectedGroupId === null;
   if (isAccountScoped && view.selectedAccountId) {
     const account = accounts.find((a) => a.id === view.selectedAccountId);
     if (account?.hidden_from_aggregates) return [account.id];

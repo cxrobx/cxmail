@@ -1,3 +1,5 @@
+import { useMailPreferences } from "@/stores/mailPreferences";
+import AnswerEvidence from "./AnswerEvidence";
 import { useState, useCallback, useRef, useEffect, useMemo } from "react";
 import { api } from "@/lib/tauri";
 import { useMailStore } from "@/stores/mailStore";
@@ -6,7 +8,7 @@ import { useUIStore } from "@/stores/uiStore";
 import { filtersFromChips, runServerSearch, searchOperator, searchTokens } from "@/lib/searchFilters";
 import { searchScopeIds } from "@/lib/searchScope";
 import type { AppliedFilter, ContactResult, SearchResult, MailAnswer } from "@/types/email";
-import { X, Loader2, Sparkles, Clock, User, Search, Check, ChevronDown } from "lucide-react";
+import { X, Loader2, Sparkles, Clock, User, Search, Check, ChevronDown, SlidersHorizontal } from "lucide-react";
 
 /** Trailing `from:partial` / `to:partial` token, for contact autocomplete. */
 function trailingContactToken(input: string): { op: string; partial: string } | null {
@@ -46,6 +48,8 @@ export default function SearchBar() {
   const [contactOp, setContactOp] = useState("from");
   const [isSearching, setIsSearching] = useState(false);
   const [showDropdown, setShowDropdown] = useState(false);
+  const [showTools,setShowTools] = useState(false);
+  const searchRoot=useRef<HTMLDivElement>(null);
   const [activeIndex, setActiveIndex] = useState(-1);
   const { setSearchResults, clearSearch, setSelectedMessage, searchQuery } = useMailStore();
   const selectedAccountGroup = useMailStore((s) => s.selectedAccountGroup);
@@ -74,6 +78,20 @@ export default function SearchBar() {
   const generation = useRef(0);
 
   const mailboxKey = JSON.stringify([selectedAccountId, selectedFolder, selectedAccountGroup, selectedGroupId, isUnifiedInbox, specialView]);
+  useEffect(()=>{
+    if (!showTools) return;
+    // Wait for the click. On pointerdown the inbox tabs would move out from
+    // under the pointer as this extra line collapses.
+    const outside=(event:Event)=>{
+      if (!searchRoot.current?.contains(event.target as Node) && !query && !filter) setShowTools(false);
+    };
+    document.addEventListener("click",outside);
+    return ()=>document.removeEventListener("click",outside);
+  },[showTools,query,filter]);
+  useEffect(()=>{
+    setShowTools(false);
+    setFilter(null);
+  },[mailboxKey]);
   const defaultIds = useMemo(
     () =>
       searchScopeIds(accounts, {
@@ -104,6 +122,7 @@ export default function SearchBar() {
   useEffect(() => {
     setQuery(searchQuery ?? "");
     if (searchQuery) {
+      setShowTools(true);
       if (JSON.stringify(committedScopeIds) !== JSON.stringify(scopeIds ?? null)) {
         const committedScope = committedScopeIds === null ? "all"
           : committedScopeIds.length === 1 ? committedScopeIds[0] : "group";
@@ -261,6 +280,23 @@ export default function SearchBar() {
     if (replay) void commitSearch(replay);
   }, [contextKey, commitSearch]);
 
+  const pinnedSearch = useMailPreferences(s => s.pending);
+  useEffect(() => {
+    if (!pinnedSearch || useMailPreferences.getState().pending !== pinnedSearch) return;
+    const target = pinnedSearch.group ? "group" : pinnedSearch.accounts?.[0] ?? "all";
+    if (scope !== target) {
+      setScopeOverride({mailbox:mailboxKey, scope:target});
+      return;
+    }
+    useMailPreferences.setState({pending:null});
+    if (JSON.stringify(scopeIds ? [...scopeIds].sort() : null) !== JSON.stringify(pinnedSearch.accounts)) {
+      setSearchError("The saved scope changed. Review the accounts before searching.");
+      return;
+    }
+    setQuery(pinnedSearch.query);
+    void commitSearch(pinnedSearch.query);
+  }, [pinnedSearch, scope, scopeIds, mailboxKey, commitSearch]);
+
   const changeScope = (next: string) => {
     if (next === scope) return;
     generation.current++;
@@ -381,7 +417,7 @@ export default function SearchBar() {
   const showRecent = query.length < 2 && recentSearches.length > 0;
 
   return (
-    <div className="relative border-b border-border-subtle px-3 py-2">
+    <div ref={searchRoot} className="relative shrink-0 px-3 py-2">
       <div className="flex items-center gap-2 rounded-md bg-surface px-2 py-1.5">
         {isSearching ? (
           <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-content-muted" />
@@ -396,6 +432,7 @@ export default function SearchBar() {
           onChange={(e) => handleInputChange(e.target.value)}
           onKeyDown={handleKeyDown}
           onFocus={() => {
+            setShowTools(true);
             if (dropdownResults.length > 0 && !searchQuery) setShowDropdown(true);
             else if (showRecent && !searchQuery) setShowDropdown(true);
           }}
@@ -404,6 +441,11 @@ export default function SearchBar() {
           aria-label="Search emails"
           className="min-w-0 flex-1 bg-transparent text-sm text-content placeholder-content-muted outline-none"
         />
+        <button type="button" aria-label="Search filters" title="Search filters" aria-expanded={showTools}
+          onClick={()=>{setShowTools(!showTools);setFilter(null);setShowDropdown(false)}}
+          className="rounded p-1 text-content-secondary hover:bg-elevated aria-expanded:text-accent">
+          <SlidersHorizontal size={14}/>
+        </button>
         <button onClick={() => void ask()} disabled={!query.trim() || answerBusy} title="Answer a question using messages in this search scope" className="flex shrink-0 items-center gap-1 rounded border-l border-border-subtle px-1.5 py-1 text-[11px] font-medium text-accent hover:bg-elevated disabled:opacity-50">
           <Sparkles className="h-3 w-3" aria-hidden="true" />
           {answerBusy ? "Thinking…" : "Ask Mail"}
@@ -414,7 +456,7 @@ export default function SearchBar() {
           </button>
         )}
       </div>
-      <div className="mt-1.5 flex flex-wrap items-center gap-1">
+      {showTools && <div className="mt-1.5 flex flex-wrap items-center gap-1">
         <label className="relative flex max-w-full min-w-0 items-center text-xs text-content">
           <select
             aria-label="Search scope"
@@ -448,7 +490,7 @@ export default function SearchBar() {
           onClick={() => applyFilter((token) => !isAttachmentOperator(token), hasAttachment ? [] : ["has:attachment"])}>
           {hasAttachment && <Check className="h-3 w-3" aria-hidden="true" />}Has attachment
         </button>
-      </div>
+      </div>}
       {filter && (
         <form
           className="mt-1.5 flex flex-wrap items-end gap-1.5 rounded-md bg-surface p-1.5 text-xs text-content"
@@ -503,13 +545,9 @@ export default function SearchBar() {
       {answer && (
         <div className="mt-2 max-h-80 overflow-auto rounded-lg border border-border-subtle bg-surface p-3">
           <div className="mb-2 flex items-center justify-between text-xs font-medium text-content">Answer from your mail<button aria-label="Close mail answer" onClick={() => setAnswer(null)} className="text-content-muted"><X className="h-3.5 w-3.5" /></button></div>
-          <p className="whitespace-pre-wrap text-xs leading-relaxed text-content-secondary">{answer.text}</p>
-          {answer.uncited && <p className="mt-2 text-[11px] text-amber-400">This answer doesn't cite any of the messages below. Treat it as unverified.</p>}
-          {answer.warning && <p className="mt-2 text-[11px] text-content-muted">Meaning search was unavailable. This answer uses keyword and document matches; check Mail intelligence in Settings.</p>}
-          <div className="mt-2 space-y-1">
-            {answer.sources.map((source, index) => <button key={`${source.result.account_id}:${source.result.folder_name}:${source.result.uid}:${source.source}`} className="block w-full rounded px-1 py-1 text-left text-[11px] text-accent hover:bg-elevated" onClick={() => setSelectedMessage(source.result.uid, source.result.account_id, source.result.folder_name)}>[{index + 1}] {source.result.subject || "(no subject)"} · {source.source}</button>)}
-          </div>
-          {answer.sources.length > 0 && <p className="mt-2 text-[10px] text-content-muted">Based on indexed mail in this scope. Open the sources to verify.</p>}
+          <AnswerEvidence answer={answer} onOpen={(result) =>
+            setSelectedMessage(result.uid, result.account_id, result.folder_name)
+          } />
         </div>
       )}
 

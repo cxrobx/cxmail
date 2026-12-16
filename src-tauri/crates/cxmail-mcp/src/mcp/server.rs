@@ -3136,7 +3136,7 @@ pub(crate) fn project_repo_payload(
         }),
         None => serde_json::json!({
             "status": "unmapped",
-            "next_step": "No project is linked to this correspondent. Ask the user which project it is — never guess a directory. They can link it in CXMail Settings → Claude repos.",
+            "next_step": "No project is linked to this correspondent. Ask the user which project it is — never guess a directory. They can link it in CXMail’s sidebar under Chat project folders.",
         }),
     }
 }
@@ -3702,7 +3702,7 @@ impl CxMailMcp {
 
     #[tool(
         name = "resolve_project_repo",
-        description = "Which project directory (code repo / client folder) a message belongs to, using the user's own mappings in CXMail Settings → Claude repos — the same resolver \"Open in Claude\" uses. Pass the coordinates of a message involving the person or project (from search_emails / read_email / read_thread). Returns the path, which mapping chose it, and whether it has a CLAUDE.md; read that CLAUDE.md before anything else in the repo. \"unmapped\" means the user has not linked this correspondent to any project: say so and ask which project it is — never guess a directory. Read-only."
+        description = "Which project directory (code repo / client folder) a message belongs to, using the user's own mappings in CXMail’s sidebar under Chat project folders — the same resolver \"Open in Session\" uses. Pass the coordinates of a message involving the person or project (from search_emails / read_email / read_thread). Returns the path, which mapping chose it, and whether it has a CLAUDE.md; read that CLAUDE.md before anything else in the repo. \"unmapped\" means the user has not linked this correspondent to any project: say so and ask which project it is — never guess a directory. Read-only."
     )]
     async fn resolve_project_repo(
         &self,
@@ -4437,7 +4437,7 @@ impl CxMailMcp {
                 None => {
                     return Err(McpError::invalid_params(
                         format!(
-                            "No cached voice profile for {}. Have the user open compose to that recipient first, or call this with archetype_id / no recipient.",
+                            "No cached voice profile for {}. A person can build a profile in Settings under Writing voice.",
                             recipient
                         ),
                         None,
@@ -4563,7 +4563,7 @@ impl CxMailMcp {
 
     #[tool(
         name = "extract_recipient_profile",
-        description = "Build (or refresh) the per-recipient voice profile for a recipient by analyzing the user's prior sent mail to that address. This makes one call to the AI provider configured in CXMail and writes the result to the cache, after which get_voice_profile can return it. Use this once per recipient before drafting on the user's behalf. Returns the freshly built profile, or an error if fewer than 3 prior sent messages exist."
+        description = "Build (or refresh) the per-recipient voice profile for a recipient by analyzing the user's prior sent mail to that address. This makes one call to the AI provider configured in CXMail and writes the result to the cache, after which get_voice_profile can return it. Use only when the user requests a profile build or refresh. Returns the freshly built profile, or an error if fewer than 3 prior sent messages exist."
     )]
     async fn extract_recipient_profile(
         &self,
@@ -4580,6 +4580,12 @@ impl CxMailMcp {
         let conn = self.open_db()?;
         let account_id = self.resolve_account_id(&conn, params.account_id.as_deref())?;
         let force = params.force.unwrap_or(false);
+        let revision = db::voice_profiles_recipient::revision(&conn, &account_id)
+            .map_err(|e| McpError::internal_error(e.to_string(), None))?;
+        if db::voice_profiles_recipient::preference(&conn, &account_id, &recipient)
+            .map_err(|e| McpError::internal_error(e.to_string(), None))?.0 {
+            return Err(McpError::invalid_params("Contact excluded from voice learning", None));
+        }
         let cached = db::voice_profiles_recipient::get(&conn, &account_id, &recipient)
             .map_err(|e| McpError::internal_error(format!("{}", e), None))?;
 
@@ -4641,9 +4647,14 @@ impl CxMailMcp {
         .await
         .map_err(|e| McpError::internal_error(format!("extraction: {}", e), None))?;
 
-        // Persist
+        let tx = conn.unchecked_transaction()
+            .map_err(|e| McpError::internal_error(e.to_string(), None))?;
+        if db::voice_profiles_recipient::revision(&tx, &account_id)
+            .map_err(|e| McpError::internal_error(e.to_string(), None))? != revision {
+            return Err(McpError::invalid_params("Voice preferences changed during extraction", None));
+        }
         db::voice_profiles_recipient::upsert(
-            &conn,
+            &tx,
             &account_id,
             &recipient,
             &outcome.profile_json,
@@ -4653,6 +4664,7 @@ impl CxMailMcp {
         )
         .map_err(|e| McpError::internal_error(format!("upsert: {}", e), None))?;
 
+        tx.commit().map_err(|e| McpError::internal_error(e.to_string(), None))?;
         let row = db::voice_profiles_recipient::get(&conn, &account_id, &recipient)
             .map_err(|e| McpError::internal_error(format!("{}", e), None))?
             .ok_or_else(|| {
@@ -11121,6 +11133,12 @@ mod tests {
         )
         .unwrap();
 
+        db::voice_profiles_recipient::create_preferences(&conn).unwrap();
+        conn.execute_batch("ALTER TABLE messages ADD COLUMN to_list TEXT;
+            ALTER TABLE messages ADD COLUMN cc_list TEXT;
+            ALTER TABLE message_bodies ADD COLUMN to_json TEXT;
+            ALTER TABLE message_bodies ADD COLUMN cc_json TEXT;
+            ALTER TABLE message_bodies ADD COLUMN bcc_json TEXT;").unwrap();
         let samples =
             crate::email::voice::collect_samples_for_archetype(&conn, "acct", "arch-1", 3).unwrap();
         assert_eq!(samples.len(), 1);

@@ -17,9 +17,9 @@ API, authentication and exact-draft send review. The web client remains supporte
 | Drafts tab, **send** | `cxmail-mcp remote preview-draft` shows every From/To/Cc/Bcc and attachment name and records a SHA-256 of the stored draft. `cxmail-mcp remote send-draft` refetches the draft and checks the digest before sending the original MIME body with its attachments and inline images. It then expunges that one draft UID. Send needs two taps. |
 | Native **Schedule send** | the same reviewed draft reference + digest, queued durably by this LaunchAgent; an atomic claim invokes the signed `send-draft` once when due. The phone can be closed. View outcomes or cancel pending sends from the clock in Drafts. |
 | Home Screen app | `apple-touch-icon` PNG, `viewport-fit=cover`, locked zoom, a floating glass tab bar (Inbox · Unread · Drafts · Sent · Search; New is the pencil top right) like Telly's, a pushed reader with a bottom action toolbar, edge-swipe back and pull to refresh (Safari's own gestures are gone in a standalone app) |
-| Long-press a message (right-click on a Mac) | Open in Claude (T3), Ask Claude in Chat, Reply, Reply all, Archive, Star, Mark read/unread, Move to…, Move to Trash (`delete_email` without `permanent`, so recoverable) |
-| **Open in Claude** | `t3 thread start` in the repo `resolve_project_repo` maps the sender to (the desktop's resolver), else the home project, with the desktop handoff's prompt. Uses `~/.t3/bin/t3` first: Homebrew's copy can lag the T3 server's database |
-| **Claude chat bubble** | `cxmail-mcp remote chat [<account> <folder> <uid>]`: the desktop chat panel's own launch (`chat::assemble_launch`), flags (gotcha #64) and permission gate (`chat::pump_stdout`), spoken as JSON lines. One chat at a time; the phone long-polls `/api/chat/events`. Its sessions live in `claude-chat-remote`, apart from the panel's. Stopped after an hour without a poll, and whenever this server goes away (EOF) |
+| Long-press a message (right-click on a Mac) | Open in Session, Ask in Chat, Reply, Reply all, Archive, Star, Mark read/unread, Move to…, Move to Trash (`delete_email` without `permanent`, so recoverable) |
+| **Open in Session** | `t3 thread start` in the repo `resolve_project_repo` maps the sender to (the desktop's resolver), else the home project, with the desktop handoff's prompt. Uses `~/.t3/bin/t3` first: Homebrew's copy can lag the T3 server's database |
+| **Chat bubble** | `cxmail-mcp remote chat [<account> <folder> <uid>]`: the desktop chat panel's own launch (`chat::assemble_launch`), flags (gotcha #64) and permission gate (`chat::pump_stdout`), spoken as JSON lines. One chat at a time; the phone long-polls `/api/chat/events`. Its sessions live in `claude-chat-remote`, apart from the panel's. Stopped after an hour without a poll, and whenever this server goes away (EOF) |
 
 It needs CXMail running on the same Mac (for sync), the `cxmail-mcp` HTTP LaunchAgent (for changes), and a CXMail build that has the `remote` subcommand (for sending; an older build answers "Ship the update on the Mac first").
 
@@ -32,6 +32,20 @@ remote/install.sh uninstall   # stop it and remove the Serve entry
 ```
 
 Standard-library Python only (`/usr/bin/python3`, 3.9): no venv, nothing to break. Log: `~/Library/Logs/cxmail-remote.log`.
+
+## Needs You feedback
+
+The Duo uses the mini's schema 77 and signed helper. `GET /api/needs-you`
+includes the reason and complete member references for each incoming request.
+`GET /api/needs-you/history` returns marks, suggested alert scopes and rule
+decisions. `POST /api/needs-you/feedback` accepts a mark, restore or rule
+decision under the normal authenticated JSON and CSRF checks. The helper
+receives JSON on stdin. The server's own mail connection stays read-only.
+
+The helper validates current group membership and rule eligibility in SQLite.
+An old group cannot silently absorb a new arrival. Refresh after an uncertain
+response and check history before making another change. Deploy the signed
+helper and restart the companion service before installing the Duo update.
 
 ## Sender authentication and image trust
 
@@ -150,6 +164,19 @@ Authenticated, CSRF-protected routes: `GET /api/scheduled`, `POST /api/schedule`
 (`account`, `folder`, `uid`, `digest`, timezone-aware `send_at`), and
 `POST /api/scheduled/cancel` (`id`). GET needs tailnet identity; both POST routes
 also require the JSON/header guard. No scheduling or send tool is added to MCP.
+
+The phone also reads `GET /api/outbox/desktop` for the mini's desktop queue.
+It includes To, subject, timing and status. Pending rows have a revision token.
+`POST /api/outbox/desktop/cancel` takes that token and ID through the same
+authenticated JSON guard. The signed `remote cancel-desktop-schedule` helper
+checks both in the cancellation transaction. This requires updating the
+companion, desktop app and signed helper together. No queue is copied.
+
+Delivery approvals for saved drafts on this Mac take a short exclusive file lock
+shared by the phone companion, desktop compose and proposal approval. The checks
+use the exact draft reference and, where available, its mailbox generation or
+reviewed digest. Heartbeats beside the queue databases indicate recent worker
+activity. A desktop on another Mac cannot inspect the mini's local queue.
 
 ## Campaign proposals
 

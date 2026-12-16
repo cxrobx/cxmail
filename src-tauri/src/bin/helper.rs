@@ -59,7 +59,10 @@ async fn main() -> anyhow::Result<()> {
 
     let db_path = app_data_dir().join("cxmail.db");
     if !db_path.exists() {
-        log::info!("Database not found at {:?}, waiting for main app to create it", db_path);
+        log::info!(
+            "Database not found at {:?}, waiting for main app to create it",
+            db_path
+        );
         // Wait for main app to create the DB
         loop {
             tokio::time::sleep(Duration::from_secs(60)).await;
@@ -75,6 +78,10 @@ async fn main() -> anyhow::Result<()> {
     log::info!("Database opened at {:?}", db_path);
 
     let db = Arc::new(Mutex::new(conn));
+    // A separate loop avoids holding up IDLE, and a slow IMAP connection
+    // cannot delay a reviewed send. The foreground process owns the normal
+    // case. Both processes must still claim the exact revision after a race.
+    tokio::spawn(scheduled_loop(db.clone()));
     let shutdown = Arc::new(AtomicBool::new(false));
 
     loop {
@@ -148,7 +155,9 @@ async fn idle_loop(
             Err(e) => {
                 log::warn!(
                     "IDLE daemon: connection lost for {}: {}. Reconnecting in {}s...",
-                    email, e, RECONNECT_DELAY.as_secs()
+                    email,
+                    e,
+                    RECONNECT_DELAY.as_secs()
                 );
                 for _ in 0..RECONNECT_DELAY.as_secs() {
                     if shutdown.load(Ordering::Relaxed) {
@@ -225,7 +234,11 @@ async fn mini_sync(
         match sync::prepare_folder_sync(&conn, account_id, "INBOX") {
             Ok(prepared) => prepared,
             Err(e) => {
-                log::warn!("IDLE daemon mini_sync: failed to prepare sync state for {}: {}", email, e);
+                log::warn!(
+                    "IDLE daemon mini_sync: failed to prepare sync state for {}: {}",
+                    email,
+                    e
+                );
                 return;
             }
         }
@@ -234,7 +247,11 @@ async fn mini_sync(
     let plan = match sync::select_and_plan(session, "INBOX", &prepared.sync_state).await {
         Ok(plan) => plan,
         Err(e) => {
-            log::warn!("IDLE daemon mini_sync: select_and_plan failed for {}: {}", email, e);
+            log::warn!(
+                "IDLE daemon mini_sync: select_and_plan failed for {}: {}",
+                email,
+                e
+            );
             return;
         }
     };
@@ -272,7 +289,10 @@ async fn mini_sync(
             Err(e) => {
                 log::warn!(
                     "IDLE daemon mini_sync: fetch_headers {}..{} failed for {}: {}",
-                    start_uid, end_uid, email, e
+                    start_uid,
+                    end_uid,
+                    email,
+                    e
                 );
                 return;
             }
@@ -289,7 +309,10 @@ async fn mini_sync(
             ) {
                 log::warn!(
                     "IDLE daemon mini_sync: apply_header_batch {}..{} failed for {}: {}",
-                    start_uid, end_uid, email, e
+                    start_uid,
+                    end_uid,
+                    email,
+                    e
                 );
                 return;
             }
@@ -311,7 +334,12 @@ async fn mini_sync(
             }
         }
         total_new += new_in_batch.len();
-        arrived.extend(batch_headers.iter().map(|h| h.uid).filter(|uid| !existing_uids.contains(uid)));
+        arrived.extend(
+            batch_headers
+                .iter()
+                .map(|h| h.uid)
+                .filter(|uid| !existing_uids.contains(uid)),
+        );
         final_last_uid = end_uid;
     }
 
@@ -325,7 +353,11 @@ async fn mini_sync(
             plan.uidvalidity,
             plan.uidnext,
         ) {
-            log::warn!("IDLE daemon mini_sync: finalize failed for {}: {}", email, e);
+            log::warn!(
+                "IDLE daemon mini_sync: finalize failed for {}: {}",
+                email,
+                e
+            );
             return;
         }
     }
@@ -348,7 +380,10 @@ async fn mini_sync(
         if !healthy {
             // A FETCH was cut off mid-response; this session can't be trusted
             // for reconciliation. The IDLE loop reconnects on its next error.
-            log::warn!("IDLE daemon mini_sync: body prefetch timed out for {}; skipping reconciliation", email);
+            log::warn!(
+                "IDLE daemon mini_sync: body prefetch timed out for {}; skipping reconciliation",
+                email
+            );
             return;
         }
     }
@@ -358,7 +393,11 @@ async fn mini_sync(
         match sync::prepare_reconciliation(&conn, account_id, "INBOX", sync::SyncMode::Limited) {
             Ok(plan) => plan,
             Err(e) => {
-                log::warn!("IDLE daemon mini_sync: failed to prepare reconciliation for {}: {}", email, e);
+                log::warn!(
+                    "IDLE daemon mini_sync: failed to prepare reconciliation for {}: {}",
+                    email,
+                    e
+                );
                 return;
             }
         }
@@ -366,16 +405,28 @@ async fn mini_sync(
     let reconciliation = match sync::fetch_reconciliation(session, &reconciliation_plan).await {
         Ok(reconciliation) => reconciliation,
         Err(e) => {
-            log::warn!("IDLE daemon mini_sync: reconciliation fetch failed for {}: {}", email, e);
+            log::warn!(
+                "IDLE daemon mini_sync: reconciliation fetch failed for {}: {}",
+                email,
+                e
+            );
             return;
         }
     };
     {
         let conn = db.safe_lock();
-        if let Err(e) =
-            sync::apply_reconciliation(&conn, account_id, "INBOX", &reconciliation_plan, reconciliation)
-        {
-            log::warn!("IDLE daemon mini_sync: failed to apply reconciliation for {}: {}", email, e);
+        if let Err(e) = sync::apply_reconciliation(
+            &conn,
+            account_id,
+            "INBOX",
+            &reconciliation_plan,
+            reconciliation,
+        ) {
+            log::warn!(
+                "IDLE daemon mini_sync: failed to apply reconciliation for {}: {}",
+                email,
+                e
+            );
             return;
         }
     }
@@ -386,5 +437,33 @@ async fn mini_sync(
             total_new,
             email
         );
+    }
+}
+
+async fn scheduled_loop(db: Arc<Mutex<rusqlite::Connection>>) {
+    let mut timer = tokio::time::interval(LOCK_CHECK_INTERVAL);
+    timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        timer.tick().await;
+        if is_main_app_running() {
+            continue;
+        }
+        let due = db::scheduled::list_due(&db.safe_lock());
+        let Ok(rows) = due else {
+            log::warn!("Could not read scheduled sends. Will check again.");
+            continue;
+        };
+        let _ = std::fs::write(app_data_dir().join("cxmail.db.active"), []);
+        for row in rows {
+            if is_main_app_running() {
+                break;
+            }
+            if cxmail_lib::delivery::deliver_scheduled(&db, &row, true)
+                .await
+                .is_err()
+            {
+                send_notification("Check Outbox", "A scheduled delivery needs your attention.");
+            }
+        }
     }
 }

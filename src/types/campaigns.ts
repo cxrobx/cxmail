@@ -125,6 +125,21 @@ export interface CampaignSummary {
   scheduled?: boolean;
 }
 
+export interface CampaignReplyContext {
+  account: string;
+  folder: string;
+  uid: number;
+  message_id: string | null;
+  from_email: string;
+  subject: string;
+  date: string;
+  text: string;
+  status: "replied" | "unsubscribed";
+  can_reply: boolean;
+  direct: boolean;
+  step: {position: number; subject: string; text: string | null; sent_at: string} | null;
+}
+
 export interface CampaignDetail {
   performance?: Performance;
   summary: CampaignSummary;

@@ -1,3 +1,5 @@
+import { openMessageWindow } from "@/lib/openMessageWindow";
+import { useMailPreferences } from "@/stores/mailPreferences";
 import { useState, useCallback, useEffect, useRef } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -34,34 +36,36 @@ import { api } from "@/lib/tauri";
 import { applySyncStatuses } from "@/lib/syncHealth";
 import type { McpActivity, OutgoingEmail, SavedDraftRef } from "@/types/email";
 import { useKeyboardShortcuts } from "@/hooks/useKeyboardShortcuts";
-import { X, PenSquare, Settings, Sparkles } from "lucide-react";
+import { useBriefing } from "@/hooks/useBriefing";
+import { mailLayout } from "@/lib/mailLayout";
+import { X, PenSquare, Settings, Sparkles, PanelLeft, ChevronLeft } from "lucide-react";
 
 const SYNC_INTERVAL_MS = 300_000; // Poll every 5 minutes
 
 // Friendly toast text for an MCP activity, varied by kind/tool.
 function mcpActivityToastMessage(env: McpActivity): string {
-  if (env.kind === "draft-created") return "New draft from Claude";
+  if (env.kind === "draft-created") return "New draft from Chat";
   if (env.kind === "draft-updated") {
-    return env.tool === "another-device" ? "Draft updated on another device" : "Draft updated by Claude";
+    return env.tool === "another-device" ? "Draft updated on another device" : "Draft updated by Chat";
   }
   if (env.kind === "calendar") {
     return env.tool === "send_calendar_invites"
-      ? "Calendar invites sent by Claude"
-      : "Calendar updated by Claude";
+      ? "Calendar invites sent by Chat"
+      : "Calendar updated by Chat";
   }
   if (env.kind === "calendar-approval-request") {
-    return "Claude is waiting for calendar invite approval";
+    return "Chat is waiting for calendar invite approval";
   }
   switch (env.tool) {
-    case "archive_email": return "Archived by Claude";
-    case "move_email": return "Moved by Claude";
-    case "flag_email": return "Flag updated by Claude";
-    case "delete_email": return "Deleted by Claude";
-    case "bulk_delete_emails": return "Emails deleted by Claude";
-    case "create_group": return "Group created by Claude";
-    case "update_group": return "Group updated by Claude";
-    case "delete_group": return "Group deleted by Claude";
-    default: return "Updated by Claude";
+    case "archive_email": return "Archived by Chat";
+    case "move_email": return "Moved by Chat";
+    case "flag_email": return "Flag updated by Chat";
+    case "delete_email": return "Deleted by Chat";
+    case "bulk_delete_emails": return "Emails deleted by Chat";
+    case "create_group": return "Group created by Chat";
+    case "update_group": return "Group updated by Chat";
+    case "delete_group": return "Group deleted by Chat";
+    default: return "Updated by Chat";
   }
 }
 
@@ -105,6 +109,14 @@ async function handleDraftLinkUrl(url: string): Promise<void> {
 }
 
 export default function AppLayout() {
+  useBriefing();
+  useEffect(() => {
+    const mail = useMailStore.getState();
+    if (useMailPreferences.getState().start === "needs_you" && mail.isUnifiedInbox &&
+        !mail.searchQuery && !mail.selectedMessageUid && !mail.selectedAccountGroup) {
+      mail.setSpecialView("needs_you");
+    }
+  }, []);
   const { sidebarWidth, sidebarCollapsed, messageListWidth, setMessageListWidth, theme, density, showShortcutSheet, toggleShortcutSheet, calendarFullScreen, setSettingsOpen } = useUIStore();
   const { showingAddAccount, setShowingAddAccount } = useAccountStore();
   const { isComposing, setComposing, setSyncing, setSyncCompleted, setSyncError, setAccountsNeedingReauth, specialView, composePrefill, composeNonce } = useMailStore();
@@ -112,6 +124,42 @@ export default function AppLayout() {
   const accounts = useAccountStore((s) => s.accounts);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [isDraggingDivider, setIsDraggingDivider] = useState(false);
+  const [width, setWidth] = useState(window.innerWidth);
+  const [drawer, setDrawer] = useState(false);
+  const [browsing, setBrowsing] = useState(false);
+  const chatOpen = useChatStore(s => s.open);
+  const selected = useMailStore(s => s.selectedMessageUid !== null);
+  const fullView = specialView === "campaigns" || (specialView === "calendar" && calendarFullScreen);
+  const panes = mailLayout(width, sidebarWidth, messageListWidth, chatOpen, selected && !browsing, fullView);
+  const toggleNav = useCallback(() => {
+    if (panes.dockSidebar) useUIStore.getState().toggleSidebar();
+    else setDrawer(open => !open);
+  }, [panes.dockSidebar]);
+  useEffect(() => {
+    const resize = () => setWidth(window.innerWidth);
+    window.addEventListener("resize", resize);
+    const unsubscribe = useMailStore.subscribe((now, prev) => {
+      if (now.selectedMessageUid !== prev.selectedMessageUid ||
+          now.selectedMessageUids !== prev.selectedMessageUids ||
+          now.specialView !== prev.specialView || now.searchQuery !== prev.searchQuery) {
+        setBrowsing(false);
+        setDrawer(false);
+      }
+    });
+    return () => { window.removeEventListener("resize", resize); unsubscribe(); };
+  }, []);
+  useEffect(() => {
+    if (panes.dockSidebar) setDrawer(false);
+    if (panes.split) setBrowsing(false);
+  }, [panes.split, panes.dockSidebar]);
+  useEffect(() => {
+    if (!drawer) return;
+    const escape = (e: KeyboardEvent) => {
+      if (e.key === "Escape") { e.preventDefault(); setDrawer(false); }
+    };
+    window.addEventListener("keydown", escape);
+    return () => window.removeEventListener("keydown", escape);
+  }, [drawer]);
   const dividerStartX = useRef(0);
   const dividerStartWidth = useRef(0);
   const syncInFlightRef = useRef(false);
@@ -186,8 +234,8 @@ export default function AppLayout() {
     e.preventDefault();
     setIsDraggingDivider(true);
     dividerStartX.current = e.clientX;
-    dividerStartWidth.current = messageListWidth;
-  }, [messageListWidth]);
+    dividerStartWidth.current = panes.listWidth;
+  }, [panes.listWidth]);
 
   useEffect(() => {
     if (!isDraggingDivider) return;
@@ -212,7 +260,9 @@ export default function AppLayout() {
     };
   }, [isDraggingDivider, setMessageListWidth]);
 
-  useKeyboardShortcuts({ onCommandPalette: toggleCommandPalette, onShortcutSheet: toggleShortcutSheet });
+  const settingsOpen = useUIStore(s => s.settingsOpen);
+  useKeyboardShortcuts({ onCommandPalette: toggleCommandPalette, onShortcutSheet: toggleShortcutSheet,
+    onToggleSidebar: toggleNav, blocked: commandPaletteOpen || showShortcutSheet || settingsOpen || showingAddAccount || drawer, chatOnly: panes.chatOnly });
 
   // Single funnel for every `mailto:` source: OS-default-handler opens (warm and
   // cold), the Rust on_navigation emit, and in-app email-iframe link clicks.
@@ -225,6 +275,17 @@ export default function AppLayout() {
       await surfaceMainWindow("send-proposal link");
       useMailStore.getState().setSpecialView("scheduled");
       if (id) requestProposalFocus(id);
+      return;
+    }
+    const original = /^cxmail:\/\/message\/([1-9]\d{0,18}\/[a-f0-9]{64})$/.exec(url);
+    if (original) {
+      await surfaceMainWindow("message link");
+      try {
+        const [account, folder, uid, subject] = await api.messages.resolveLink(original[1]);
+        openMessageWindow(account,folder,uid,subject);
+      } catch {
+        useUIStore.getState().addToast({type:"error", message:"This message is no longer available on this Mac."});
+      }
       return;
     }
     if (url && /^cxmail:/i.test(url)) {
@@ -369,14 +430,14 @@ export default function AppLayout() {
         // A due send just fired → the pending count dropped; refresh the badge.
         window.dispatchEvent(new CustomEvent("cxmail:scheduled-changed"));
       });
-      const u3 = await listen<{ id: number; to_email: string; subject: string | null }[]>("followup-reminder-fired", (event) => {
+      const u3 = await listen<{ id: number; to_email: string; subject: string | null; promise?: boolean }[]>("followup-reminder-fired", (event) => {
         const fired = event.payload;
         if (fired.length > 0) {
           const first = fired[0];
           // Show notification via Notification API
           if (Notification.permission === "granted") {
-            new Notification("Follow-up Reminder", {
-              body: `No reply received for: ${first.subject || "your message"} (to ${first.to_email})`,
+            new Notification(first.promise ? "Personal reminder" : "Follow-up Reminder", {
+              body: first.promise ? "A promise in your mail briefing is due." : `No reply received for: ${first.subject || "your message"} (to ${first.to_email})`,
             });
           }
         }
@@ -469,7 +530,7 @@ export default function AppLayout() {
             const opened = await openDraftForEdit(env.account_id, env.folder, env.uid);
             if (!opened) {
               useUIStore.getState().addToast({
-                message: "Couldn't open the draft Claude asked for",
+                message: "Couldn't open the draft requested in Chat",
                 type: "error",
                 duration: 4000,
               });
@@ -559,9 +620,16 @@ export default function AppLayout() {
         data-tauri-drag-region="deep"
         className="flex h-8 shrink-0 items-center justify-between border-b border-border-subtle bg-base pl-20 pr-3"
       >
-        <span className="text-xs font-medium text-content-muted">
-          CXMail
-        </span>
+        <div className="flex items-center gap-2 text-xs font-medium text-content-muted">
+          <button title="Toggle sidebar" aria-label="Toggle sidebar" className="rounded p-1 hover:bg-surface" onClick={toggleNav}>
+            <PanelLeft className="h-3.5 w-3.5" />
+          </button>
+          {panes.chatOnly || (!panes.split && !fullView && selected && !browsing) ?
+            <button className="flex items-center gap-1 text-accent" onClick={() => {
+              if (panes.chatOnly) useChatStore.getState().setOpen(false);
+              else setBrowsing(true);
+            }}><ChevronLeft className="h-3.5 w-3.5" />{panes.chatOnly ? "Mail" : "Messages"}</button> : "CXMail"}
+        </div>
         <div className="flex items-center gap-1">
           <button
             onClick={() => openWindow({ type: "compose", title: "New Message", props: { mode: "new" } })}
@@ -574,10 +642,10 @@ export default function AppLayout() {
           <button
             onClick={() => useChatStore.getState().toggle()}
             className="flex items-center gap-1.5 rounded-md px-2 py-0.5 text-xs text-content-secondary transition-colors hover:bg-surface hover:text-content"
-            title="Chat with Claude (Cmd+L)"
+            title="Chat (Cmd+L)"
           >
             <Sparkles className="h-3.5 w-3.5" />
-            Claude
+            Chat
           </button>
           {/* Needs no drag opt-out: `isDragRegion`'s clickable-element check
               already excludes BUTTON. See gotcha #51. */}
@@ -593,16 +661,12 @@ export default function AppLayout() {
       </div>
 
       {/* Main content */}
-      <div className="flex flex-1 overflow-hidden">
-        {/* Sidebar */}
-        {!sidebarCollapsed && (
-          <div
-            className="shrink-0 border-r border-border-subtle"
-            style={{ width: sidebarWidth }}
-          >
-            <Sidebar />
-          </div>
-        )}
+      <div className="relative flex flex-1 overflow-hidden">
+        {drawer && <button className="absolute inset-0 z-30 bg-overlay" aria-label="Close sidebar" onClick={() => setDrawer(false)} />}
+        <div className={drawer ? "absolute inset-y-0 left-0 z-40 bg-base-solid shadow-xl" : "shrink-0 border-r border-border-subtle"}
+          style={{ width: sidebarWidth, display: drawer || (!sidebarCollapsed && panes.dockSidebar) ? undefined : "none" }}>
+          <Sidebar />
+        </div>
 
         {specialView === "campaigns" ? (
           <CampaignsView />
@@ -619,7 +683,7 @@ export default function AppLayout() {
             {/* Message list */}
             <div
               className={`flex shrink-0 flex-col overflow-hidden bg-base ${isDraggingDivider ? "pointer-events-none select-none" : ""}`}
-              style={{ width: messageListWidth }}
+              style={{ width: panes.split ? panes.listWidth : undefined, flex: panes.split ? undefined : 1, display: panes.showList ? undefined : "none" }}
             >
               <SearchBar />
               <MessageList />
@@ -627,6 +691,7 @@ export default function AppLayout() {
 
             {/* Draggable divider */}
             <div
+              style={{ display: panes.split ? undefined : "none" }}
               onMouseDown={handleDividerMouseDown}
               className={`w-[3px] shrink-0 cursor-col-resize transition-colors hover:bg-accent ${isDraggingDivider ? "bg-accent" : "bg-surface"}`}
             />
@@ -635,13 +700,13 @@ export default function AppLayout() {
                 below the iframe's intrinsic content width — without it, a wide
                 email body pushes the pane past its allocated flex space and the
                 parent's overflow-hidden clips text on the right edge. */}
-            <div className={`flex min-w-0 flex-1 flex-col bg-base ${isDraggingDivider ? "pointer-events-none select-none" : ""}`}>
+            <div style={{ display: panes.showReader ? undefined : "none" }} className={`flex min-w-0 flex-1 flex-col bg-base ${isDraggingDivider ? "pointer-events-none select-none" : ""}`}>
               <ReadingPane />
             </div>
           </>
         )}
 
-        {/* Chat with Claude — a pane on the right edge; renders nothing while
+        {/* Chat — a pane on the right edge; renders nothing while
             closed but stays mounted so a running turn keeps its events. */}
         <ChatPanel />
       </div>
@@ -676,6 +741,8 @@ export default function AppLayout() {
           key={composeNonce}
           onClose={() => setComposing(false)}
           onPopOut={handleComposePopOut}
+          accountId={composePrefill?.recovery?.accountId}
+          recovered={composePrefill?.recovery?.email}
           defaultTo={composePrefill?.to}
           defaultCc={composePrefill?.cc}
           defaultBcc={composePrefill?.bcc}

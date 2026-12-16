@@ -1,4 +1,4 @@
-import { useState, useCallback, useEffect } from "react";
+import { useState, useCallback, useLayoutEffect, useRef } from "react";
 import { api } from "@/lib/tauri";
 import { MessageSquare, Loader2, RefreshCw } from "lucide-react";
 
@@ -11,29 +11,35 @@ interface SmartRepliesProps {
   onSelectReply: (text: string) => void;
 }
 
-export default function SmartReplies({ accountId, folder, uid, onSelectReply }: SmartRepliesProps) {
-  const cacheKey = `${accountId}:${folder}:${uid}`;
+// A new selection gets fresh state during render, before any effect can
+// run. An old async completion can never populate the next message's UI.
+export default function SmartReplies(props: SmartRepliesProps) {
+  const identity = JSON.stringify([props.accountId, props.folder, props.uid]);
+  return <MessageSmartReplies key={identity} {...props} />;
+}
+
+function MessageSmartReplies({ accountId, folder, uid, onSelectReply }: SmartRepliesProps) {
+  const cacheKey = JSON.stringify([accountId, folder, uid]);
   const [replies, setReplies] = useState<string[]>(() => replyCache.get(cacheKey) ?? []);
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [dismissed, setDismissed] = useState(false);
 
-  // Restore from cache on message change
-  useEffect(() => {
-    setReplies(replyCache.get(cacheKey) ?? []);
-    setIsLoading(false);
-    setError(null);
-    setDismissed(false);
-  }, [cacheKey]);
+  // The cache outlives the component. A late regeneration must not
+  // overwrite a newer result after leaving and reopening this message.
+  const generation = useRef(0);
+  useLayoutEffect(() => () => { generation.current++; }, []);
 
   const fetchReplies = useCallback(async () => {
+    const request = ++generation.current;
     setIsLoading(true);
     setError(null);
     try {
       const result = await api.ai.smartReplies(accountId, folder, uid);
+      if (generation.current !== request) return;
       setReplies(result.replies);
       replyCache.set(cacheKey, result.replies);
     } catch (e) {
+      if (generation.current !== request) return;
       const msg = String(e);
       if (msg.includes("API key not configured")) {
         setError("AI features need a configured provider. Use AI settings beside Summarize.");
@@ -41,11 +47,9 @@ export default function SmartReplies({ accountId, folder, uid, onSelectReply }: 
         setError(msg);
       }
     } finally {
-      setIsLoading(false);
+      if (generation.current === request) setIsLoading(false);
     }
   }, [accountId, folder, uid, cacheKey]);
-
-  if (dismissed) return null;
 
   // Show suggestion chips
   if (replies.length > 0) {

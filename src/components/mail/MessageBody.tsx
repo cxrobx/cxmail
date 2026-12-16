@@ -15,6 +15,7 @@ interface Props {
 
 /** HTML and plain-text mail share the same feedback actions and email identity. */
 export default function MessageBody({ detail, accountId, folder, html }: Props) {
+  const [mono, setMono] = useState(false);
   const plainRoot = useRef<HTMLPreElement>(null);
   const [selection, setSelection] = useState<FeedbackSelection | null>(null);
   const frozen = useRef(false);
@@ -50,8 +51,11 @@ export default function MessageBody({ detail, accountId, folder, html }: Props) 
   const bodyHtml = html ?? detail.sanitized_html;
   if (bodyHtml) return <EmailFrame key={`${accountId}|${folder}|${detail.uid}`} html={bodyHtml} senderEmail={detail.from_email} messageRef={accountId && folder ? { accountId, folder, uid: detail.uid } : undefined} feedback={feedback} />;
   return <>
+    <div className="mx-auto w-full max-w-[70ch] px-5 py-4">
     <pre ref={plainRoot} onMouseUp={updateSelection} onKeyUp={(event) => { if (event.key !== "Escape") updateSelection(); }}
-      className="whitespace-pre-wrap p-4 text-sm text-content-secondary">{detail.plain_text}</pre>
+      className={mono ? "overflow-x-auto whitespace-pre font-mono text-sm text-content" : "whitespace-pre-wrap break-words font-sans text-[15px] leading-[1.58] text-content"}>{detail.plain_text}</pre>
+    <button aria-pressed={mono} onClick={() => setMono(!mono)} className="mt-4 rounded py-1 text-xs text-content-muted hover:text-accent">{mono ? "Reading font" : "Monospace"}</button>
+    </div>
     {selection && feedback && <SelectionFeedback mode="readonly" selection={selection} onClose={close}
       onInteract={() => { frozen.current = true; }} onAsk={feedback.onAsk} wouldReplaceChat={feedback.wouldReplaceChat} />}
   </>;

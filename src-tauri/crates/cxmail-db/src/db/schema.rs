@@ -1,7 +1,7 @@
 use chrono::{DateTime, FixedOffset, Utc};
 use rusqlite::{Connection, Result};
 
-const CURRENT_VERSION: i32 = 74;
+const CURRENT_VERSION: i32 = 77;
 
 /// Initialize the database, creating tables if needed and running migrations.
 pub fn initialize(conn: &Connection) -> Result<()> {
@@ -259,6 +259,31 @@ pub fn initialize(conn: &Connection) -> Result<()> {
 
     if version < 74 {
         super::campaigns::studio::migrate(conn)?;
+    }
+    if version < 75 {
+        super::pending_flags::create_tables(conn)?;
+        if table_has_column(conn, "scheduled_emails", "send_at")?
+            && !table_has_column(conn, "scheduled_emails", "claimed_at")?
+        {
+            conn.execute_batch("ALTER TABLE scheduled_emails ADD COLUMN claimed_at INTEGER;")?;
+        }
+        super::voice_profiles_recipient::create_preferences(conn)?;
+        if table_has_column(conn, "attachments", "message_uid")?
+            && !table_has_column(conn, "attachments", "content_sha256")?
+        {
+            conn.execute_batch("ALTER TABLE attachments ADD COLUMN content_sha256 TEXT;")?;
+        }
+    }
+    if version < 76 {
+        super::rules::history::create_tables(conn)?;
+        if table_has_column(conn, "campaign_sends", "rendered_subject")?
+            && !table_has_column(conn, "campaign_sends", "rendered_body_plain")?
+        {
+            conn.execute_batch("ALTER TABLE campaign_sends ADD COLUMN rendered_body_plain TEXT;")?;
+        }
+    }
+    if version < 77 {
+        super::needs_you::feedback::create_tables(conn)?;
     }
     set_schema_version(conn, CURRENT_VERSION)?;
     Ok(())

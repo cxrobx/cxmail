@@ -15,7 +15,7 @@ static LAST_NOTIFIED: AtomicU64 = AtomicU64::new(0);
 pub struct NewMailInfo {
     pub account_id: String,
     /// The folder the message landed in. Carried because the notification's
-    /// "Open in Claude" action needs the full `(account_id, folder, uid)`
+    /// "Open in Session" action needs the full `(account_id, folder, uid)`
     /// triple — `account_id` + `uid` alone cannot address a message.
     pub folder: String,
     pub uid: u32,

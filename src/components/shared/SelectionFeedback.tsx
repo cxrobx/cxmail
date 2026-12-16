@@ -116,7 +116,7 @@ export default function SelectionFeedback(props: Props) {
     }
   }
 
-  /** Received mail: every action is a question for the Claude chat. */
+  /** Received mail: every action is a question for Chat. */
   function ask(note: string, replaceConfirmed = false) {
     if (props.mode !== "readonly" || !note.trim() || inFlight.current) return;
     props.onInteract?.();
@@ -158,13 +158,13 @@ export default function SelectionFeedback(props: Props) {
     event.preventDefault();
   };
   const expanded = focused || busy || confirming || error !== null || result !== null;
-  // Free text on someone's email goes to the Claude chat; everything else runs
-  // on the configured AI provider, which need not be Claude.
-  const asksClaude = props.mode === "readonly";
-  const fieldLabel = asksClaude ? "Ask Claude about this passage" : "Describe the change";
+  // Free text on someone's email goes to Chat; everything else runs
+  // on the configured AI provider, which can use a different model.
+  const asksChat = props.mode === "readonly";
+  const fieldLabel = asksChat ? "Ask about this passage in Chat" : "Describe the change";
   const placeholder = expanded
-    ? (asksClaude ? "Ask Claude about this passage…" : "Change it how? e.g. more direct")
-    : (asksClaude ? "Ask Claude…" : "Change…");
+    ? (asksChat ? "Ask about this passage in Chat…" : "Change it how? e.g. more direct")
+    : (asksChat ? "Ask in Chat…" : "Change…");
   const chipClass = "rounded-full border border-border-subtle bg-surface px-2.5 py-0.5 text-xs text-content-secondary hover:bg-elevated hover:text-content disabled:opacity-50";
 
   return createPortal(

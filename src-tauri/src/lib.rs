@@ -6,6 +6,8 @@ mod commands;
 #[cfg(target_os = "macos")]
 pub mod dock_menu_macos;
 pub mod glass_macos;
+pub mod delivery;
+mod delivery_cleanup;
 pub mod draft_watch;
 pub mod idle;
 pub mod launchd;
@@ -31,7 +33,6 @@ pub use cxmail_mcp::send_proposals as mcp_send_proposals;
 pub use commands::chat::{run_remote_chat, ChatSeed};
 pub use commands::intelligence::{answer_mail, proposed_reply};
 
-use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
@@ -74,7 +75,6 @@ pub struct AppState {
     /// Database path used to open short-lived read-only connections on demand.
     /// This avoids serializing all UI reads through a single mutexed connection.
     pub db_path: PathBuf,
-    pub pending_sends: Mutex<HashMap<String, tokio::sync::oneshot::Sender<()>>>,
     /// Set while a `sync_all_inboxes` is running. Both the frontend-triggered
     /// IPC and the backend periodic safety-net sync check this to avoid
     /// racing each other. Use compare_exchange/swap for atomic claiming.
@@ -191,6 +191,8 @@ pub fn run() {
             commands::messages::fetch_message_body,
             commands::messages::get_cached_message_body,
             commands::messages::sync_folder,
+            commands::flags::pending_flag_count,
+            commands::flags::retry_pending_flags,
             commands::messages::mark_as_read,
             commands::messages::mark_as_unread,
             commands::messages::fetch_unified_inbox,
@@ -209,13 +211,18 @@ pub fn run() {
             commands::messages::get_thread,
             commands::messages::get_thread_uids_in_folder,
             commands::messages::search_contacts,
+            commands::correspondence::recent_correspondents,
+            commands::correspondence::message_link,
+            commands::correspondence::resolve_message_link,
             commands::compose::send_email,
             commands::compose::save_draft,
             commands::compose::resolve_draft_link,
             commands::compose::edit_draft,
             draft_watch::draft_watch_start,
             draft_watch::draft_watch_stop,
-            commands::compose::download_attachment,
+            commands::attachments::download_attachment,
+            commands::attachments::inspect_attachment,
+            commands::attachments::attachment_history,
             commands::compose::fetch_outgoing_attachments,
             commands::compose::cancel_send,
             commands::snooze::snooze_message,
@@ -223,7 +230,15 @@ pub fn run() {
             commands::snooze::list_snoozed_messages,
             commands::schedule::schedule_send,
             commands::schedule::list_scheduled,
+            commands::schedule::save_conflict_copy,
+            commands::schedule::outbox_summary,
+            commands::schedule::find_sent_copy,
+            commands::companion::list_companion_schedules,
+            commands::companion::cancel_companion_schedule,
+            commands::schedule::recover_send,
+            commands::schedule::dismiss_delivery,
             commands::schedule::cancel_scheduled,
+            commands::schedule::send_scheduled_now,
             commands::schedule::edit_scheduled,
             commands::schedule::list_send_proposals,
             commands::schedule::approve_send_proposal,
@@ -261,8 +276,15 @@ pub fn run() {
             commands::zoom::clear_zoom_credentials,
             commands::zoom::test_zoom_connection,
             commands::needs_you::list_needs_you,
+            commands::needs_you::mark_needs_you,
+            commands::needs_you::restore_needs_you_mark,
+            commands::needs_you::needs_you_history,
+            commands::needs_you::decide_needs_you_rule,
             commands::needs_you::dismiss_needs_you,
             commands::needs_you::dismiss_needs_you_group,
+            commands::needs_you::restore_needs_you_group,
+            commands::needs_you::track_personal_promise,
+            commands::needs_you::restore_personal_promise,
             commands::nudges::list_nudges,
             commands::nudges::dismiss_nudge,
             commands::license::get_license_status,
@@ -279,6 +301,7 @@ pub fn run() {
             commands::ai::ai_get_voice_profile_status,
             commands::ai::ai_log_reply_edit,
             commands::ai::ai_get_recipient_profile,
+            commands::voice_controls::writing_voice,
             commands::ai::ai_refresh_recipient_profile,
             commands::ai::ai_generate_compose,
             commands::ai::ai_list_archetypes,
@@ -320,6 +343,11 @@ pub fn run() {
             commands::templates::update_template,
             commands::templates::delete_template,
             commands::rules::list_mail_rules,
+            commands::rules::personal_rules,
+            commands::rules::preview_personal_rule,
+            commands::rules::activate_personal_rule,
+            commands::rules::dismiss_personal_rule,
+            commands::rules::undo_personal_rule,
             commands::rules::create_mail_rule,
             commands::rules::update_mail_rule,
             commands::rules::delete_mail_rule,
@@ -329,6 +357,7 @@ pub fn run() {
             commands::calendar::list_upcoming_events,
             commands::calendar::list_calendar_events_in_range,
             commands::calendar::dismiss_calendar_event,
+            commands::availability::calendar_busy_intervals,
             commands::calendar::list_google_calendars,
             commands::calendar::create_google_calendar_event,
             commands::calendar::update_google_calendar_event,
@@ -338,6 +367,7 @@ pub fn run() {
             commands::calendar::resolve_google_calendar_conflict,
             commands::campaigns::list_campaigns,
             commands::campaigns::get_campaign_detail,
+            commands::campaigns::campaign_reply_context,
             commands::campaigns::stage_campaign_experiment,
             commands::campaigns::campaign_plan_file,
             commands::campaigns::record_campaign_outcome,
@@ -552,7 +582,6 @@ pub fn run() {
             app.manage(AppState {
                 db: std::sync::Arc::new(Mutex::new(conn)),
                 db_path: db_path.clone(),
-                pending_sends: Mutex::new(HashMap::new()),
                 sync_in_flight: AtomicBool::new(false),
                 last_sync_finished: Mutex::new(None),
             });
@@ -992,6 +1021,9 @@ pub fn run() {
                         continue;
                     };
 
+                    if db::pending_flags::count(&state.db.safe_lock()).unwrap_or(0) > 0 {
+                        commands::flags::kick(state.db.clone());
+                    }
                     // 1. Process due snooze wake-ups
                     let due_snoozes = {
                         let conn = state.db.safe_lock();
@@ -1037,87 +1069,22 @@ pub fn run() {
                     // 2. Process due scheduled sends
                     let due_sends = {
                         let conn = state.db.safe_lock();
-                        db::scheduled::list_due(&conn).unwrap_or_default()
+                        match db::scheduled::list_due(&conn) {
+                            Ok(rows) => {
+                                // The phone can distinguish a reachable Remote
+                                // service from an active desktop sender.
+                                let _ = std::fs::write(state.db_path.with_extension("db.active"), []);
+                                rows
+                            }
+                            Err(_) => {
+                                log::warn!("Could not check scheduled mail");
+                                Vec::new()
+                            }
+                        }
                     };
                     for scheduled in &due_sends {
-                        let email_result: Result<email::smtp::OutgoingEmail, _> =
-                            serde_json::from_str(&scheduled.email_json);
-                        let mut email = match email_result {
-                            Ok(e) => e,
-                            Err(_) => {
-                                let conn = state.db.safe_lock();
-                                if let Err(e) = db::scheduled::update_status(
-                                    &conn,
-                                    scheduled.id,
-                                    "failed",
-                                    Some("Invalid email data"),
-                                ) {
-                                    log::error!("Failed to update scheduled email {} status to failed: {e}", scheduled.id);
-                                }
-                                continue;
-                            }
-                        };
-
-                        let account = {
-                            let conn = state.db.safe_lock();
-                            db::accounts::get_by_id(&conn, &scheduled.account_id)
-                                .ok()
-                                .flatten()
-                        };
-
-                        match account {
-                            Some(account) => {
-                                // Per-account tracking gate evaluated at fire time, so
-                                // disabling an account after scheduling suppresses the pixel.
-                                commands::compose::maybe_inject_tracking_pixel(
-                                    &state.db, &account, &mut email,
-                                )
-                                .await;
-                                match email::smtp::send_email(&account, &email).await {
-                                    Ok(_msg_id) => {
-                                        let conn = state.db.safe_lock();
-                                        if let Err(e) = db::scheduled::update_status(
-                                            &conn,
-                                            scheduled.id,
-                                            "sent",
-                                            None,
-                                        ) {
-                                            log::error!("Failed to update scheduled email {} status to sent: {e}", scheduled.id);
-                                        }
-                                        log::info!(
-                                            "Scheduled email {} sent successfully",
-                                            scheduled.id
-                                        );
-                                    }
-                                    Err(e) => {
-                                        let conn = state.db.safe_lock();
-                                        if let Err(db_err) = db::scheduled::update_status(
-                                            &conn,
-                                            scheduled.id,
-                                            "failed",
-                                            Some(&e.to_string()),
-                                        ) {
-                                            log::error!("Failed to update scheduled email {} status to failed: {db_err}", scheduled.id);
-                                        }
-                                        log::error!(
-                                            "Scheduled email {} failed: {}",
-                                            scheduled.id,
-                                            e
-                                        );
-                                    }
-                                }
-                            }
-                            None => {
-                                let conn = state.db.safe_lock();
-                                if let Err(e) = db::scheduled::update_status(
-                                    &conn,
-                                    scheduled.id,
-                                    "failed",
-                                    Some("Account not found"),
-                                ) {
-                                    log::error!("Failed to update scheduled email {} status to failed: {e}", scheduled.id);
-                                }
-                            }
+                        if let Err(e) = delivery::deliver_scheduled(&state.db, scheduled, true).await {
+                            log::error!("Scheduled email {} failed: {e}", scheduled.id);
                         }
                     }
                     if !due_sends.is_empty() {
@@ -1143,30 +1110,15 @@ pub fn run() {
                     };
                     let mut fired_subjects: Vec<serde_json::Value> = Vec::new();
                     for reminder in &due_followups {
-                        let reply_exists = {
-                            let conn = state.db.safe_lock();
-                            db::followup::check_reply_exists(
-                                &conn,
-                                &reminder.sent_message_id,
-                                &reminder.sender_email,
-                            )
-                            .unwrap_or(false)
-                        };
-
-                        let conn = state.db.safe_lock();
-                        if reply_exists {
-                            if let Err(e) = db::followup::update_status(&conn, reminder.id, "auto-cancelled") {
-                                log::error!("Failed to auto-cancel follow-up reminder {}: {e}", reminder.id);
-                            }
-                        } else {
-                            if let Err(e) = db::followup::update_status(&conn, reminder.id, "fired") {
-                                log::error!("Failed to update follow-up reminder {} to fired: {e}", reminder.id);
-                            }
-                            fired_subjects.push(serde_json::json!({
+                        match db::followup::fire_if_pending(&state.db.safe_lock(), reminder.id) {
+                            Ok(true) => fired_subjects.push(serde_json::json!({
                                 "id": reminder.id,
                                 "to_email": reminder.to_email,
                                 "subject": reminder.subject,
-                            }));
+                                "promise": reminder.sent_message_id.starts_with("cxmail:promise:"),
+                            })),
+                            Ok(false) => (),
+                            Err(e) => log::error!("Could not claim due reminder: {e}"),
                         }
                     }
                     if !fired_subjects.is_empty() {

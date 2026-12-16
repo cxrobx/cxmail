@@ -1162,8 +1162,8 @@ pub fn insert_attachments(
 
     if !attachments.is_empty() {
         let mut stmt = conn.prepare(
-            "INSERT INTO attachments (account_id, folder_name, message_uid, filename, content_type, size_bytes, content_id, is_inline)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            "INSERT INTO attachments (account_id, folder_name, message_uid, filename, content_type, size_bytes, content_id, is_inline, content_sha256)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
         )?;
         for att in attachments {
             stmt.execute(params![
@@ -1175,6 +1175,7 @@ pub fn insert_attachments(
                 att.size_bytes as i64,
                 att.content_id,
                 att.is_inline as i32,
+                att.content_sha256,
             ])?;
         }
     }
@@ -1202,7 +1203,7 @@ pub fn get_attachments(
     uid: u32,
 ) -> Result<Vec<cxmail_core::mail::text::AttachmentMeta>, AppError> {
     let mut stmt = conn.prepare(
-        "SELECT filename, content_type, size_bytes, content_id, is_inline FROM attachments
+        "SELECT filename, content_type, size_bytes, content_id, is_inline, content_sha256 FROM attachments
          WHERE account_id = ?1 AND folder_name = ?2 AND message_uid = ?3
          ORDER BY id",
     )?;
@@ -1214,6 +1215,7 @@ pub fn get_attachments(
                 size_bytes: row.get::<_, i64>(2).unwrap_or(0) as u64,
                 content_id: row.get(3)?,
                 is_inline: row.get::<_, i32>(4).unwrap_or(0) != 0,
+                content_sha256: row.get(5)?,
             })
         })?
         .collect::<Result<Vec<_>, _>>()?;

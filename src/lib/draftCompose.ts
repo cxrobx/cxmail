@@ -1,3 +1,5 @@
+import { useUIStore } from "@/stores/uiStore";
+import { plainBodyToComposeHtml } from "@/lib/mailto";
 import type { MessageDetail, OutgoingAttachment } from "@/types/email";
 import { api } from "@/lib/tauri";
 import { draftWindowKey, useWindowStore } from "@/stores/windowStore";
@@ -35,7 +37,7 @@ export function buildDraftComposeProps(
     // re-saving the draft rebuilds the MIME and drops the Bcc.
     defaultBcc: detail.bcc_list.map((a) => a.email),
     defaultSubject: detail.subject || "",
-    defaultBody: detail.sanitized_html || "",
+    defaultBody: detail.sanitized_html || (detail.plain_text ? plainBodyToComposeHtml(detail.plain_text) : ""),
     // The draft's OWN threading headers, passed through verbatim — NOT
     // recomputed from the parent the way ReadingPane's reply path does it.
     // The draft already carries the correct values; recomputing here would
@@ -92,12 +94,7 @@ export function openDraftForEdit(accountId: string, folder: string, uid: number)
       // preserved on re-save/send: the draft MIME carries only metadata, and
       // without the bytes, editing the draft silently drops the files (gotcha
       // #25). Skip the IMAP round-trip when there are only inline (cid:) images.
-      const defaultAttachments = detail.attachments.some((a) => !a.is_inline)
-        ? await api.compose.fetchOutgoingAttachments(accountId, folder, uid).catch((e) => {
-            console.error("Failed to load draft attachments (opening without them):", e);
-            return [] as OutgoingAttachment[];
-          })
-        : [];
+      const defaultAttachments = await draftFiles(detail, accountId, folder, uid);
       return useWindowStore.getState().openWindow({
         type: "compose",
         title: detail.subject || "Draft",
@@ -107,6 +104,7 @@ export function openDraftForEdit(accountId: string, folder: string, uid: number)
     } catch (e) {
       // "The draft wouldn't open" is a bug report with no detail unless this
       // reaches CXMail.log — the console is invisible in release builds.
+      useUIStore.getState().addToast({type:"error",message:"Couldn’t open the full draft and its files. The saved draft is unchanged."});
       console.error("Failed to open draft for editing:", e);
       void api.system.logClientError("draft-open", `${folder}/${uid}: ${String(e)}`);
       return null;
@@ -116,4 +114,12 @@ export function openDraftForEdit(accountId: string, folder: string, uid: number)
   })();
   opening.set(key, task);
   return task;
+}
+
+export async function draftFiles(detail: MessageDetail, accountId: string, folder: string, uid: number) {
+  const count = detail.attachments?.filter(a => !a.is_inline).length ?? 0;
+  if (!count) return [];
+  const files = await api.compose.fetchOutgoingAttachments(accountId,folder,uid);
+  if (files.length !== count) throw new Error("Some draft attachments are unavailable.");
+  return files;
 }

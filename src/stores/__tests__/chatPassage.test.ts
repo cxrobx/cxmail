@@ -21,7 +21,7 @@ it("loads the selected email before sending the quoted passage and note", async 
 it("does not send into a fresh unseeded chat when email-context startup fails", async () => {
   vi.spyOn(api.chat, "start").mockRejectedValue(new Error("Launch failed"));
   const send = vi.spyOn(api.chat, "send");
-  await expect(useChatStore.getState().askAboutPassage(seed, "Passage", "Note")).rejects.toThrow("Couldn't start Claude");
+  await expect(useChatStore.getState().askAboutPassage(seed, "Passage", "Note")).rejects.toThrow("Couldn't start Chat");
   expect(send).not.toHaveBeenCalled();
   expect(useChatStore.getState().items[0]).toMatchObject({ kind: "notice", tone: "error" });
 });
@@ -37,7 +37,7 @@ it("follows up in a live chat about the same email instead of starting over", as
   expect(useChatStore.getState().items.map((i) => i.kind)).toEqual(["user", "user"]);
 });
 
-it("refuses rather than silently drops a follow-up while Claude is answering", async () => {
+it("refuses rather than silently drops a follow-up while Chat is answering", async () => {
   useChatStore.setState({ alive: true, busy: true, gen: 3, seed: { ...seed } });
   const send = vi.spyOn(api.chat, "send");
   await expect(useChatStore.getState().askAboutPassage(seed, "Passage", "Note")).rejects.toThrow("still answering");

@@ -112,7 +112,7 @@ export function applyChatEvent(t: ChatTranscript, ev: ChatEvent): ChatTranscript
               {
                 kind: "notice",
                 id: nextId("n"),
-                text: `Claude stopped unexpectedly (exit ${ev.code}).${tail ? `\n${tail}` : ""}`,
+                text: `Chat stopped unexpectedly (exit ${ev.code}).${tail ? `\n${tail}` : ""}`,
                 tone: "error",
               },
             ]
@@ -125,9 +125,9 @@ export function applyChatEvent(t: ChatTranscript, ev: ChatEvent): ChatTranscript
 function turnErrorText(subtype: string): string {
   switch (subtype) {
     case "error_max_turns":
-      return "Claude hit its turn limit for this message.";
+      return "Chat hit its turn limit for this message.";
     case "error_during_execution":
-      return "Claude hit an error mid-turn. The conversation is still open.";
+      return "Chat hit an error mid-turn. The conversation is still open.";
     default:
       return `The turn ended with an error (${subtype}).`;
   }

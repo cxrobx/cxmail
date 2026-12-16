@@ -43,7 +43,7 @@ function repoKeyOf(repo: ClaudeRepo): ClaudeRepoKey | null {
 }
 
 /**
- * Where "Open in Claude" lands, per correspondent / group / account.
+ * Where "Open in Session" lands, per correspondent / group / account.
  *
  * The panel mirrors the resolution order top to bottom — contacts first,
  * default last — so the list reads as the precedence it actually implements.
@@ -131,10 +131,9 @@ export default function ClaudeRepoSettings({ onClose }: Props) {
     <Shell onClose={onClose}>
       <div className="flex-1 overflow-auto px-4 py-3">
         <p className="mb-4 text-xs leading-relaxed text-content-muted">
-          "Open in Claude" starts a session in the repo an email belongs to, so Claude arrives
-          with that project's <code className="text-content-secondary">CLAUDE.md</code> and code.
-          The first match wins, top to bottom; anything unmatched opens in a scratch folder with
-          just the email.
+          Link email addresses, groups or accounts to project folders. Chat can read these
+          folders, and Open in Session starts in the first matching folder below.
+          Unmatched messages use a scratch folder.
         </p>
 
         <Section
@@ -249,7 +248,7 @@ function Shell({ children, onClose }: { children: React.ReactNode; onClose: () =
         <div className="flex shrink-0 items-center justify-between border-b border-border-subtle bg-surface px-4 py-3">
           <div className="flex items-center gap-2">
             <Terminal className="h-4 w-4 text-content-secondary" />
-            <h2 className="text-sm font-medium text-content">Open in Claude — repos</h2>
+            <h2 className="text-sm font-medium text-content">Chat project folders</h2>
           </div>
           <button
             onClick={onClose}

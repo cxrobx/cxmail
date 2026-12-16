@@ -464,6 +464,7 @@ export default function CampaignsView() {
 
   const handleOpenReplyThread = (r: CampaignRecipient) => {
     if (r.reply_account_id && r.reply_folder_name && r.reply_message_uid) {
+      useMailStore.getState().setSpecialView(null);
       openCalendarMessage(r.reply_message_uid, r.reply_account_id, r.reply_folder_name);
     }
   };
@@ -608,7 +609,7 @@ export default function CampaignsView() {
               </p>
               <p className="mt-1 text-[11px] leading-relaxed text-content-muted">
                 Enable a dedicated campaign sender account and postal address in Settings,
-                then prepare a draft via Claude MCP and approve it here.
+                then ask Chat to prepare a draft and approve it here.
               </p>
               <button
                 type="button"

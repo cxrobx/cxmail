@@ -1,3 +1,6 @@
+import { captureReview } from "@/lib/threadReview";
+import { useMailPreferences } from "@/stores/mailPreferences";
+import { useVirtualRow } from "@/hooks/useVisibleRows";
 import { useEffect, useState, useRef, useCallback, useMemo } from "react";
 import { useMailStore } from "@/stores/mailStore";
 import { useWindowStore } from "@/stores/windowStore";
@@ -15,8 +18,7 @@ import ThreadMessageCard from "./ThreadMessageCard";
 import type { MessageDetail, MessageSummary, OutgoingEmail, SavedDraftRef } from "@/types/email";
 import { Mail, Reply, ReplyAll, Forward, Clock, MailMinus, MailX, CheckSquare, Trash2, Archive } from "lucide-react";
 import SnoozePopover from "./SnoozePopover";
-import AISummary from "./AISummary";
-import SmartReplies from "./SmartReplies";
+import ReaderContext from "./ReaderContext";
 import ReplySuggestionCard from "./ReplySuggestionCard";
 import CalendarEventCard from "./CalendarEventCard";
 import RecipientLines from "./RecipientLines";
@@ -54,7 +56,9 @@ export default function ReadingPane() {
   const openWindow = useWindowStore((s) => s.openWindow);
   const accounts = useAccountStore((s) => s.accounts);
   const { handleUnsubscribeResult, addToast } = useUnsubscribe();
-  const [detail, setDetail] = useState<MessageDetail | null>(null);
+  const [loaded, setLoaded] = useState<{key: BodyKey; value: MessageDetail} | null>(null);
+  const [retry, setRetry] = useState(0);
+  const [tools, setTools] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // Send-as alias addresses for the receiving account, used (alongside the
@@ -89,6 +93,12 @@ export default function ReadingPane() {
   // live in Sent/Drafts/etc.) wins over the view-derived fallback. Without this
   // a non-INBOX search hit gets fetched from INBOX → "Message UID N not found".
   const resolvedFolder = selectedMessageFolder ?? (needsMessageLookup ? "INBOX" : selectedFolder);
+
+  const key = resolvedAccountId && resolvedFolder && selectedMessageUid
+    ? bodyKey(resolvedAccountId, resolvedFolder, selectedMessageUid) : null;
+  const detail = loaded && loaded.key === key ? loaded.value : null;
+  const readerMode = useMailPreferences(s=>s.reader);
+  useEffect(() => setTools(readerMode==="expanded"), [key,readerMode]);
 
   // The receiving account's own address — the primary self-filter for reply-all
   // Cc. May be undefined briefly before accounts load; guarded at use.
@@ -127,7 +137,7 @@ export default function ReadingPane() {
 
   useEffect(() => {
     if (!resolvedAccountId || !resolvedFolder || !selectedMessageUid) {
-      setDetail(null);
+      setLoaded(null);
       return;
     }
 
@@ -142,50 +152,35 @@ export default function ReadingPane() {
       // error left over from a prior selection so the cached card renders
       // immediately instead of inheriting a spinner or error screen.
       const cached = bodyCache.get(key);
-      if (cached) {
-        setDetail(cached);
-        setIsLoading(false);
-        setError(null);
-        setExpandedKeys((prev) => {
-          if (prev.has(key)) return prev;
-          const next = new Set(prev);
-          next.add(key);
-          return next;
-        });
-        return;
-      }
-      setIsLoading(true);
+      setIsLoading(!cached);
       setError(null);
       try {
-        const result = await api.messages.fetchBody(accountId, folder, uid);
+        const result = cached ?? (await api.messages.fetchBody(accountId, folder, uid));
         if (cancelled) return;
-        setDetail(result);
-        cacheBody(key, result);
+        setLoaded({key, value: result});
+        if (!cached) cacheBody(key, result);
         setExpandedKeys((prev) => {
           const next = new Set(prev);
           next.add(key);
           return next;
         });
 
-        // Update UI immediately so the message appears read
-        const msg = messages.find(
-          (m) => m.uid === uid && (!accountId || m.account_id === accountId),
-        );
-        if (msg && !msg.is_read) {
-          markMessageRead(uid, accountId);
-
-          // Sync to backend/IMAP after a short debounce. Thread fan-out is
-          // handled by a separate effect once `threadMembers` resolves, so
-          // this call only needs to mark the selected representative.
-          if (markReadTimer.current) clearTimeout(markReadTimer.current);
-          markReadTimer.current = setTimeout(async () => {
-            try {
-              await api.messages.markRead(accountId, folder, [uid]);
-            } catch (e) {
-              console.error("Failed to mark as read:", e);
-            }
-          }, 500);
-        }
+        // The read decision belongs to a selection, not a cache miss. Keep
+        // the local flag and the command on the same side of the dwell time.
+        markReadTimer.current = setTimeout(async () => {
+          const state = useMailStore.getState();
+          const msg = (state.searchQuery ? state.searchResults : state.messages).find((m) =>
+            m.uid === uid && m.account_id === accountId &&
+            (m.folder_name ?? state.selectedFolder ?? "INBOX") === folder
+          );
+          if (cancelled || !msg || msg.is_read) return;
+          try {
+            await api.messages.markRead(accountId, folder, [uid]);
+            markMessageRead(uid, accountId, folder);
+          } catch (e) {
+            void api.system.logClientError("mark-read", String(e));
+          }
+        }, 500);
       } catch (e) {
         if (cancelled) return;
         console.error("Failed to fetch message body:", e);
@@ -204,7 +199,7 @@ export default function ReadingPane() {
   // bodyCache intentionally omitted: we don't want a cache mutation to
   // re-fire fetchBody. cacheBody is stable via useCallback below.
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [resolvedAccountId, resolvedFolder, selectedMessageUid]);
+  }, [resolvedAccountId, resolvedFolder, selectedMessageUid, retry]);
 
   // FIFO-evict the body cache to keep memory bounded across long sessions.
   const cacheBody = useCallback((key: BodyKey, value: MessageDetail) => {
@@ -228,15 +223,18 @@ export default function ReadingPane() {
   // Selected row metadata — provides thread_root_id so we can fire
   // getThread in PARALLEL with fetchBody (no chained dependency on
   // detail.message_id arriving first).
+  const virtualRow = useVirtualRow(resolvedAccountId, resolvedFolder, selectedMessageUid);
   const selectedRow = useMemo(() => {
     if (!resolvedAccountId || !selectedMessageUid) return null;
+    if (virtualRow) return virtualRow;
     return (
       messages.find(
         (m) =>
-          m.uid === selectedMessageUid && m.account_id === resolvedAccountId,
+          m.uid === selectedMessageUid && m.account_id === resolvedAccountId &&
+          (m.folder_name ?? selectedFolder ?? "INBOX") === resolvedFolder,
       ) ?? null
     );
-  }, [messages, resolvedAccountId, selectedMessageUid]);
+  }, [virtualRow, messages, resolvedAccountId, resolvedFolder, selectedFolder, selectedMessageUid]);
 
   // Load thread members when the selected row has siblings. 120 ms debounce
   // so rapid j/k navigation doesn't fire a getThread per keypress.
@@ -247,7 +245,7 @@ export default function ReadingPane() {
     // that is one message plus the reply you started is exactly where the
     // draft card needs to appear.
     if (!selectedRow.thread_root_id) return;
-    if (selectedRow.thread_count <= 0 && selectedRow.thread_draft_count <= 0) return;
+    if ((selectedRow.thread_count ?? 1) <= 0 && (selectedRow.thread_draft_count ?? 0) <= 0) return;
 
     if (getThreadDebounce.current) clearTimeout(getThreadDebounce.current);
     let cancelled = false;
@@ -281,11 +279,8 @@ export default function ReadingPane() {
   // sibling in the displayed folder as read on the server, and clear
   // the representative row's `thread_has_unread` locally.
   //
-  // The local update is unconditional (not gated on `!is_read` like
-  // loadBody) because the bug we're fixing is "representative is already
-  // read but an older sibling is unread → the row stays bolded until the
-  // next sync." Calling markMessageRead for an already-read row is a
-  // harmless no-op for `is_read` and clears the stale thread_has_unread.
+  // If the representative is already read, clear only its aggregate unread
+  // indicator. An unread representative still needs its own dwell timer.
   useEffect(() => {
     if (!threadMembers || !resolvedAccountId || !resolvedFolder) return;
     const folder = resolvedFolder;
@@ -296,8 +291,8 @@ export default function ReadingPane() {
         && (m.folder_name ?? folder) === folder
         && !m.is_read,
     );
-    if (hasUnreadInFolder && selectedMessageUid) {
-      markMessageRead(selectedMessageUid, accountId);
+    if (hasUnreadInFolder && selectedMessageUid && selectedRow?.is_read && selectedRow.thread_has_unread) {
+      markMessageRead(selectedMessageUid, accountId, folder);
     }
 
     const siblingUids = threadMembers
@@ -314,7 +309,7 @@ export default function ReadingPane() {
     api.messages
       .markRead(accountId, folder, siblingUids)
       .catch((e) => console.error("Failed to mark thread siblings read:", e));
-  }, [threadMembers, resolvedAccountId, resolvedFolder, selectedMessageUid, markMessageRead]);
+  }, [threadMembers, resolvedAccountId, resolvedFolder, selectedMessageUid, selectedRow?.is_read, selectedRow?.thread_has_unread, markMessageRead]);
 
   // Is this member an unsent draft? Threads span folders, so a member can be
   // one even when the folder being browsed is not the drafts folder.
@@ -455,11 +450,16 @@ export default function ReadingPane() {
           quotedHtml: props.quotedHtml as string | undefined,
           inReplyTo: props.inReplyTo as string | undefined,
           referencesHeader: props.referencesHeader as string | undefined,
-          replyContext: props.replyContext as { accountId: string; folder: string; uid: number } | undefined,
+          replyContext: props.replyContext ? {
+            accountId: resolvedAccountId, folder: resolvedFolder, uid: selectedMessageUid,
+            ...(body && selectedRow?.thread_root_id ? {review: captureReview(
+              {accountId: resolvedAccountId, folder: resolvedFolder, uid: selectedMessageUid},
+              selectedRow.thread_root_id, threadMembers)} : {}),
+          } : undefined,
         },
       );
     },
-    [buildComposeProps, resolvedAccountId, resolvedFolder, selectedMessageUid, setInlineCompose],
+    [buildComposeProps, resolvedAccountId, resolvedFolder, selectedMessageUid, setInlineCompose, selectedRow, threadMembers],
   );
 
   // Handle keyboard shortcut compose mode trigger (always "reply" — see listener above).
@@ -547,15 +547,8 @@ export default function ReadingPane() {
           <button
             onClick={() => {
               setError(null);
-              setDetail(null);
-              // Re-trigger the effect by toggling a dependency
-              const uid = selectedMessageUid;
-              if (uid !== null) {
-                setIsLoading(true);
-                api.messages.fetchBody(resolvedAccountId!, resolvedFolder!, uid)
-                  .then((result) => { setDetail(result); setIsLoading(false); })
-                  .catch((e) => { setError(String(e)); setIsLoading(false); });
-              }
+              setLoaded(null);
+              setRetry(n => n + 1);
             }}
             className="mt-3 rounded-md bg-surface px-3 py-1.5 text-xs text-content-secondary hover:bg-elevated hover:text-content"
           >
@@ -573,8 +566,8 @@ export default function ReadingPane() {
     <div className="flex h-full flex-col overflow-auto">
       {/* Header */}
       <div className="shrink-0 border-b border-border-subtle px-4 py-3">
-        <div className="flex items-start justify-between">
-          <div className="flex-1">
+        <div className="flex items-start justify-between gap-3">
+          <div className="min-w-0 flex-1 break-words">
             <h2 className="text-lg font-semibold text-content">
               {detail.subject || "(no subject)"}
             </h2>
@@ -603,7 +596,7 @@ export default function ReadingPane() {
               {detail.date && (
                 <p className="flex items-center gap-2 text-xs text-content-muted">
                   {new Date(detail.date).toLocaleString()}
-                  <TrackingBadge messageId={detail.message_id} />
+                  {tools && <TrackingBadge messageId={detail.message_id} />}
                 </p>
               )}
             </div>
@@ -613,6 +606,21 @@ export default function ReadingPane() {
             <button onClick={() => openInlineCompose("reply")} className="rounded p-1.5 text-content-secondary hover:bg-surface hover:text-content" title="Reply">
               <Reply className="h-4 w-4" />
             </button>
+            {resolvedAccountId && resolvedFolder && selectedMessageUid && !inArchive && (
+              <button
+                onClick={() => actOnSelectedThread(archiveMessage)}
+                className="rounded p-1.5 text-content-secondary hover:bg-surface hover:text-content"
+                title="Archive"
+                aria-label="Archive"
+              >
+                <Archive className="h-4 w-4" />
+              </button>
+            )}
+            <button className="rounded-md px-2 py-1 text-xs font-medium text-content-secondary hover:bg-surface aria-expanded:bg-elevated"
+              aria-expanded={tools} aria-label="More message actions" onClick={()=>setTools(!tools)}>More</button>
+          </div>
+        </div>
+        {tools && <div className="mt-2 flex flex-wrap items-center gap-1 border-t border-border-subtle pt-2">
             <button onClick={() => openInlineCompose("reply-all")} className="rounded p-1.5 text-content-secondary hover:bg-surface hover:text-content" title="Reply All">
               <ReplyAll className="h-4 w-4" />
             </button>
@@ -665,16 +673,6 @@ export default function ReadingPane() {
                 <MailMinus className="h-4 w-4" />
               </button>
             )}
-            {resolvedAccountId && resolvedFolder && selectedMessageUid && !inArchive && (
-              <button
-                onClick={() => actOnSelectedThread(archiveMessage)}
-                className="rounded p-1.5 text-content-secondary hover:bg-surface hover:text-content"
-                title="Archive"
-                aria-label="Archive"
-              >
-                <Archive className="h-4 w-4" />
-              </button>
-            )}
             {resolvedAccountId && resolvedFolder && selectedMessageUid && (
               <button
                 onClick={() => actOnSelectedThread(deleteMessage)}
@@ -684,39 +682,21 @@ export default function ReadingPane() {
                 <Trash2 className="h-4 w-4" />
               </button>
             )}
-          </div>
-        </div>
+        </div>}
       </div>
-
-      {/* AI Summary */}
-      {resolvedAccountId && resolvedFolder && (
-        <AISummary
-          accountId={resolvedAccountId}
-          folder={resolvedFolder}
-          uid={selectedMessageUid}
-        />
-      )}
-
-      {/* Smart Replies */}
-      {resolvedAccountId && resolvedFolder && (
-        <ReplySuggestionCard accountId={resolvedAccountId} folder={resolvedFolder} uid={selectedMessageUid}
-          disabled={!!inlineComposeTarget}
-          onUse={(body) => { if (!useMailStore.getState().inlineComposeTarget) openInlineCompose("reply", body, true); }} />
-      )}
-      {resolvedAccountId && resolvedFolder && (
-        <SmartReplies
-          accountId={resolvedAccountId}
-          folder={resolvedFolder}
-          uid={selectedMessageUid}
-          onSelectReply={(text) => {
-            openInlineCompose("reply", text);
-          }}
-        />
+      {resolvedAccountId && resolvedFolder && !inlineComposeTarget && (
+        <>
+          <ReaderContext key={key} accountId={resolvedAccountId} folder={resolvedFolder} detail={detail}
+            root={selectedRow?.thread_root_id} members={threadMembers?.filter(member=>!memberIsDraft(member)) ?? null} self={[...(accountEmail ? [accountEmail] : []),...aliasEmails]}
+            tools={tools} onReply={body => { if (!useMailStore.getState().inlineComposeTarget) openInlineCompose("reply", body); }}/>
+          <ReplySuggestionCard accountId={resolvedAccountId} folder={resolvedFolder} uid={selectedMessageUid}
+            onUse={(body) => { if (!useMailStore.getState().inlineComposeTarget) openInlineCompose("reply", body, true); }}/>
+        </>
       )}
 
       {/* Calendar Events */}
       {resolvedAccountId && resolvedFolder && (
-        <CalendarEventCard
+        <CalendarEventCard key={key}
           accountId={resolvedAccountId}
           folder={resolvedFolder}
           uid={selectedMessageUid}
@@ -731,13 +711,13 @@ export default function ReadingPane() {
             const fld = m.folder_name ?? resolvedFolder ?? "";
             const k = bodyKey(acct, fld, m.uid);
             const isSelected =
-              m.uid === selectedMessageUid && m.account_id === resolvedAccountId;
+              m.uid === selectedMessageUid && m.account_id === resolvedAccountId && fld === resolvedFolder;
             const isExpanded = expandedKeys.has(k);
             // The selected member's body lives in `detail` (loaded by the
             // top-level effect). Other members come from `bodyCache`.
             const memberDetail = isSelected ? detail : (bodyCache.get(k) ?? null);
             return (
-              <ThreadMessageCard
+              <ThreadMessageCard threadMembers={threadMembers}
                 key={k}
                 member={m}
                 isDraft={memberIsDraft(m)}
@@ -765,7 +745,7 @@ export default function ReadingPane() {
           </div>
 
           {detail.attachments.length > 0 && resolvedAccountId && resolvedFolder && (
-            <AttachmentList
+            <AttachmentList key={key} threadMembers={threadMembers}
               accountId={resolvedAccountId}
               folder={resolvedFolder}
               uid={detail.uid}

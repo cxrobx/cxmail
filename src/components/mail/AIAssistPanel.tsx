@@ -33,7 +33,7 @@ import {
   X,
 } from "lucide-react";
 import { api } from "@/lib/tauri";
-import { cn, plainToHtmlParagraphs } from "@/lib/utils";
+import { cn } from "@/lib/utils";
 import {
   countBySeverity,
   fromAiFinding,
@@ -43,16 +43,22 @@ import {
   type Finding,
   type FindingSeverity,
 } from "@/lib/draftValidation";
-import { appendParagraph, locateText, replaceText } from "@/lib/draftEdits";
+import RevisionComparison from "./RevisionComparison";
+import { installRevision, type Baseline } from "@/lib/writingRevisions";
+import { appendParagraph, captureRewrite, locateText, replaceText } from "@/lib/draftEdits";
 
 export type AssistMode = "review" | "chat";
 
 /** What the menu asked for when it opened the panel. */
+type WritingAction = "draft" | "reply" | "rewrite" | "tone" | "proofread";
+
 export interface AssistLaunch {
+  /** Each explicit menu action captures a fresh editor selection. */
+  session?: number;
   mode: AssistMode;
   /** Chat only: the kind of generation to run, and how to label the turn. */
   chat?: {
-    kind: "draft" | "reply" | "rewrite";
+    kind: WritingAction;
     /** Prefilled instruction. Empty means "wait for the user to type". */
     instruction: string;
     /** Run immediately on open rather than waiting for a send. */
@@ -65,7 +71,7 @@ interface ChatTurn {
   role: "user" | "assistant";
   text: string;
   /** Assistant turns carry a result that can be applied to the draft. */
-  applicable?: boolean;
+  revision?: {target:Baseline; whole:Baseline | null; context:string};
 }
 
 interface AIAssistPanelProps {
@@ -84,7 +90,7 @@ interface AIAssistPanelProps {
   selection: { from: number; to: number; text: string } | null;
   /** Reports the finding count back, so the menu can badge Validate. */
   onReviewCount?: (n: number | undefined) => void;
-  onAIDraftGenerated?: (plain: string) => void;
+  onAIDraftApplied?: (plain: string) => void;
 }
 
 const SEVERITY: Record<
@@ -121,7 +127,13 @@ const PANEL_W = 440;
 const PANEL_H = 560;
 const MARGIN = 16;
 
-export default function AIAssistPanel({
+export default function AIAssistPanel(props: AIAssistPanelProps) {
+  // A menu action can arrive while this panel is already open. Keep stale
+  // async completions and prior selection ranges in the previous session.
+  return <AssistSession key={props.launch.session} {...props} />;
+}
+
+function AssistSession({
   open,
   onClose,
   launch,
@@ -134,7 +146,7 @@ export default function AIAssistPanel({
   replyContext,
   selection,
   onReviewCount,
-  onAIDraftGenerated,
+  onAIDraftApplied,
 }: AIAssistPanelProps) {
   const [mode, setMode] = useState<AssistMode>(launch.mode);
   const [pos, setPos] = useState(() => ({
@@ -160,6 +172,22 @@ export default function AIAssistPanel({
   const turnId = useRef(0);
   const threadRef = useRef<HTMLDivElement>(null);
   const autoRunDone = useRef(false);
+  const lastApplied = useRef<Baseline["doc"] | null>(null);
+  const lastLearned = useRef(false);
+  const context = JSON.stringify([accountId,recipientEmail,subject,replyContext?.accountId,replyContext?.folder,replyContext?.uid]);
+  const generation = useRef(0);
+  const contextRef = useRef(context);
+  if(contextRef.current!==context) {
+    contextRef.current=context;
+    generation.current++;
+  }
+  useEffect(() => {
+    setBusy(false);
+    setTurns([]);
+    setChatError(null);
+    lastApplied.current=null;
+    lastLearned.current=false;
+  },[context]);
 
   const findings = useMemo(() => [...instant, ...aiFindings], [instant, aiFindings]);
   const current = findings[Math.min(index, Math.max(0, findings.length - 1))];
@@ -236,6 +264,9 @@ export default function AIAssistPanel({
   useEffect(() => {
     if (!open) {
       autoRunDone.current = false;
+      generation.current++;
+      setBusy(false);
+      lastApplied.current = null;
       setTurns([]);
       setInput("");
       setChatError(null);
@@ -244,18 +275,29 @@ export default function AIAssistPanel({
 
   /* ── Chat ─────────────────────────────────────────────────── */
 
-  const pushTurn = (role: ChatTurn["role"], text: string, applicable = false) => {
-    turnId.current += 1;
-    setTurns((t) => [...t, { id: turnId.current, role, text, applicable }]);
+  const pushTurn = (role: ChatTurn["role"], text: string, revision?: ChatTurn["revision"]) => {
+    const id = ++turnId.current;
+    setTurns((t) => [...t, { id, role, text, revision }]);
   };
 
   const generate = useCallback(
-    async (instruction: string, kind: "draft" | "reply" | "rewrite") => {
+    async (instruction: string, kind: WritingAction) => {
       setBusy(true);
       setChatError(null);
+      const request = ++generation.current;
       try {
+        const previous = [...turns].reverse().find((t) => t.role === "assistant");
+        const target = previous?.revision?.target ?? captureRewrite(editor, selection);
+        if (!target || (selection && target.doc.textBetween(selection.from, selection.to, " ") !== selection.text)) {
+          throw new Error("Select just the text to revise. The current range includes protected content or changed.");
+        }
+        const revision = previous?.revision ?? {target, whole: selection ? captureRewrite(editor,null) : target, context};
         let result: string;
-        if (kind === "reply" && replyContext) {
+        if (previous) {
+          // Follow-ups revise the visible candidate, even before it has
+          // been applied to an otherwise empty editor.
+          result = await api.ai.rewriteText(previous.text, instruction);
+        } else if (kind === "reply" && replyContext) {
           result = await api.ai.generateReply(
             replyContext.accountId,
             replyContext.folder,
@@ -272,20 +314,21 @@ export default function AIAssistPanel({
         } else {
           // Rewrite works on the selection when there was one, else the whole
           // body — the same rule the old inline menu used.
-          const base = selection?.text?.trim() || editor.getText();
-          if (!base.trim()) throw new Error("There is nothing to rewrite yet.");
-          result = await api.ai.rewriteText(base, instruction);
+          if (!target.text.trim()) throw new Error("There is nothing to rewrite yet.");
+          result = kind === "tone" ? await api.ai.adjustTone(target.text,instruction)
+            : kind === "proofread" ? await api.ai.proofread(target.text)
+            : await api.ai.rewriteText(target.text, instruction);
         }
-        onAIDraftGenerated?.(result);
-        pushTurn("assistant", result, true);
+        if (request === generation.current) pushTurn("assistant", result, revision);
       } catch (e) {
+        if (request !== generation.current) return;
         setChatError(String(e));
         void api.system.logClientError("ai-assist-chat", String(e));
       } finally {
-        setBusy(false);
+        if (request === generation.current) setBusy(false);
       }
     },
-    [accountId, editor, onAIDraftGenerated, recipientEmail, replyContext, selection, subject],
+    [accountId, editor, turns, recipientEmail, replyContext, selection, subject, context],
   );
 
   // Auto-run the launch instruction (e.g. "Draft Reply" with no context).
@@ -308,22 +351,26 @@ export default function AIAssistPanel({
     if (!text || busy) return;
     setInput("");
     pushTurn("user", text);
-    void generate(text, launch.chat?.kind === "reply" ? "reply" : "rewrite");
+    void generate(text, launch.chat?.kind ?? "rewrite");
   };
 
   /* ── Applying ─────────────────────────────────────────────── */
 
-  const applyResult = (text: string, replaceAll: boolean) => {
-    const html = plainToHtmlParagraphs(text);
-    if (!replaceAll && selection && selection.from !== selection.to) {
-      editor
-        .chain()
-        .focus()
-        .insertContentAt({ from: selection.from, to: selection.to }, html)
-        .run();
-    } else {
-      editor.chain().focus().insertContentAt(bodyRange(editor), html).run();
+  const applyResult = (turn: ChatTurn, replaceAll: boolean, text: string | null = turn.text) => {
+    const base = replaceAll ? turn.revision?.whole : turn.revision?.target;
+    if (!base || turn.revision?.context !== context ||
+        !installRevision(editor, base, lastApplied.current, text)) {
+      setChatError("The draft changed or contains protected content. Copy the text to use it.");
+      return false;
     }
+    lastApplied.current = text === null ? null : editor.state.doc;
+    setChatError(null);
+    // A partial acceptance is not a whole-message training pair.
+    const learn = (!selection || replaceAll) && text === turn.text;
+    if (learn) onAIDraftApplied?.(turn.text);
+    else if (lastLearned.current) onAIDraftApplied?.("");
+    lastLearned.current = learn;
+    return true;
   };
 
   const applyFinding = (f: Finding) => {
@@ -509,20 +556,6 @@ export default function AIAssistPanel({
     </div>,
     document.body,
   );
-}
-
-/** Whole-body range, stopping before the signature. */
-function bodyRange(editor: Editor) {
-  const from = 0;
-  let to = editor.state.doc.content.size;
-  editor.state.doc.descendants((node, pos) => {
-    if (node.type.name === "signatureBlock" || node.type.name === "quotedBlock") {
-      to = Math.min(to, pos);
-      return false;
-    }
-    return true;
-  });
-  return { from, to };
 }
 
 /* ────────────────────────────────────────────────────────────
@@ -805,11 +838,13 @@ function ChatModeView({
   input: string;
   setInput: (s: string) => void;
   onSend: () => void;
-  onApply: (text: string, replaceAll: boolean) => void;
+  onApply: (turn: ChatTurn, replaceAll: boolean, text?: string | null) => boolean;
   hasSelection: boolean;
   threadRef: React.RefObject<HTMLDivElement | null>;
 }) {
   const [appliedTurn, setAppliedTurn] = useState<number | null>(null);
+  const [comparing, setComparing] = useState<number | null>(null);
+  const versions = turns.filter(t=>t.role==="assistant");
   const inputRef = useRef<HTMLTextAreaElement>(null);
 
   // Grow to fit. A seeded prompt handed over from a finding is a full
@@ -843,24 +878,32 @@ function ChatModeView({
             </div>
           ) : (
             <div key={t.id} className="rounded-lg border border-border bg-surface p-3">
-              <div className="whitespace-pre-wrap text-sm leading-relaxed text-content-secondary">
-                {t.text}
+              <div className="mb-2 flex items-center gap-2 text-xs text-content-muted">
+                <span>Revision {versions.indexOf(t)+1}</span>
+                <button type="button" className="ml-auto text-accent" aria-pressed={comparing===t.id}
+                  onClick={()=>setComparing(comparing===t.id?null:t.id)}>{comparing===t.id?"Preview":"Compare"}</button>
+                {appliedTurn === t.id && <button type="button" className="text-accent" onClick={()=>{
+                  if(onApply(t,false,null)) setAppliedTurn(null);
+                }}>Restore original</button>}
               </div>
-              <div className="mt-3 flex items-center gap-1.5 border-t border-border-subtle pt-2.5">
+              {comparing === t.id && t.revision ? <RevisionComparison original={t.revision.target.text} candidate={t.text} onApply={text=>{
+                if(onApply(t,false,text)) setAppliedTurn(t.id);
+              }}/> : <div className="whitespace-pre-wrap text-sm leading-relaxed text-content-secondary">
+                {t.text}
+              </div>}
+              <div className="mt-3 flex flex-wrap items-center gap-1.5 border-t border-border-subtle pt-2.5">
                 <button
                   onClick={() => {
-                    onApply(t.text, false);
-                    setAppliedTurn(t.id);
+                    if (onApply(t, false)) setAppliedTurn(t.id);
                   }}
                   className="rounded-md bg-accent px-2.5 py-1 text-xs font-medium text-white hover:bg-accent-hover"
                 >
-                  {hasSelection ? "Replace selection" : "Replace draft"}
+                  {hasSelection ? "Replace selection" : appliedTurn !== null && appliedTurn !== t.id ? "Restore version" : "Replace draft"}
                 </button>
                 {hasSelection && (
                   <button
                     onClick={() => {
-                      onApply(t.text, true);
-                      setAppliedTurn(t.id);
+                      if (onApply(t, true)) setAppliedTurn(t.id);
                     }}
                     className="rounded-md border border-border px-2.5 py-1 text-xs text-content-secondary hover:bg-elevated"
                   >

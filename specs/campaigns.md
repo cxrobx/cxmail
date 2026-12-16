@@ -355,3 +355,11 @@ further steps. In Recipients, correct a suggestion or record an outcome.
 Independent flags count once per recipient. Manually clearing one persists an
 override. No analytics write changes eligibility. Delivery health includes
 failures, unknown sends, and, when imported, aggregate domain authentication.
+
+The desktop results view pairs a reply with the sent step named by its
+In-Reply-To header. Without a direct match, it labels the last step sent
+before the reply. New sends retain their rendered plain text. Historical
+copies come from a matching account, sender and Message-ID in Sent, or the
+view indicates that the text is unavailable. The personal reply action
+rechecks the message and suppression state before opening the threaded
+composer. It never sends mail or restarts the sequence.

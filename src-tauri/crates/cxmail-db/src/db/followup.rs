@@ -24,20 +24,29 @@ pub fn insert(
     subject: Option<&str>,
     remind_at: &str,
 ) -> Result<i64, AppError> {
+    if sent_message_id.starts_with("cxmail:promise:") {
+        return Err(AppError::General(
+            "Invalid outgoing message identifier.".into(),
+        ));
+    }
     conn.execute(
         "INSERT OR REPLACE INTO followup_reminders
          (account_id, sent_message_id, sender_email, to_email, subject, remind_at)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-        params![account_id, sent_message_id, sender_email, to_email, subject, remind_at],
+        params![
+            account_id,
+            sent_message_id,
+            sender_email,
+            to_email,
+            subject,
+            remind_at
+        ],
     )?;
     Ok(conn.last_insert_rowid())
 }
 
 pub fn delete(conn: &Connection, id: i64) -> Result<(), AppError> {
-    conn.execute(
-        "DELETE FROM followup_reminders WHERE id = ?1",
-        params![id],
-    )?;
+    conn.execute("DELETE FROM followup_reminders WHERE id = ?1", params![id])?;
     Ok(())
 }
 
@@ -103,37 +112,37 @@ pub fn list_pending(conn: &Connection) -> Result<Vec<FollowupRow>, AppError> {
     Ok(rows)
 }
 
-/// Check if a reply exists for a sent message (excluding self-replies).
-pub fn check_reply_exists(
-    conn: &Connection,
-    sent_message_id: &str,
-    sender_email: &str,
-) -> Result<bool, AppError> {
-    let pattern = format!("%{}%", sent_message_id);
-    let count: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM messages
-         WHERE (in_reply_to = ?1 OR reference_ids LIKE ?2)
-           AND from_email != ?3",
-        params![sent_message_id, pattern, sender_email],
-        |row| row.get(0),
-    )?;
-    Ok(count > 0)
+/// Exact IDs only, in the sending account. A '%' or '_' in a legitimate
+/// Message-ID must never act as a SQL wildcard. References may be a list.
+const ANSWERED: &str = "followup_reminders.sent_message_id NOT LIKE 'cxmail:promise:%'
+    AND EXISTS (
+        SELECT 1 FROM messages m
+        JOIN folders f ON f.account_id=m.account_id AND f.name=m.folder_name
+        WHERE m.account_id=followup_reminders.account_id
+          AND f.folder_type NOT IN ('sent','drafts','junk','trash','spam')
+          AND lower(m.from_email)<>lower(followup_reminders.sender_email)
+          AND NOT EXISTS (SELECT 1 FROM accounts a WHERE lower(a.email)=lower(m.from_email))
+          AND NOT EXISTS (SELECT 1 FROM identities i WHERE lower(i.email)=lower(m.from_email))
+          AND (m.in_reply_to IN (trim(followup_reminders.sent_message_id,'<>'),
+                                '<'||trim(followup_reminders.sent_message_id,'<>')||'>')
+            OR instr(m.reference_ids,'<'||trim(followup_reminders.sent_message_id,'<>')||'>')>0
+            OR instr(' '||m.reference_ids||' ',' '||trim(followup_reminders.sent_message_id,'<>')||' ')>0)
+    )";
+
+pub fn auto_cancel_replied(conn: &Connection) -> Result<u32, AppError> {
+    let sql = format!(
+        "UPDATE followup_reminders SET status='auto-cancelled' WHERE status='pending' AND {ANSWERED}"
+    );
+    Ok(conn.execute(&sql, [])? as u32)
 }
 
-/// Auto-cancel any pending reminders that already have replies.
-pub fn auto_cancel_replied(conn: &Connection) -> Result<u32, AppError> {
-    let affected = conn.execute(
-        "UPDATE followup_reminders SET status = 'auto-cancelled'
-         WHERE status = 'pending'
-         AND EXISTS (
-             SELECT 1 FROM messages
-             WHERE (messages.in_reply_to = followup_reminders.sent_message_id
-                    OR messages.reference_ids LIKE '%' || followup_reminders.sent_message_id || '%')
-             AND messages.from_email != followup_reminders.sender_email
-         )",
-        [],
-    )?;
-    Ok(affected as u32)
+/// A cancellation, reply or second process can win after list_due().
+pub fn fire_if_pending(conn: &Connection, id: i64) -> Result<bool, AppError> {
+    let sql = format!(
+        "UPDATE followup_reminders SET status='fired'
+         WHERE id=?1 AND status='pending' AND datetime(remind_at)<=datetime('now') AND NOT ({ANSWERED})"
+    );
+    Ok(conn.execute(&sql, [id])? == 1)
 }
 
 #[cfg(test)]
@@ -174,7 +183,11 @@ mod tests {
         .unwrap();
 
         let due = list_due(&conn).unwrap();
-        assert_eq!(due.len(), 1, "today's UTC-midnight ISO reminder must be due");
+        assert_eq!(
+            due.len(),
+            1,
+            "today's UTC-midnight ISO reminder must be due"
+        );
     }
 
     #[test]
@@ -198,6 +211,9 @@ mod tests {
         .unwrap();
 
         let due = list_due(&conn).unwrap();
-        assert!(due.is_empty(), "future and non-pending reminders must be excluded");
+        assert!(
+            due.is_empty(),
+            "future and non-pending reminders must be excluded"
+        );
     }
 }

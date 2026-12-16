@@ -74,7 +74,7 @@ export default function EmailContextMenu({ message, children, triggerClassName =
   const [menuOpen, setMenuOpen] = useState(false);
 
   // While the menu is open, watch Option keydown/keyup so the label
-  // tracks the live state — pressing flips to "Copy Claude Prompt",
+  // tracks the live state — pressing flips to "Copy Chat Prompt",
   // releasing flips back. Per gotcha #16 (mode B): this re-introduces
   // the click race, where releasing Option to mouse onto the menu item
   // can flip altHeldRef to false before the click fires. Accepted by the
@@ -153,16 +153,16 @@ export default function EmailContextMenu({ message, children, triggerClassName =
     }
   };
 
-  const handleCopyClaudePrompt = async () => {
+  const handleCopyChatPrompt = async () => {
     if (!accountId) return;
     try {
       const prompt = await api.claude.getPrompt(accountId, folder, message.uid);
       await clipboardWriteText(prompt);
-      addToast({ message: "Claude prompt copied to clipboard", type: "success" });
+      addToast({ message: "Chat prompt copied to clipboard", type: "success" });
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
-      console.error("Copy Claude prompt failed:", msg);
-      addToast({ message: msg || "Failed to copy Claude prompt", type: "error" });
+      console.error("Copy Chat prompt failed:", msg);
+      addToast({ message: msg || "Failed to copy Chat prompt", type: "error" });
     }
   };
 
@@ -225,7 +225,7 @@ export default function EmailContextMenu({ message, children, triggerClassName =
         <ContextMenu.Content className="z-50 min-w-[180px] rounded-lg border border-border bg-base-solid p-1 shadow-xl">
           <ContextMenu.Item
             onSelect={() => {
-              if (altHeldRef.current) void handleCopyClaudePrompt();
+              if (altHeldRef.current) void handleCopyChatPrompt();
               else if (accountId) void openInSession(accountId, folder, message.uid);
             }}
             disabled={!accountId}
@@ -242,7 +242,7 @@ export default function EmailContextMenu({ message, children, triggerClassName =
               <SquareArrowOutUpRight className="h-4 w-4 shrink-0" />
             )}
             <span className="flex-1">
-              {altHeld ? "Copy Claude Prompt" : "Open in Session"}
+              {altHeld ? "Copy Chat Prompt" : "Open in Session"}
             </span>
           </ContextMenu.Item>
           <ContextMenu.Item
@@ -258,7 +258,7 @@ export default function EmailContextMenu({ message, children, triggerClassName =
             )}
           >
             <MessageSquare className="h-4 w-4 shrink-0" />
-            <span className="flex-1">Ask Claude in Chat</span>
+            <span className="flex-1">Ask in Chat</span>
           </ContextMenu.Item>
           <ContextMenu.Separator className="my-1 h-px bg-border" />
           <ContextMenu.Label className="px-2 py-1.5 text-xs font-medium text-content-muted">

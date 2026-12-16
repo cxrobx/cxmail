@@ -104,8 +104,7 @@ export default function ZoomSettings({ onClose }: ZoomSettingsProps) {
         <div>
           <div className="text-sm font-medium text-content">Zoom meetings</div>
           <div className="text-xs text-content-muted">
-            Lets Claude back a calendar event with a real Zoom meeting — for screen shares that
-            need computer audio, which Google Meet cannot carry on macOS.
+            Let Chat add Zoom meetings to calendar events for screen sharing with computer audio.
           </div>
         </div>
         <button
