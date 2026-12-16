@@ -4,6 +4,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { onOpenUrl, getCurrent } from "@tauri-apps/plugin-deep-link";
 import { parseMailto, plainBodyToComposeHtml } from "@/lib/mailto";
 import { parseDraftLink, openDraftLink } from "@/lib/draftLink";
+import { isMessageLinkUrl, parseMessageLink, openMessageLink, showMessage } from "@/lib/messageLink";
 import { requestProposalFocus } from "@/components/mail/SendProposals";
 import { openDraftForEdit } from "@/lib/draftCompose";
 import Sidebar from "./Sidebar";
@@ -77,7 +78,7 @@ async function surfaceMainWindow(why: string): Promise<void> {
   }
 }
 
-/** De-dupe draft-link deliveries, for the same warm/cold double-fire as mailto. */
+/** De-dupe draft- and message-link deliveries, for the same warm/cold double-fire as mailto. */
 let lastDraftLink = { url: "", at: 0 };
 
 /** `cxmail://draft/…` — open that draft's compose window (T639). */
@@ -98,6 +99,30 @@ async function handleDraftLinkUrl(url: string): Promise<void> {
   if (!opened) {
     useUIStore.getState().addToast({
       message: "That draft isn't on this Mac yet",
+      type: "error",
+      duration: 4000,
+    });
+  }
+}
+
+/** `cxmail://message/…` / `cxmail://thread/…` — show that received message. */
+async function handleMessageLinkUrl(url: string): Promise<void> {
+  const link = parseMessageLink(url);
+  if (!link) {
+    console.error("cxmail link: not a message link", url);
+    return;
+  }
+  const now = Date.now();
+  if (url === lastDraftLink.url && now - lastDraftLink.at < 1500) return;
+  lastDraftLink = { url, at: now };
+  await surfaceMainWindow("cxmail message link");
+  const opened = await openMessageLink(link).catch((e) => {
+    console.error("cxmail link: open failed", e);
+    return false;
+  });
+  if (!opened) {
+    useUIStore.getState().addToast({
+      message: "That email isn't on this Mac yet",
       type: "error",
       duration: 4000,
     });
@@ -225,6 +250,10 @@ export default function AppLayout() {
       await surfaceMainWindow("send-proposal link");
       useMailStore.getState().setSpecialView("scheduled");
       if (id) requestProposalFocus(id);
+      return;
+    }
+    if (url && isMessageLinkUrl(url)) {
+      await handleMessageLinkUrl(url);
       return;
     }
     if (url && /^cxmail:/i.test(url)) {
@@ -474,6 +503,14 @@ export default function AppLayout() {
                 duration: 4000,
               });
             }
+          })();
+          return;
+        }
+        if (env.kind === "open-message") {
+          // MCP open_email: the MCP already resolved it against this Mac's DB.
+          void (async () => {
+            await surfaceMainWindow("open-message");
+            showMessage(env.account_id, env.folder, env.uid);
           })();
           return;
         }

@@ -4,5 +4,6 @@
 // a dependency on the whole MCP crate for two symbols.
 pub use cxmail_core::bridge;
 
+pub mod message_links;
 pub mod server;
 pub mod untrusted;

@@ -82,6 +82,8 @@ pub const SERVER_AUTHORED_OUTPUT: &[&str] = &[
     "compose_draft",
     "edit_draft",
     "open_draft",
+    // Coordinates and a percent-encoded link; no mail text.
+    "open_email",
     "move_email",
     "archive_email",
     "flag_email",

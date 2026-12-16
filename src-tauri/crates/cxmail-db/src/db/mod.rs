@@ -17,6 +17,7 @@ mod intelligence_tests;
 pub mod inbox_groups;
 pub mod invite_notifications;
 pub mod message_risk;
+pub mod message_links;
 pub mod messages;
 pub mod needs_you;
 pub mod nudges;

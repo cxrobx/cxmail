@@ -2031,6 +2031,43 @@ pub async fn get_thread_uids_in_folder(
     db::messages::get_thread_uids_in_folder(&conn, &account_id, &folder, &thread_root_id)
 }
 
+/// Where a `cxmail://message/…` or `cxmail://thread/…` link points on THIS
+/// Mac (`db::message_links`). `Ok(None)` = no copy of that message here (yet).
+/// The Message-ID is the key; account address, folder and UID only pick the
+/// copy when there are several. Every argument came from a URL, so each is
+/// length-capped before it reaches a query.
+#[tauri::command]
+pub async fn resolve_message_link(
+    state: State<'_, AppState>,
+    kind: String,
+    message_id: String,
+    account: Option<String>,
+    folder: Option<String>,
+    uid: Option<u32>,
+) -> Result<Option<db::message_links::MessageLocation>, AppError> {
+    let capped = |v: Option<String>, max: usize| {
+        v.map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty() && s.len() <= max)
+    };
+    let (account, folder) = (capped(account, 320), capped(folder, 512));
+    if message_id.trim().is_empty() || message_id.len() > 998 {
+        return Ok(None);
+    }
+    let hints = db::message_links::LinkHints {
+        account_email: account.as_deref(),
+        folder: folder.as_deref(),
+        uid,
+    };
+    let conn = state.open_read_conn()?;
+    match kind.as_str() {
+        "message" => db::message_links::resolve_message(&conn, &message_id, hints),
+        "thread" => db::message_links::resolve_thread(&conn, &message_id, hints),
+        _ => Err(AppError::General(
+            "a message link is cxmail://message/… or cxmail://thread/…".to_string(),
+        )),
+    }
+}
+
 #[tauri::command]
 pub async fn search_contacts(
     state: State<'_, AppState>,

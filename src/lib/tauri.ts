@@ -345,6 +345,15 @@ export const api = {
         filters,
         accountIds: accountIds ?? null,
       }),
+    /** Where a `cxmail://message|thread/…` link points on this Mac; null = not here (yet). */
+    resolveMessageLink: (link: { kind: "message" | "thread"; messageId: string; account?: string; folder?: string; uid?: number }) =>
+      invoke<{ account_id: string; folder: string; uid: number } | null>("resolve_message_link", {
+        kind: link.kind,
+        messageId: link.messageId,
+        account: link.account ?? null,
+        folder: link.folder ?? null,
+        uid: link.uid ?? null,
+      }),
     getThread: (accountId: string, messageId: string) =>
       invoke<MessagePage["messages"]>("get_thread", { accountId, messageId }),
     threadUidsInFolder: (accountId: string, folder: string, threadRootId: string) =>

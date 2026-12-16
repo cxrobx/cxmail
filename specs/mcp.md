@@ -157,6 +157,23 @@ read_thread(message_id: string) → MessageDetail[]
   - Each line carries Folder + UID + Message-ID (UIDs are folder-scoped, so the
     folder is required to address a message)
 
+Message links (read_email, read_thread, search_emails):
+  - Each result ends with a server-authored note (`untrusted::server_note`,
+    outside the fence) of links per message, keyed by Folder + UID:
+    `cxmail://message/<Message-ID>?account=<address>&folder=<f>&uid=<n>`, plus
+    `https://mail.google.com/mail/?authuser=<address>#search/rfc822msgid%3A<id>`
+    for a Gmail-backed account (provider `gmail` or IMAP host `imap.gmail.com`).
+    read_email and read_thread add `cxmail://thread/…`.
+  - The Message-ID is the key (survives UID changes, moves and other Macs);
+    account/folder/uid are hints that pick the copy and never filter. Resolved
+    by `db::message_links` through the `resolve_message_link` command
+    (`src/lib/messageLink.ts`); a thread link opens the newest non-draft member.
+  - The Message-ID is sender-written: it reaches the note only percent-encoded
+    (every byte outside RFC 3986 unreserved). Unparseable or > 255-byte IDs get
+    no link. Built in `mcp/message_links.rs`.
+  - No phone HTTPS link: the public link host would see the Message-ID. The
+    Gmail link is the phone path for Gmail accounts.
+
 list_folders(account_id?: string) → Folder[]
   - Returns folder hierarchy with unread counts
   - If no account_id, returns all accounts' folders
@@ -192,6 +209,12 @@ open_draft(draft_id?: string, account_id?: string, uid?: number) → text
 
 Deep link: `cxmail://draft/<draft_id>` or `cxmail://draft/<account_id>/<uid>`
 (`src/lib/draftLink.ts`, resolved by the `resolve_draft_link` command).
+
+open_email(account_id: string, folder: string, uid: number) → text
+  - Selects that received message in the reading pane (which shows its thread)
+    and brings CXMail to the front; marks nothing read, changes nothing
+  - Must be in this Mac's local cache, else error; sends bridge `open-message`
+  - App not running → launched with the message's `cxmail://message/…` link
 ```
 
 #### Bounded draft attachment reads

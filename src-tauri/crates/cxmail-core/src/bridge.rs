@@ -43,9 +43,10 @@ pub struct Envelope {
     /// Schema version. Bump when the shape changes so readers can branch on it.
     pub v: u32,
     /// `"draft-created" | "draft-updated" | "email-mutated" | "calendar" |
-    /// "calendar-approval-request" | "open-draft"`. `open-draft` is the one
-    /// REQUEST rather than a hint: an agent asking the app to put that draft's
-    /// compose window on screen (MCP `open_draft`).
+    /// "calendar-approval-request" | "open-draft" | "open-message"`. The two
+    /// `open-*` kinds are REQUESTS rather than hints: an agent asking the app
+    /// to put that draft's compose window (MCP `open_draft`) or that received
+    /// message (MCP `open_email`) on screen.
     pub kind: String,
     pub account_id: String,
     pub folder: String,

@@ -208,6 +208,7 @@ pub fn run() {
             commands::messages::server_search,
             commands::messages::get_thread,
             commands::messages::get_thread_uids_in_folder,
+            commands::messages::resolve_message_link,
             commands::messages::search_contacts,
             commands::compose::send_email,
             commands::compose::save_draft,

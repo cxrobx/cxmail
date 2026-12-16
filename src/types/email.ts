@@ -768,7 +768,9 @@ export interface McpActivity {
     | "calendar"
     | "calendar-approval-request"
     /** A request, not a hint: an agent asking to put this draft on screen. */
-    | "open-draft";
+    | "open-draft"
+    /** A request: an agent asking to show this received message (MCP open_email). */
+    | "open-message";
   account_id: string;
   folder: string;
   uid: number;
