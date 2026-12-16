@@ -36,6 +36,9 @@ final class MailStore {
     var tab: MailTab = .inbox
     var category = "primary"
     var needsLane: NeedsYouLane = .needsResponse
+    var needsBusy = false
+    var needsUndo: NeedsUndo?
+    var showNeedsSettings = false
     var account = ""
     var searchText = ""
     var searchSender = ""
@@ -104,8 +107,15 @@ final class MailStore {
     var composer: LocalDraft?
     /// The Proposed Reply being written for the composer with this draft id.
     var proposedReply: ProposedReplyState?
-    var recoveredDraft: LocalDraft?
-    var recoveredEdits: [String: LocalDraft] = [:]
+    private(set) var localDrafts: [LocalDraft] = []
+    private var shelfUnavailable = false
+    var recoveredDraft: LocalDraft? { localDrafts.first { $0.revision == nil } }
+    var visibleLocalDrafts: [LocalDraft] {
+        account.isEmpty ? localDrafts : localDrafts.filter { $0.account == account }
+    }
+    func edit(for preview: DraftPreview) -> LocalDraft? {
+        localDrafts.first { $0.revision?.ref == preview.ref && $0.revision?.digest == preview.digest }
+    }
     var draftLinkRequest = 0
     var pendingDraftLink: String?
     var draftLinkError: String?
@@ -148,8 +158,11 @@ final class MailStore {
         snapshot.migrateListKeys()
         // The first remote protocol could cache MCP metadata as body text.
         cache.remove("mail.json")
-        recoveredDraft = cache.load("draft.json")
-        recoveredEdits = cache.load("draft-edits.json") ?? [:]
+        do { localDrafts = try cache.loadShelf() }
+        catch {
+            shelfUnavailable = true
+            self.error = "Couldn’t open drafts on this iPhone. Your saved copies haven’t been changed."
+        }
         rows = snapshot.lists[listKey] ?? []
         expandedAccountFoldersKey = Self.accountFolderStorageKey(fixture: api.fixture)
         expandedAccountFolders = Set(UserDefaults.standard.stringArray(forKey: expandedAccountFoldersKey) ?? [])
@@ -172,8 +185,8 @@ final class MailStore {
             // Herdr returns `rex://`, which opens Rex, where the new tab waits.
             if let link = Self.sessionURL(from: data), await UIApplication.shared.open(link) { return }
             notice = Self.isHerdrSession(data)
-                ? "Opened a Claude session in Herdr on the mini."
-                : "Opened a Claude thread in T3 on the mini."
+                ? "Opened a session in Herdr on the mini."
+                : "Opened a thread in T3 on the mini."
         } catch {
             notice = "Couldn’t confirm that the session opened. \(friendly(error))"
         }
@@ -486,52 +499,76 @@ final class MailStore {
         }
     }
 
+    func matchingReply(to ref: MessageRef, all: Bool = false) -> LocalDraft? {
+        localDrafts.first { draft in
+            draft.revision == nil && draft.reply == ref && draft.account == ref.account
+                && (draft.replyAll ?? !draft.cc.isEmpty) == all
+        }
+    }
+
     func newDraft(reply: MailMessage? = nil, all: Bool = false) {
         guard composer == nil else { return }
-        if let recoveredDraft { composer = recoveredDraft; return }
-        composer = reply.map { LocalDraft.reply(to: $0, all: all) } ?? .init(account: account.isEmpty ? snapshot.accounts.first(where: { !$0.hidden })?.id ?? snapshot.accounts.first?.id ?? "" : account)
-    }
-    func remember(_ draft: LocalDraft) {
-        do {
-            if let revision = draft.revision {
-                var edits = recoveredEdits
-                edits[revision.ref.id] = draft
-                try cache.save(edits, name: "draft-edits.json")
-                recoveredEdits = edits
-            } else {
-                try cache.save(draft, name: "draft.json")
-                recoveredDraft = draft
-            }
-        } catch { self.error = "Couldn’t save changes on this phone. Keep the composer open and save to the mini." }
-    }
-    /// Re-keys a recovered edit after it follows its draft to a newer revision.
-    /// Photos and files stay: the edit still owns them.
-    func moveEdit(from old: MessageRef, to draft: LocalDraft) {
-        recoveredEdits.removeValue(forKey: old.id)
-        remember(draft)
-    }
-    func clearDraft(_ draft: LocalDraft? = nil) {
-        if let revision = draft?.revision {
-            let edit = draft ?? recoveredEdits[revision.ref.id]
-            for id in edit?.photos ?? [] { removePhoto(id) }
-            for file in edit?.files ?? [] { removePhoto(file.id) }
-            recoveredEdits.removeValue(forKey: revision.ref.id)
-            do { try cache.save(recoveredEdits, name: "draft-edits.json") }
-            catch { self.error = "Couldn’t clear the recovered draft edit on this phone." }
-            if composer?.id == draft?.id { composer = nil }
+        if let reply {
+            composer = matchingReply(to: reply.ref, all: all) ?? .reply(to: reply, all: all)
         } else {
-            for id in draft?.photos ?? recoveredDraft?.photos ?? [] { removePhoto(id) }
-            for file in draft?.files ?? recoveredDraft?.files ?? [] { removePhoto(file.id) }
-            cache.remove("draft.json")
-            recoveredDraft = nil
-            composer = nil
+            let fallback = snapshot.accounts.first(where: { !$0.hidden }) ?? snapshot.accounts.first
+            composer = .init(account: account.isEmpty ? fallback?.id ?? "" : account)
         }
+    }
+
+    /// A draft's UUID survives a rebased server revision. Two local edits may
+    /// legitimately point at the same server revision after a rebase.
+    @discardableResult
+    func remember(_ draft: LocalDraft) -> Bool {
+        writeShelf([draft] + localDrafts.filter { $0.id != draft.id })
+    }
+
+    private func writeShelf(_ entries: [LocalDraft]) -> Bool {
+        do {
+            if shelfUnavailable { throw CocoaError(.fileReadUnknown) }
+            try cache.save(entries, name: MailCache.shelf)
+            let kept = Set(entries.flatMap(\.localAttachmentIDs))
+            let removed = Set(localDrafts.flatMap(\.localAttachmentIDs)).subtracting(kept)
+            localDrafts = entries
+            for id in removed { removePhoto(id) }
+            return true
+        } catch {
+            self.error = "Couldn’t save changes on this iPhone. Keep the composer open and save to the mini."
+            return false
+        }
+    }
+
+    @discardableResult
+    func clearDraft(_ draft: LocalDraft? = nil) -> Bool {
+        guard let target = draft ?? composer ?? recoveredDraft else { return true }
+        if localDrafts.contains(where: { $0.id == target.id }),
+           !writeShelf(localDrafts.filter { $0.id != target.id }) { return false }
+        if composer?.id == target.id { composer = nil }
+        return true
     }
     private var photoDirectory: URL { cache.directory.appendingPathComponent("compose-photos", isDirectory: true) }
     func storePhoto(_ photo: ComposePhoto) throws {
         try FileManager.default.createDirectory(at: photoDirectory, withIntermediateDirectories: true)
         try photo.data.write(to: photoDirectory.appendingPathComponent(photo.id.uuidString + (photo.isImage ? ".jpg" : ".bin")),
                              options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+    }
+    /// An interrupted or failed write can leave the editor's in-memory copy
+    /// as the only surviving attachment. Retry before closing that editor.
+    func keepAttachments(_ photos: [ComposePhoto], for draft: LocalDraft) -> Bool {
+        guard draft.localAttachmentIDs == Set(photos.map(\.id)) else {
+            error = "An attachment is missing. Add it again before saving."
+            return false
+        }
+        do {
+            for photo in photos {
+                let file = photoDirectory.appendingPathComponent(photo.id.uuidString + (photo.isImage ? ".jpg" : ".bin"))
+                if !FileManager.default.isReadableFile(atPath: file.path) { try storePhoto(photo) }
+            }
+            return true
+        } catch {
+            self.error = "Couldn’t save an attachment on this iPhone. Keep the composer open and try again."
+            return false
+        }
     }
     func removePhoto(_ id: UUID) {
         for ext in [".jpg", ".bin"] {

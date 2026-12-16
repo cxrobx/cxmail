@@ -94,6 +94,8 @@ struct MailMessage: Codable, Hashable, Identifiable {
     var needsAction: String?
     var needsEvidence: String?
     var needsDeadline: String?
+    var needsMembers: [NeedsMember]?
+    var needsReason: String?
     var ref: MessageRef { .init(account: account, folder: folder, uid: uid) }
     var id: String { ref.id }
     var sender: String { fromName.flatMap { $0.isEmpty ? nil : $0 } ?? fromEmail ?? "Unknown sender" }
@@ -212,7 +214,7 @@ struct DraftRevision: Codable, Equatable {
     var baseline: DraftBaseline? = nil
 }
 
-/// A file attached on the phone; its bytes live beside draft.json by id.
+/// A file attached on the phone; its bytes live beside the draft shelf by id.
 struct DraftFile: Codable, Equatable { var id: UUID; var name: String }
 
 struct LocalDraft: Codable, Equatable, Identifiable {
@@ -225,14 +227,21 @@ struct LocalDraft: Codable, Equatable, Identifiable {
     var reply: MessageRef?
     var revision: DraftRevision?
     var bcc: String?
-    /// Photos added on the phone, stored beside draft.json by id (never inline,
+    /// Photos added on the phone, stored beside the draft shelf by id (never inline,
     /// since the draft is re-saved on every keystroke).
     var photos: [UUID]?
     var files: [DraftFile]?
     /// A saved draft's formatted body, edited in place of `body` (which then holds
     /// its plain-text alternative). Nil for a plain-text draft or a new message.
     var bodyHtml: String?
-    var hasContent: Bool { !to.isEmpty || !subject.isEmpty || !body.isEmpty || !(photos ?? []).isEmpty || !(files ?? []).isEmpty }
+    /// Distinguish Reply from Reply All even if a user subsequently changes Cc.
+    /// Older versions saved neither the intent nor a reliable recipient baseline.
+    var replyAll: Bool?
+    var localAttachmentIDs: Set<UUID> { Set((photos ?? []) + (files ?? []).map(\.id)) }
+    var hasContent: Bool {
+        !to.isEmpty || !cc.isEmpty || !(bcc ?? "").isEmpty || !subject.isEmpty || !body.isEmpty
+            || !(bodyHtml ?? "").isEmpty || !localAttachmentIDs.isEmpty
+    }
     static func addresses(_ raw: String) -> [String] {
         raw.split(whereSeparator: { $0 == "," || $0 == ";" || $0.isWhitespace }).map(String.init)
     }
@@ -276,7 +285,7 @@ struct LocalDraft: Codable, Equatable, Identifiable {
         let direct = sender.lowercased() == me ? (message.to ?? []).map(\.email).filter { $0.lowercased() != me } : [sender]
         var seen = Set((direct + [me]).map { $0.lowercased() })
         let cc = all ? ((message.to ?? []) + (message.cc ?? [])).map(\.email).filter { seen.insert($0.lowercased()).inserted } : []
-        return .init(account: message.account, to: direct.joined(separator: ", "), cc: cc.joined(separator: ", "), subject: message.subject.lowercased().hasPrefix("re:") ? message.subject : "Re: " + message.subject, reply: message.ref)
+        return .init(account: message.account, to: direct.joined(separator: ", "), cc: cc.joined(separator: ", "), subject: message.subject.lowercased().hasPrefix("re:") ? message.subject : "Re: " + message.subject, reply: message.ref, replyAll: all)
     }
 }
 

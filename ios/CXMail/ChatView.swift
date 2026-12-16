@@ -56,7 +56,7 @@ struct ChatView: View {
                 .safeAreaInset(edge: .bottom, spacing: 0) { bottomBar(proxy) }
             }
             .background(Color("MailCanvas"))
-            .navigationTitle("Claude").navigationBarTitleDisplayMode(.inline)
+            .navigationTitle("Chat").navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Close chat", systemImage: "xmark") { focused = false; onClose() }.accessibilityIdentifier("closeChat")
@@ -207,7 +207,7 @@ struct ChatView: View {
                 .frame(width: 44, height: 44).contentShape(Rectangle())
         }
         .disabled(!sendEnabled).buttonStyle(.plain).keyboardShortcut(.return, modifiers: .command)
-        .accessibilityLabel(chat.busy ? "Stop Claude" : "Send message").accessibilityIdentifier("chatSend")
+        .accessibilityLabel(chat.busy ? "Stop response" : "Send message").accessibilityIdentifier("chatSend")
     }
     private var sendEnabled: Bool {
         !chat.sending && !chat.starting && (chat.busy || ((mail.chatContextScope == .mail || mail.selected != nil) && (!chat.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !chat.photos.isEmpty)))
@@ -498,7 +498,7 @@ struct TurnWorkFold: View {
                         switch item.kind {
                         case .tool: ToolRow(tool: item)
                         case .assistant:
-                            // Claude's notes between steps, quieter than the reply.
+                            // Chat's notes between steps, quieter than the reply.
                             Text(item.text).font(.footnote).foregroundStyle(.secondary).textSelection(.enabled).padding(.vertical, 4)
                         case .permission:
                             WorkStatusRow(symbol: item.permissionState.hasPrefix("Allowed") ? "checkmark.shield" : "hand.raised",
@@ -567,7 +567,7 @@ struct WorkStatusRow: View {
 
 // MARK: Bottom-bar pieces
 
-/// The floating capsule above the composer while Claude works.
+/// The floating capsule above the composer while Chat works.
 struct WorkingControl: View {
     let chat: ChatStore
     let waiting: Bool

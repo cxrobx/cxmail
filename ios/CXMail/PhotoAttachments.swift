@@ -25,7 +25,7 @@ struct ComposePhoto: Identifiable, Equatable {
 }
 
 enum PhotoEncoder {
-    /// Mail keeps detail; chat matches the size Claude reads images at.
+    /// Mail keeps detail; chat matches the size Chat reads images at.
     static let mailPixels: CGFloat = 2560
     static let chatPixels: CGFloat = 1568
     /// compose_draft caps each file at 25 MB; keep the whole upload under the mini's 48 MiB request cap.
@@ -64,7 +64,7 @@ struct PhotoAddControls: View {
     @Binding var photos: [ComposePhoto]
     let limit: Int
     let maxPixel: CGFloat
-    /// Mail attaches any file; chat only takes images (all Claude can read).
+    /// Mail attaches any file; chat only takes images (all Chat can read).
     var anyFile = false
     /// Chat shows one + menu (Photo Library / Choose Files) as T3's composer does.
     var menu = false
@@ -143,7 +143,7 @@ struct PhotoAddControls: View {
             // Chat can only carry images; mail keeps whatever file was chosen, as is.
             if !anyFile {
                 if let photo = PhotoEncoder.photo(from: data, maxPixel: maxPixel) { photos.append(photo) }
-                else { onError("\(url.lastPathComponent) isn’t an image Claude can read.") }
+                else { onError("\(url.lastPathComponent) isn’t an image Chat can read.") }
                 continue
             }
             guard data.count <= PhotoEncoder.maxFileBytes else {

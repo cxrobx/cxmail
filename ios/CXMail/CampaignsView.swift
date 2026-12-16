@@ -116,7 +116,7 @@ struct CampaignListView: View {
                 }
             } else if store.listState == .loaded {
                 ContentUnavailableView("No campaigns", systemImage: "megaphone",
-                    description: Text("Ask Claude to draft one. You approve it here before anything is sent."))
+                    description: Text("Ask Chat to draft one. You approve it here before anything is sent."))
                     .listRowBackground(Color.clear)
             }
         }

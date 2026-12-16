@@ -161,6 +161,7 @@ struct ComposerView: View {
                     }
                 }
             }
+            .disabled(saving)
             .scrollPosition($scrollPosition)
             .scrollDismissesKeyboard(.interactively)
             .background(Color.mailPaper)
@@ -201,8 +202,14 @@ struct ComposerView: View {
             }
             .interactiveDismissDisabled(draft.hasContent || saving)
             .confirmationDialog("Keep your changes?", isPresented: $cancel, titleVisibility: .visible) {
-                Button("Keep on this iPhone") { store.remember(draft); store.composer = nil; dismiss() }
-                Button("Discard changes", role: .destructive) { store.clearDraft(draft); dismiss() }
+                Button("Keep on this iPhone") {
+                    guard store.keepAttachments(photos, for: draft), store.remember(draft) else { error = store.error; return }
+                    store.composer = nil
+                    dismiss()
+                }
+                Button("Discard changes", role: .destructive) {
+                    if store.clearDraft(draft) { dismiss() } else { error = store.error }
+                }
                 Button("Continue writing", role: .cancel) { }
             }
             .sheet(item: $attachment) { item in
@@ -224,14 +231,12 @@ struct ComposerView: View {
                 // notification must not reopen it or resurrect its recovered copy.
                 guard store.composer?.id == value.id else { return }
                 store.composer = value
-                store.remember(value)
+                if !store.remember(value) { error = store.error }
             }
             .onChange(of: photos) { old, new in
-                let kept = Set(new.map(\.id))
                 for photo in new where !old.contains(photo) {
-                    do { try store.storePhoto(photo) } catch { self.error = "Couldn’t keep that photo on this phone. Save the draft before leaving." }
+                    do { try store.storePhoto(photo) } catch { self.error = "Couldn’t save an attachment on this phone. Try saving again before leaving." }
                 }
-                for photo in old where !kept.contains(photo.id) { store.removePhoto(photo.id) }
                 let images = new.filter(\.isImage), files = new.filter { !$0.isImage }
                 draft.photos = images.isEmpty ? nil : images.map(\.id)
                 draft.files = files.isEmpty ? nil : files.map { DraftFile(id: $0.id, name: $0.name) }
@@ -443,7 +448,7 @@ struct ComposerView: View {
             guard !Task.isCancelled, !saving, draft.revision?.ref == old.ref, draft.revision?.digest == old.digest,
                   preview.ref != old.ref || preview.digest != old.digest else { return }
             if !draft.hasLocalTextEdits {
-                applyLatestRevision(preview, replaceText: true)
+                guard applyLatestRevision(preview, replaceText: true) else { return }
                 newer = nil
                 updateNotice = "Updated to the latest version."
             } else {
@@ -457,6 +462,7 @@ struct ComposerView: View {
 
     private func save(review: Bool) async {
         guard !saving else { return }
+        guard store.keepAttachments(photos, for: draft) else { error = store.error; return }
         focus = nil; bodyFocused = false; saving = true; error = nil
         if newer != nil, draft.revision?.draftId != nil {
             saving = false
@@ -542,8 +548,8 @@ struct ComposerView: View {
             .accessibilityHint("Uses your recipients, subject and message when saving.")
     }
 
-    private func applyLatestRevision(_ p: DraftPreview, replaceText: Bool) {
-        guard let old = draft.revision else { return }
+    private func applyLatestRevision(_ p: DraftPreview, replaceText: Bool) -> Bool {
+        guard let old = draft.revision else { return false }
         var next = draft
         next.revision = DraftRevision(
             ref: p.ref, digest: p.digest, from: p.from.email,
@@ -559,12 +565,13 @@ struct ComposerView: View {
             next.bodyHtml = p.editHtml
             showCopies = !next.cc.isEmpty || !(next.bcc ?? "").isEmpty
         }
-        store.moveEdit(from: old.ref, to: next)
+        guard store.remember(next) else { error = store.error; return false }
         draft = next
+        return true
     }
 
     private func rebase(onto found: NewerRevision, keepLatestText: Bool) async {
-        applyLatestRevision(found.preview, replaceText: keepLatestText)
+        guard applyLatestRevision(found.preview, replaceText: keepLatestText) else { return }
         newer = nil
         if let review = found.pendingReview {
             await save(review: review)
@@ -686,8 +693,7 @@ struct ReviewView: View {
                         }
                         if let editable = preview.editText, currentSchedule == nil {
                             Button("Edit draft", systemImage: "square.and.pencil") {
-                                if let recovered = store.recoveredEdits[preview.ref.id],
-                                   recovered.revision?.digest == preview.digest {
+                                if let recovered = store.edit(for: preview) {
                                     openEditor(recovered)
                                     return
                                 }

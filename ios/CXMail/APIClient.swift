@@ -64,9 +64,9 @@ final class APIClient {
     }
     static func timeout(for path: String) -> TimeInterval {
         if path == "/api/search" { return 45 }
-        if path == "/api/needs-you" { return 150 }
+        if path == "/api/needs-you" || path.hasPrefix("/api/needs-you/") { return 150 }
         if path == "/api/message" { return 210 }
-        if path == "/api/answer-mail" { return 150 }
+        if path == "/api/answer-mail" || path == "/api/outbox/desktop/cancel" { return 150 }
         // Campaign calls run the signed helper, which the mini allows 120s.
         if path.hasPrefix("/api/campaign") { return 150 }
         if ["/api/send", "/api/schedule", "/api/draft-preview", "/api/draft-edit", "/api/draft-attachment", "/api/message-attachment", "/api/body", "/api/image-trust", "/api/proposed-reply"].contains(path) { return 150 }

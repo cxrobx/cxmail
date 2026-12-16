@@ -14,6 +14,8 @@ import UIKit
     static var starred = Set<Int>()
     static var read = Set<Int>()
     static var notify = Set<Int>()
+    static var needsMark: String?
+    static var needsRule = "suggested"
     static var saved = false
     static var editedSubject: String?
     static let formattedDraftHTML = "<p>Thanks, Tuesday works.</p><ul><li><strong>Room:</strong> the studio</li><li>Bring the plan</li></ul>"
@@ -51,6 +53,7 @@ import UIKit
         UIPasteboard.general.image = image
     }
     static var scheduled: [[String: Any]] = []
+    static var desktopSchedules: [[String: Any]] = []
     static var missingDrafts = Set<Int>()
     static var draftPreviewRequests = 0
     static func message(_ uid: Int = 10, detail: Bool = false) -> [String: Any] {
@@ -131,6 +134,29 @@ import UIKit
             if ProcessInfo.processInfo.arguments.contains("--offline") { throw URLError(.notConnectedToInternet) }
             if ProcessInfo.processInfo.arguments.contains("--empty") || q["account"] == "personal" || (q["q"] != nil && q["q"] != "project") { result = [[String: Any]]() }
             else { result = (10...17).map { message($0) }.filter { !archived.contains($0["uid"] as! Int) && (q["view"] != "unread" || !($0["read"] as! Bool)) && (q["view"] != "starred" || ($0["starred"] as! Bool)) } }
+        case "/api/needs-you/history":
+            let mark: [String: Any] = ["id": "fixture-mark", "account": "me@example.com",
+                "sender": "jordan@example.org", "sender_name": "Jordan Lee", "member_count": 2,
+                "subject": "A good place to pick this up", "marked_at": "2026-12-14T10:00:00.000Z", "kind": needsMark ?? "false_positive"]
+            let scope: [String: Any] = ["account_id": "work", "account": "me@example.com", "marks": 2,
+                "sender": "alerts@example.org", "subject": "Backup stopped unexpectedly", "state": needsRule]
+            result = ["marks": needsMark == nil ? [] : [mark], "patterns": [scope]]
+        case "/api/needs-you/feedback":
+            switch body?["action"] as? String {
+            case "mark":
+                guard let members = body?["members"] as? [[String: Any]], members.count == 2,
+                      members.first?["source_id"] as? Int64 == 80 else { throw MailError.unexpected }
+                needsMark = body?["kind"] as? String
+                result = ["ok": true, "id": "fixture-mark"]
+            case "restore":
+                guard body?["id"] as? String == "fixture-mark" else { throw MailError.unexpected }
+                needsMark = nil
+            case "rule":
+                guard body?["account_id"] as? String == "work" else { throw MailError.unexpected }
+                let decision = body?["decision"] as? String
+                needsRule = decision == "apply" ? "active" : decision == "dismiss" ? "dismissed" : "suggested"
+            default: throw MailError.unexpected
+            }
         case "/api/needs-you":
             if ProcessInfo.processInfo.arguments.contains("--offline") { throw URLError(.notConnectedToInternet) }
             var needsResponse = message(10)
@@ -138,10 +164,14 @@ import UIKit
             needsResponse["needs_action"] = "reply"
             needsResponse["needs_evidence"] = "Could you confirm a time this week?"
             needsResponse["needs_deadline"] = "2026-12-03"
+            needsResponse["needs_reason"] = "Direct question"
+            needsResponse["needs_members"] = [10, 12].map { uid -> [String: Any] in
+                ["account_id": "work", "folder_name": "INBOX", "uid": uid, "source_id": uid + 70]
+            }
             var waiting = message(11)
             waiting["needs_lane"] = "waiting"
             waiting["needs_action"] = "follow_up"
-            result = q["account"] == "personal" ? [] : [needsResponse, waiting]
+            result = q["account"] == "personal" ? [] : (needsMark == nil ? [needsResponse, waiting] : [waiting])
         case "/api/search":
             if q["cursor"] != nil && expireSearchCursor { expireSearchCursor = false; throw MailError.searchExpired }
             if q["mode"] != "keyword" && searchBusyCount > 0 { searchBusyCount -= 1; throw MailError.searchBusy }
@@ -326,6 +356,14 @@ import UIKit
             }
             if let uid = body?["uid"] as? Int { sentUIDs.append(uid) }
             sent = true; result = ["ok": true, "draft_removed": true]
+        case "/api/outbox/desktop": result = ["active": true, "rows": desktopSchedules]
+        case "/api/outbox/desktop/cancel":
+            guard let id = body?["id"] as? Int, let revision = body?["revision"] as? String,
+                  let index = desktopSchedules.firstIndex(where: {
+                    $0["id"] as? Int == id && $0["revision"] as? String == revision && $0["status"] as? String == "pending"
+                  }) else { throw MailError.reviewExpired }
+            desktopSchedules.remove(at: index)
+            result = ["ok": true]
         case "/api/scheduled": result = scheduled
         case "/api/schedule":
             if ProcessInfo.processInfo.arguments.contains("--stale-draft") { throw MailError.server("The draft changed after you reviewed it. Reopen it and review again.") }

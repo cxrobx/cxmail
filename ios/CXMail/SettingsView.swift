@@ -47,6 +47,12 @@ struct SettingsView: View {
                         Text("Tab names are saved on this device.")
                     }
                 }
+                Section {
+                    NavigationLink {
+                        NeedsSettings(store: store)
+                    } label: { Label("Needs You", systemImage: "checklist") }
+                    .accessibilityIdentifier("needsSettings")
+                }
                 Section("Appearance") {
                     Picker("Appearance", selection: $appearance) {
                         ForEach(AppAppearance.allCases) { mode in Text(mode.title).tag(mode) }
@@ -58,7 +64,7 @@ struct SettingsView: View {
                     Label(store.online ? "Connected" : "Not connected", systemImage: store.online ? "checkmark.icloud" : "icloud.slash")
                     if let url = store.api.baseURL { Text(url.absoluteString).font(.footnote).textSelection(.enabled) }
                     Button("Check connection") { Task { await store.load() } }
-                } header: { Text("Mac mini") } footer: { Text("Keep Tailscale connected on the phone. CXMail must be running on the mini to sync new mail. Sending and Claude also run there.") }
+                } header: { Text("Mac mini") } footer: { Text("Keep Tailscale connected on the phone. CXMail must be running on the mini to sync new mail. Sending and Chat also run there.") }
                 Section {
                     Text("Recent mail and opened messages are cached for reading offline. Replies are saved locally as you write.")
                     Button("Clear saved mail", role: .destructive) { clear = true }

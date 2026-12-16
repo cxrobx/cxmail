@@ -233,6 +233,40 @@ final class CXMailTests: XCTestCase {
         XCTAssertTrue(store.rows.contains { $0.ref == row.ref })
     }
 
+    func testNeedsFeedbackRoundTripAndIsolation() async throws {
+        Fixtures.needsMark = nil
+        Fixtures.needsRule = "suggested"
+        defer { Fixtures.needsMark = nil; Fixtures.needsRule = "suggested" }
+        let store = MailStore(api: api(), cache: cache())
+        await store.load()
+        let inbox = store.snapshot.lists[store.listKey]
+        let key = store.listKey
+        store.tab = .needsYou
+        await store.load()
+        let request = try XCTUnwrap(store.rows.first)
+        let waiting = try XCTUnwrap(store.rows.last)
+        XCTAssertEqual(request.needsMembers?.count, 2)
+        XCTAssertEqual(request.needsReason, "Direct question")
+        await store.markNeeds(waiting, as: .notImportant)
+        XCTAssertNil(Fixtures.needsMark)
+        for kind in [NeedsMark.notImportant, .falsePositive] {
+            await store.markNeeds(request, as: kind)
+            XCTAssertEqual(store.rows.map(\.needsLane), [.waiting])
+            XCTAssertEqual(inbox, store.snapshot.lists[key])
+            let history: NeedsHistory = try await store.api.get("/api/needs-you/history")
+            XCTAssertEqual(history.marks.first?.kind, kind)
+            let undo = try XCTUnwrap(store.needsUndo)
+            try await store.restoreNeeds(undo.id)
+            XCTAssertEqual(store.rows.first?.id, request.id)
+            XCTAssertNil(store.needsUndo)
+            let pattern = try XCTUnwrap(history.patterns.first)
+            try await store.decideNeeds(pattern, .apply)
+            XCTAssertEqual(Fixtures.needsRule, "active")
+            try await store.decideNeeds(pattern, .remove)
+            XCTAssertEqual(Fixtures.needsRule, "suggested")
+        }
+    }
+
     func testNeedsYouLoadsBothLanesAndRespectsAccountScope() async {
         let store = MailStore(api: api(), cache: cache())
         store.tab = .needsYou
@@ -542,6 +576,93 @@ final class CXMailTests: XCTestCase {
     func testAccountFolderUIDIdentityDoesNotCollide() {
         XCTAssertNotEqual(MessageRef(account: "ab", folder: "c", uid: 1).id, MessageRef(account: "a", folder: "bc", uid: 1).id)
         XCTAssertNotEqual(MessageRef(account: "a", folder: "Inbox", uid: 1).id, MessageRef(account: "a", folder: "Archive", uid: 1).id)
+    }
+    func testDesktopAndPhoneScheduleIDsCannotCrossCancel() async throws {
+        let before = Fixtures.scheduled
+        defer { Fixtures.scheduled = before; Fixtures.desktopSchedules = [] }
+        Fixtures.scheduled = [["id": 1, "status": "pending"]]
+        Fixtures.desktopSchedules = [["id": 1, "subject":"Cover", "recipients":"pat@example.org",
+            "send_at":"2027-01-02T16:30:00.000Z", "status":"pending", "revision": String(repeating: "a", count: 64)]]
+        let client = api()
+        let desktop: DesktopOutbox = try await client.get("/api/outbox/desktop")
+        let item = try XCTUnwrap(desktop.rows.first)
+        XCTAssertNotNil(item.date)
+        var stale = item
+        stale.revision = String(repeating: "b", count: 64)
+        do {
+            try await ScheduleCancellation.desktop(stale).send(using: client)
+            XCTFail("Stale review accepted")
+        } catch MailError.reviewExpired {}
+        XCTAssertEqual(Fixtures.desktopSchedules.count, 1)
+        try await ScheduleCancellation.desktop(item).send(using: client)
+        XCTAssertTrue(Fixtures.desktopSchedules.isEmpty)
+        XCTAssertEqual(Fixtures.scheduled.first?["status"] as? String, "pending")
+    }
+
+    func testLocalRepliesResumeOnlyTheirExactOriginAndKeepFilesAcrossRestart() throws {
+        let disk = cache(); defer { try? FileManager.default.removeItem(at: disk.directory) }
+        let store = MailStore(api: api(), cache: disk)
+        let original = MailMessage(account: "work", folder: "INBOX", uid: 7, subject: "Proof",
+                                   fromEmail: "pat@example.org", date: "", snippet: "", read: false,
+                                   starred: false, attachments: false)
+        var other = original
+        other.folder = "Archive"
+        let file = ComposePhoto(file: Data("Original".utf8), name: "proof.txt")
+        let otherFile = ComposePhoto(file: Data("Other".utf8), name: "proof.txt")
+        var one = LocalDraft.reply(to: original, all: false)
+        var two = LocalDraft.reply(to: other, all: false)
+        one.files = [.init(id: file.id, name: file.name)]
+        two.files = [.init(id: otherFile.id, name: otherFile.name)]
+        XCTAssertFalse(store.keepAttachments([], for: one))
+        XCTAssertTrue(store.keepAttachments([file], for: one))
+        try store.storePhoto(otherFile)
+        store.remember(one); store.remember(two)
+        let restarted = MailStore(api: api(), cache: disk)
+        XCTAssertEqual(restarted.localDrafts, [two, one])
+        restarted.newDraft(reply: original)
+        XCTAssertEqual(restarted.composer, one)
+        XCTAssertNil(restarted.matchingReply(to: original.ref, all: true))
+        XCTAssertNil(restarted.matchingReply(to: .init(account: "personal", folder: "INBOX", uid: 7)))
+        restarted.clearDraft(two)
+        XCTAssertEqual(restarted.composer, one)
+        XCTAssertEqual(restarted.loadFiles(one.files!).first?.data, file.data)
+        XCTAssertTrue(restarted.loadFiles(two.files!).isEmpty)
+        restarted.composer = nil
+        restarted.newDraft()
+        XCTAssertNotEqual(restarted.composer?.id, one.id)
+        XCTAssertNil(restarted.composer?.reply)
+        XCTAssertEqual(MailStore(api: api(), cache: disk).localDrafts, [one])
+    }
+
+    func testLegacyDraftShelfMigrationAndRevisionRebasePreserveDistinctEdits() throws {
+        let disk = cache(); defer { try? FileManager.default.removeItem(at: disk.directory) }
+        let local = LocalDraft(account: "a", bcc: "pat@example.org")
+        XCTAssertTrue(local.hasContent)
+        let ref = MessageRef(account: "a", folder: "Drafts", uid: 3)
+        var edit = LocalDraft(account: "a", body: "Mine", revision: .init(ref: ref, digest: "a", from: "me@example.org", attachments: []))
+        try disk.save(local, name: "draft.json")
+        try disk.save([ref.id: edit], name: "draft-edits.json")
+        let first = MailStore(api: api(), cache: disk)
+        XCTAssertEqual(first.localDrafts, [local, edit])
+        edit.revision?.ref.uid = 5
+        edit.revision?.digest = "b"
+        var other = edit
+        other.id = UUID(); other.body = "Other device"
+        first.remember(other); first.remember(edit)
+        let second = MailStore(api: api(), cache: disk)
+        XCTAssertEqual(second.localDrafts, [edit, other, local])
+        second.clearDraft(edit)
+        XCTAssertEqual(second.localDrafts, [other, local])
+        second.account = "b"
+        XCTAssertTrue(second.visibleLocalDrafts.isEmpty)
+    }
+
+    func testUnreadableDraftShelfCannotBeSilentlyReplaced() throws {
+        let disk = cache(); defer { try? FileManager.default.removeItem(at: disk.directory) }
+        try disk.save("legacy format", name: MailCache.shelf)
+        let store = MailStore(api: api(), cache: disk)
+        XCTAssertFalse(store.remember(LocalDraft(account: "a", body: "New")))
+        XCTAssertEqual(disk.load(MailCache.shelf, as: String.self), "legacy format")
     }
     func testDraftSurvivesRelaunchAndCacheClearing() throws {
         let disk = cache(); defer { try? FileManager.default.removeItem(at: disk.directory) }

@@ -1,7 +1,7 @@
 # CXMail for iPhone
 
 A native SwiftUI companion for CXMail Remote. The Mac remains the mail engine:
-credentials, IMAP sync, search, sending and Claude stay there. This app uses the
+credentials, IMAP sync, search, sending and Chat stay there. This app uses the
 existing authenticated, tailnet-only HTTPS API; there are no mailbox credentials
 or new authentication services on the phone. The web client remains available.
 
@@ -31,6 +31,11 @@ account, set `CXMAIL_ASC_KEY_PATH`, `CXMAIL_ASC_KEY_ID`, and
 - Inbox categories, Unread, Drafts, Sent, per-account selection and search.
 - Needs You shows the mini’s action queue, with Needs my response and Waiting on
   them lanes, request evidence, deadlines and links to the underlying messages.
+  On an incoming request, tap ••• for Not important or False positive. Undo
+  reverses the whole group. Open Tune Needs You or Settings → Needs You to
+  restore older marks, review suggestions and manage alert rules. Feedback
+  lives on the mini. The Duo and mini see each other's changes on refresh.
+  The laptop keeps its own history. Feedback needs a connection to the mini.
 - Native message navigation, swipe/context actions, archive, star, read/unread,
   move and recoverable Trash; linked conversation messages.
 - Plain-text composing/reply/reply-all, local recovery, save on the mini, and
@@ -40,6 +45,10 @@ account, set `CXMAIL_ASC_KEY_PATH`, `CXMAIL_ASC_KEY_ID`, and
   send retry after an ambiguous connection failure.
 - Tap Edit draft in review to edit recipients, subject and body. Saving creates
   a new review and retains the original attachments.
+- **Drafts on this iPhone** keeps multiple local messages, replies and edits
+  with their attachments, filtered by account. Inbox offers the latest local
+  composition. Reply resumes only the matching account, folder, message and
+  reply mode. New message always opens a blank composer.
 - Tap an attachment in draft review to inspect it. Word, Excel and PowerPoint
   use paginated previews from the mini when available. Quick Look handles the original
   if conversion fails and previews other supported attachments. Share uses the
@@ -54,7 +63,7 @@ account, set `CXMAIL_ASC_KEY_PATH`, `CXMAIL_ASC_KEY_ID`, and
 - Compact glass send controls, Send now and Schedule send with an explicit final
   confirmation. The mini persists schedules while the phone is closed; the clock
   in Drafts opens pending sends, cancellation and delivery outcomes.
-- Claude chat on the mini with streaming, tool details, permission requests,
+- Chat on the mini with streaming, tool details, permission requests,
   interruption and new-chat controls. Closing the sheet pauses polling without
   killing the conversation. Returning resumes it. This shares the server's one
   remote chat slot with the PWA.
@@ -114,7 +123,11 @@ then confirm. The schedule uses the phone's timezone. The mini must be awake and
 online; a sleeping mini picks up the send after waking. Changes to the reviewed
 draft stop delivery. Pending schedules can be cancelled without deleting the
 draft. An uncertain outcome requires checking Sent before any manual retry.
-These companion schedules are separate from desktop compose-window schedules.
+The clock in Drafts opens **Outbox**. Phone and desktop schedules on the mini
+keep separate owners, even if two rows share an ID. Cancelling a pending
+desktop send checks its displayed revision on the mini. A missing desktop
+service or stale check-in is shown separately. **History** includes recent
+sent items and cancelled phone schedules. The phone never takes over delivery.
 
 ## Campaigns
 
@@ -167,7 +180,7 @@ above these presentation changes.
 
 Tap the composer's context label to choose “Your mail” or “Current email”. Current
 email follows the message open in the reader and shows its subject. Choosing a
-scope changes the next request without restarting Claude or clearing history or
+scope changes the next request without restarting Chat or clearing history or
 unsent text. If no message is open, email context is unavailable; an existing
 email-scoped draft requires selecting a message or choosing Your mail before send.
 The native client supplies the exact account/folder/UID reference per turn, keeping
@@ -197,7 +210,7 @@ bash scripts/verify.sh <compact-duo-simulator-udid> <ipad-simulator-udid>
 ```
 
 The compact suite covers reading rendered HTML, reply recovery after relaunch,
-compose/review/confirmed-send, stale-draft refusal, Claude permission denial,
+compose/review/confirmed-send, stale-draft refusal, Chat permission denial,
 search, empty and offline states, rotation, and a fictional fixed-width email’s
 right edge and footer. Native WebKit tests assert fitted bounds, unchanged
 responsive/wide scaling, disabled email scripts and the image CSP. The separate iPad run constrains
