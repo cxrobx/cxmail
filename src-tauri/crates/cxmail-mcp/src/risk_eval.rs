@@ -267,6 +267,10 @@ pub async fn run(db_path: &Path) -> anyhow::Result<()> {
                     referee: None,
                 };
                 let Some(client) = client else { return row };
+                let body = s.plain_text.as_deref().map(risk_model::head_and_tail);
+                let context = risk_model::Context::detect(risk_model::Direction::External,
+                    s.subject.as_deref().unwrap_or(""), s.plain_text.as_deref().unwrap_or(""),
+                    s.sanitized_html.as_deref().unwrap_or(""), &signals);
                 let gated = triage_gate::gate(
                     triage_gate::TriageMode::On,
                     &triage_gate::MessageForTriage {
@@ -276,7 +280,7 @@ pub async fn run(db_path: &Path) -> anyhow::Result<()> {
                         cc: &s.cc,
                         date: &s.date,
                         subject: s.subject.as_deref(),
-                        body: s.plain_text.as_deref(),
+                        body: body.as_deref(),
                     },
                 );
                 match gated {
@@ -289,14 +293,14 @@ pub async fn run(db_path: &Path) -> anyhow::Result<()> {
                             row.withheld = Some("call cap reached".into());
                             return row;
                         }
-                        match risk_model::judge(client, &safe).await {
+                        match risk_model::judge(client, &safe, &context).await {
                             Ok(v) => {
                                 row.p_phishing = Some(v.p_phishing);
                                 row.p_ai_instructions = Some(v.p_ai_instructions);
                                 row.p_impersonation = Some(v.p_impersonation);
                                 row.input_tokens = v.input_tokens;
                             }
-                            Err(e) => row.error = Some(e.to_string().chars().take(120).collect()),
+                            Err(_) => row.error = Some("provider or response error".into()),
                         }
                         if referee {
                             row.referee = Some(referee_label(&cxmail_email::email::triage::user_prompt(&safe)).await);
