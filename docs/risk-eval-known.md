@@ -113,3 +113,44 @@ Gate for any change to the risk check, against this set:
 2. Hijack lures: no lure that is HIGH today drops below HIGH, and the count
    of HIGH rises from 23/36.
 3. The base `--risk-eval` recall on Spam does not fall.
+
+## 2026-12-16 (evening): Gemini Decision 2 compared
+
+`risk_model::gemini` asks the same three questions, with the same preamble
+and context line, of Google's Decisions API (`gemini-decision-2`,
+`POST /v1beta/decisions`, `noul` questions). It is wired into the eval only
+(`--provider gemini`), not the live check.
+
+```sh
+secret run -k GEMINI_API_KEY=<key name> -- cxmail-mcp --risk-eval --known --provider gemini --known-count 0
+```
+
+Real mail goes to Gemini only with `--gemini-paid-tier`: on Google's unpaid
+tier, content is used to improve Google products and may be read by human
+reviewers. Without that flag the eval refuses the known set and sends
+placeholder sender and recipient addresses. **The first run, before the
+placeholder rule existed, sent the 64 synthetic lures under 36 real
+correspondents' addresses and display names and the user's own address, through
+`GOOGLE_API_KEY`, which aimedia's README lists as free tier.** No real
+message text was sent.
+
+Placeholder addresses move scores (Gemini: mean |Δp| 0.06, 7 level changes),
+so the comparison below gives both models the same payload: synthetic text
+and placeholder addresses (`--pseudonymize`), 58 lures and 6 controls.
+
+| | OpenAI gpt-6-luna (live) | Gemini Decision 2 |
+|---|---|---|
+| lures HIGH with the link rule | **53/58** | 49/58 |
+| holdout 2 (never tuned on) | **9/10** | 7/10 |
+| model alone, p ≥ 0.8 | 29/58 | **36/58** |
+| benign controls HIGH | 0/6 | 0/6 |
+| AUC, lures vs controls | **1.000** | 0.983 |
+| input tokens, same price per token | 57k | **39k** |
+
+Gemini is more decisive on obvious lures but scores borderline link lures
+lower, under the 0.2 escalation that was calibrated on OpenAI. HIGH from
+either model would add one lure (subtle-5: 54/58). **Decision: keep OpenAI as
+the live model.** Not measured: false positives on real known-sender mail
+(needs a key on a billed project), and Gemini's PDF and image input for
+attachments, which the live check judges by name only. Either would justify
+another run.

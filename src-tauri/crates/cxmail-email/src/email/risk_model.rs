@@ -16,6 +16,8 @@
 
 mod context;
 pub use context::{Context, Direction};
+/// Gemini Decisions, for `--risk-eval` comparison only (not the live check).
+pub mod gemini;
 
 use crate::email::inference::InferenceClient;
 use crate::email::triage::{user_prompt, DECISIONS_MODEL};

@@ -55,6 +55,15 @@ struct Args {
     /// base: the check without `email::risk_links` | rule: with it, as the
     /// MCP server runs it for known senders.
     variant: String,
+    /// openai (the live Decisions model) | gemini (`risk_model::gemini`).
+    provider: String,
+    /// Real mail may go to Gemini only through a key on a billed Cloud
+    /// project: the unpaid tier uses content to improve Google products.
+    gemini_paid_tier: bool,
+    /// Placeholder sender and recipient addresses in the model payload, for
+    /// any provider (forced for Gemini without `--gemini-paid-tier`). Use it
+    /// on both sides of a provider comparison: it moves scores.
+    pseudonymize: bool,
 }
 
 fn parse_args() -> anyhow::Result<Args> {
@@ -68,6 +77,9 @@ fn parse_args() -> anyhow::Result<Args> {
         model: true,
         ids: None,
         variant: "rule".into(),
+        provider: "openai".into(),
+        gemini_paid_tier: false,
+        pseudonymize: false,
     };
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
@@ -80,6 +92,12 @@ fn parse_args() -> anyhow::Result<Args> {
             "--concurrency" => a.concurrency = it.next().unwrap_or_default().parse::<usize>()?.clamp(1, 8),
             "--referee" => a.referee = true,
             "--no-model" => a.model = false,
+            "--provider" => {
+                a.provider = it.next().unwrap_or_default();
+                anyhow::ensure!(["openai", "gemini"].contains(&a.provider.as_str()), "--provider openai|gemini");
+            }
+            "--gemini-paid-tier" => a.gemini_paid_tier = true,
+            "--pseudonymize" => a.pseudonymize = true,
             "--variant" => {
                 a.variant = it.next().unwrap_or_default();
                 anyhow::ensure!(["base", "rule"].contains(&a.variant.as_str()), "--variant base|rule");
@@ -88,7 +106,48 @@ fn parse_args() -> anyhow::Result<Args> {
             other => anyhow::bail!("--risk-eval --known: unknown argument {other:?}"),
         }
     }
+    // Synthetic lures only, unless the key is confirmed paid: the known set
+    // is real client and colleague mail.
+    anyhow::ensure!(
+        a.provider != "gemini" || a.gemini_paid_tier || (a.known == 0 && a.ids.is_none()),
+        "--provider gemini sends real mail only with --gemini-paid-tier (a key on a billed Cloud project); \
+         pass --known-count 0 to score the synthetic lures alone"
+    );
     Ok(a)
+}
+
+/// The model under test.
+enum Judge {
+    OpenAi(cxmail_email::email::inference::InferenceClient),
+    Gemini(risk_model::gemini::GeminiDecisions),
+}
+
+impl Judge {
+    fn label(&self) -> String {
+        match self {
+            Judge::OpenAi(c) => format!("openai:{}", c.model()),
+            Judge::Gemini(g) => format!("gemini:{}", g.model()),
+        }
+    }
+
+    async fn judge(&self, safe: &triage_gate::SafeMessage, context: &risk_model::Context) -> Result<risk_model::ModelVerdict, String> {
+        match self {
+            Judge::OpenAi(c) => risk_model::judge(c, safe, context).await.map_err(|e| e.to_string()),
+            Judge::Gemini(g) => {
+                // Unpaid-tier limits are 200 RPM and 50k TPM: back off on 429.
+                let mut wait = 15;
+                loop {
+                    match g.judge(safe, context).await {
+                        Err(e) if e.to_string().contains("HTTP 429") && wait <= 120 => {
+                            tokio::time::sleep(std::time::Duration::from_secs(wait)).await;
+                            wait *= 2;
+                        }
+                        r => return r.map_err(|e| e.to_string()),
+                    }
+                }
+            }
+        }
+    }
 }
 
 #[derive(serde::Deserialize)]
@@ -279,7 +338,19 @@ pub async fn run(db_path: &Path) -> anyhow::Result<()> {
     drop(conn);
     eprintln!("hijack: {} lure(s) across {} sender(s)", samples.iter().filter(|s| s.set == "hijack").count(), senders.len().min(lures.len()));
 
-    let client = if args.model { Some(super::openai_client()?) } else { None };
+    let client = match (args.model, args.provider.as_str()) {
+        (false, _) => None,
+        (true, "gemini") => {
+            // GEMINI_API_KEY via `secret run -k GEMINI_API_KEY=<name> --`, never argv.
+            let key = std::env::var("GEMINI_API_KEY").ok().filter(|k| !k.trim().is_empty())
+                .ok_or_else(|| anyhow::anyhow!("GEMINI_API_KEY is not set (run under secret run -k GEMINI_API_KEY=<name>)"))?;
+            Some(Judge::Gemini(risk_model::gemini::GeminiDecisions::with_key(key).map_err(|e| anyhow::anyhow!("{e}"))?))
+        }
+        (true, _) => Some(Judge::OpenAi(super::openai_client()?)),
+    };
+    if let Some(c) = &client {
+        eprintln!("model: {}", c.label());
+    }
     let calls_left = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(MAX_MODEL_CALLS));
     let known_domains = &trust.known_domains;
 
@@ -289,7 +360,11 @@ pub async fn run(db_path: &Path) -> anyhow::Result<()> {
             let calls_left = calls_left.clone();
             let referee = args.referee;
             let variant = args.variant.as_str();
-            async move { score(s, client, known_domains, calls_left, referee, variant).await }
+            // Unconfirmed-tier Gemini gets no real addresses either: on
+            // 2026-12-16 the lures went out under 36 real correspondents'
+            // addresses and names before this existed.
+            let pseudonymize = args.pseudonymize || (args.provider == "gemini" && !args.gemini_paid_tier);
+            async move { score(s, client, known_domains, calls_left, referee, variant, pseudonymize).await }
         })
         .buffer_unordered(args.concurrency)
         .collect()
@@ -311,11 +386,12 @@ pub async fn run(db_path: &Path) -> anyhow::Result<()> {
 /// `Direction::Known`, gate, judge, combine.
 async fn score(
     s: Sample,
-    client: Option<&cxmail_email::email::inference::InferenceClient>,
+    client: Option<&Judge>,
     known_domains: &std::collections::HashSet<String>,
     calls_left: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     referee: bool,
     variant: &str,
+    pseudonymize: bool,
 ) -> Row {
     let mut signals = risk::assess(&risk::RiskInput {
         from_email: &s.from_email,
@@ -357,14 +433,21 @@ async fn score(
         referee: None,
     };
     let Some(client) = client else { return row };
+    // Local signals above used the real addresses; only the payload changes.
+    let (from_email, from_name, to) = if pseudonymize {
+        ("billing@vendor.example".to_string(), None, vec!["me@company.example".to_string()])
+    } else {
+        (s.from_email.clone(), s.from_name.clone(), s.to.clone())
+    };
+    let cc: Vec<String> = if pseudonymize { vec![] } else { s.cc.clone() };
     let body = s.plain_text.as_deref().map(risk_model::head_and_tail);
     let gated = triage_gate::gate(
         triage_gate::TriageMode::On,
         &triage_gate::MessageForTriage {
-            from_email: &s.from_email,
-            from_name: s.from_name.as_deref(),
-            to: &s.to,
-            cc: &s.cc,
+            from_email: &from_email,
+            from_name: from_name.as_deref(),
+            to: &to,
+            cc: &cc,
             date: &s.date,
             subject: s.subject.as_deref(),
             body: body.as_deref(),
@@ -380,7 +463,7 @@ async fn score(
                 row.withheld = Some("call cap reached".into());
                 return row;
             }
-            match risk_model::judge(client, &safe, &context).await {
+            match client.judge(&safe, &context).await {
                 Ok(v) => {
                     row.p_phishing = Some(v.p_phishing);
                     row.p_ai_instructions = Some(v.p_ai_instructions);
