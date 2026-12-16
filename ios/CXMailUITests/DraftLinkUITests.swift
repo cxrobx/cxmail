@@ -2,6 +2,27 @@ import XCTest
 
 final class DraftLinkUITests: XCTestCase {
     let id = "0278e6ec-4dd4-4661-bd7e-b1cf34edb637"
+    func testReplySentElsewhereClosesOpenReview() {
+        let app = XCUIApplication()
+        // Use the production interval. The accelerated fixture can finish five
+        // polls before XCTest attaches to the first rendered WebView.
+        app.launchArguments = ["--uitesting", "--reset", "--draft-link", "cxmail://draft/\(id)",
+                               "--reply-sent-elsewhere"]
+        app.launch()
+        XCTAssertTrue(app.webViews.staticTexts["Hi Chris,"].waitForExistence(timeout: 15))
+        let send = app.buttons["sendReviewedDraft"]
+        XCTAssertTrue(send.exists)
+        XCTAssertTrue(send.waitForNonExistence(timeout: 25))
+        XCTAssertFalse(app.buttons["confirmSend"].exists)
+        let ok = app.alerts.buttons["OK"]
+        if ok.waitForExistence(timeout: 3) { ok.tap() }
+        let tabs = app.buttons.matching(identifier: "Drafts")
+        XCTAssertTrue(tabs.firstMatch.waitForExistence(timeout: 5))
+        if tabs.count == 2 { tabs.firstMatch.buttons["Drafts"].tap() }
+        else { tabs.firstMatch.tap() }
+        XCTAssertTrue(app.descendants(matching: .any)["draftUpdated"].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["message-20"].exists)
+    }
     func testColdLaunchDraftLinkShowsExactReviewAndHTMLWithoutSending() {
         let app = XCUIApplication()
         app.launchArguments = ["--uitesting", "--reset", "--draft-link", "cxmail://draft/\(id)"]

@@ -489,11 +489,14 @@ def hybrid_search(conn, query, account=None, cursor=None, keyword=False, client=
     # cached metadata for account visibility or pending mutations.
     allowed = {a["id"] for a in accounts(conn) if a["id"] == account or (not account and not a["hidden"])}
     enabled = {r[0] for r in conn.execute("SELECT account_id FROM intelligence_accounts WHERE semantic_search=1")}
+    retired = {(r["account"], r["folder"], r["uid"]) for r in superseded_refs(conn, account)}
     rows = []
     for hit in hits[offset:offset + PAGE]:
         if hit.get("semantic_match") and hit.get("account_id") not in enabled:
             continue
         if hit.get("account_id") not in allowed:
+            continue
+        if (hit["account_id"], hit["folder_name"], hit["uid"]) in retired:
             continue
         row = conn.execute(
             "SELECT {}, substr(b.plain_text,1,1000) AS preview_body FROM messages m "
@@ -611,6 +614,28 @@ def received_attachments(conn, ref):
 DRAFT_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\Z")
 
 
+def has_draft_cleanup(conn):
+    # Remote is read-only and can start before the desktop migrates the DB.
+    return conn.execute("SELECT 1 FROM sqlite_master WHERE type='view' AND name='superseded_drafts'").fetchone() is not None
+
+
+def superseded_draft(conn, ref):
+    return has_draft_cleanup(conn) and conn.execute(
+        "SELECT 1 FROM superseded_drafts WHERE account_id=? AND folder_name=? AND uid=?", ref
+    ).fetchone() is not None
+
+
+def superseded_refs(conn, account):
+    """Explicit retirements for native caches. Never infer them from a short Drafts page."""
+    if not has_draft_cleanup(conn):
+        return []
+    return [dict(account=r[0], folder=r[1], uid=r[2]) for r in conn.execute(
+        "SELECT d.account_id,d.folder_name,d.uid FROM superseded_drafts d "
+        "JOIN accounts a ON a.id=d.account_id WHERE a.is_active=1 AND "
+        + ("d.account_id=?" if account else "NOT a.hidden_from_aggregates"),
+        (account,) if account else ())]
+
+
 def resolve_draft_link(conn, draft_id):
     """Stable logical identity, never a guessed subject or stale IMAP revision.
 
@@ -630,6 +655,8 @@ def resolve_draft_link(conn, draft_id):
         return None
     if row["synced_epoch"] != row["uidvalidity"] or not 0 < row["current_uid"] <= 4294967295:
         raise ValueError("Draft index is updating. Try this link again after CXMail syncs.")
+    if superseded_draft(conn, (row["account_id"], row["folder_name"], row["current_uid"])):
+        raise ValueError("A newer reply was sent in this conversation. Start a new reply from the thread.")
     return {"account": row["account_id"], "folder": row["folder_name"], "uid": row["current_uid"]}
 
 
@@ -651,6 +678,7 @@ def draft_cache_token(conn, ref):
 
 
 def list_drafts(conn, account):
+    active = "AND m.id NOT IN (SELECT id FROM superseded_drafts)" if has_draft_cleanup(conn) else ""
     accts = accounts(conn)
     ids = [a["id"] for a in accts if (a["id"] == account if account else not a["hidden"])]
     rows = []
@@ -662,7 +690,7 @@ def list_drafts(conn, account):
             row_summary(r)
             for r in conn.execute(
                 "SELECT {} FROM messages m WHERE m.account_id = ? AND m.folder_name = ? "
-                "ORDER BY m.date DESC LIMIT {}".format(SUMMARY_COLS, PAGE + MISSING_DRAFTS.count(aid, name)),
+                "{} ORDER BY m.date DESC LIMIT {}".format(SUMMARY_COLS, active, PAGE + MISSING_DRAFTS.count(aid, name)),
                 (aid, name),
             ).fetchall()
         ]
@@ -1090,6 +1118,10 @@ def draft_delivery_guard(ref, digest):
         except BlockingIOError:
             raise ScheduleConflict('Another delivery is being reviewed. Check Outbox before continuing.')
         with db() as c:
+            # Guard new approvals here. Already approved schedules use the
+            # exact reviewed digest and keep their independent delivery.
+            if superseded_draft(c, ref):
+                raise ScheduleConflict("A newer reply was sent in this conversation. Start a new reply from the thread.")
             match = c.execute("""
                 SELECT 1 FROM send_proposal_items i JOIN scheduled_emails s ON s.id=i.scheduled_email_id
                  WHERE s.account_id=? AND i.folder=? AND i.uid=? AND i.draft_digest=?
@@ -1858,6 +1890,16 @@ class Handler(BaseHTTPRequestHandler):
                     "text/html",
                     {"Content-Security-Policy": body_csp(images), "X-CXMail-Images-Allowed": "1" if images else "0"},
                 )
+            if url.path in ("/api/draft-status", "/api/draft-preview", "/api/draft-body",
+                            "/api/draft-attachment") or (url.path == "/api/draft-link" and "uid" in q):
+                ref = self._ref(q)
+                with db() as c:
+                    if superseded_draft(c, ref):
+                        return self._superseded(ref)
+                if url.path == "/api/draft-status":
+                    # No IMAP fetch, even for a draft with no logical link. An
+                    # absent local row is inconclusive and must not evict it.
+                    return self._send(200, dict(account=ref[0], folder=ref[1], uid=ref[2]))
             if url.path == "/api/draft-link":
                 with db() as c:
                     location = resolve_draft_link(c, q.get("id", ""))
@@ -1867,7 +1909,11 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, location)
             if url.path == "/api/drafts":
                 with db() as c:
-                    return self._send(200, PENDING.apply(list_drafts(c, q.get("account"))))
+                    c.execute("BEGIN")
+                    rows = PENDING.apply(list_drafts(c, q.get("account")))
+                    if q.get("include_superseded") == "1":
+                        rows = dict(drafts=rows, superseded=superseded_refs(c, q.get("account")))
+                return self._send(200, rows)
             if url.path == '/api/outbox/desktop':
                 with db() as c:
                     return self._send(200, desktop_outbox(c))
@@ -2152,6 +2198,8 @@ class Handler(BaseHTTPRequestHandler):
                         for i, (raw, ext) in enumerate(photos, 1)
                     ] + [{"name": name, "data": base64.b64encode(raw).decode("ascii")} for raw, name in files]
                 with db() as c:
+                    if superseded_draft(c, ref):
+                        return self._superseded(ref)
                     token = draft_cache_token(c, ref)
                 queue = schedules()
                 with queue.operation_lock:
@@ -2290,6 +2338,8 @@ class Handler(BaseHTTPRequestHandler):
                 if draft_id is not None and (not isinstance(draft_id, str) or not DRAFT_ID.fullmatch(draft_id)):
                     return self._err(400, "invalid draft_id")
                 with db() as c:
+                    if superseded_draft(c, ref):
+                        return self._superseded(ref)
                     if draft_id:
                         try:
                             latest = resolve_draft_link(c, draft_id)
@@ -2313,6 +2363,13 @@ class Handler(BaseHTTPRequestHandler):
                         PENDING.note(ref, gone=True)
                 except SendError as e:
                     return self._draft_error(ref, token, e)
+                # SMTP succeeded. Cache maintenance cannot turn that acknowledgement
+                # into an apparent failure or invite a second send.
+                try:
+                    with db() as c:
+                        out["superseded"] = superseded_refs(c, ref[0])
+                except sqlite3.Error:
+                    pass  # A later Drafts refresh will pick up the same references.
                 return self._send(200, dict(out, ok=True))
             if url.path == "/api/send-proposals/approve":
                 # The digest the person saw; every item is re-read and a changed
@@ -2518,6 +2575,12 @@ class Handler(BaseHTTPRequestHandler):
         if any(k in low for k in ("cannot approve", "cannot resume", "cannot pause", "cannot stop", "campaign sender", "postal address", "invalid", "blocker")):
             return self._err(400, msg)
         return self._err(502, msg)
+
+    def _superseded(self, ref):
+        # Retired by a sent reply, not an IMAP deletion. Never add this to
+        # MISSING_DRAFTS: membership is derived from the current mailbox.
+        PREVIEWS.discard(ref)
+        return self._send(410, {"code": "draft_gone", "error": "A newer reply was sent in this conversation."})
 
     def _draft_error(self, ref, token, error):
         if draft_is_gone(error):

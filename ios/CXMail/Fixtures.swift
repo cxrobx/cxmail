@@ -55,6 +55,7 @@ import UIKit
     static var scheduled: [[String: Any]] = []
     static var desktopSchedules: [[String: Any]] = []
     static var missingDrafts = Set<Int>()
+    static var supersededDrafts: [MessageRef] = []
     static var draftPreviewRequests = 0
     static func message(_ uid: Int = 10, detail: Bool = false) -> [String: Any] {
         var value: [String: Any] = ["account": "work", "folder": "INBOX", "uid": uid,
@@ -215,8 +216,17 @@ import UIKit
                 "uncited": false
             ]
         case "/api/folders": result = [["name": "Archive", "label": "Archive", "type": "archive"], ["name": "Projects", "label": "Projects", "type": "other"]]
-        case "/api/draft-link":
+        case "/api/draft-status", "/api/draft-link":
             let args = ProcessInfo.processInfo.arguments
+            if let uid = Int(q["uid"] ?? "") {
+                let ref = MessageRef(account: q["account"] ?? "", folder: q["folder"] ?? "", uid: uid)
+                if args.contains("--reply-sent-elsewhere"), draftPreviewRequests > 0 {
+                    liveDraftPolls += 1
+                    if liveDraftPolls >= 5 { supersededDrafts = [ref] }
+                }
+                if supersededDrafts.contains(ref) { throw MailError.draftUnavailable }
+                if path == "/api/draft-status" { result = ref.payload; break }
+            }
             if draftLinkUnavailable || args.contains("--draft-link-unavailable") { throw URLError(.notConnectedToInternet) }
             var uid = draftLinkUID
             if args.contains("--newer-revision") {
@@ -241,7 +251,13 @@ import UIKit
                 var current = draft; current["uid"] = 21; current["subject"] = "A current draft to review"
                 drafts.append(current)
             }
-            result = sent ? [] : drafts.filter { !missingDrafts.contains($0["uid"] as! Int) }
+            let active = sent ? [] : drafts.filter {
+                let uid = $0["uid"] as! Int
+                return !missingDrafts.contains(uid) && !supersededDrafts.contains(MessageRef(account: "work", folder: "Drafts", uid: uid))
+            }
+            if q["include_superseded"] == "1" {
+                result = ["drafts": active, "superseded": supersededDrafts.map(\.payload)]
+            } else { result = active }
         case "/api/action":
             let uid = body?["uid"] as? Int ?? 0
             switch body?["action"] as? String {
@@ -355,7 +371,10 @@ import UIKit
                 throw MailError.reviewExpired
             }
             if let uid = body?["uid"] as? Int { sentUIDs.append(uid) }
-            sent = true; result = ["ok": true, "draft_removed": true]
+            sent = true
+            var response: [String: Any] = ["ok": true, "draft_removed": true]
+            if !supersededDrafts.isEmpty { response["superseded"] = supersededDrafts.map(\.payload) }
+            result = response
         case "/api/outbox/desktop": result = ["active": true, "rows": desktopSchedules]
         case "/api/outbox/desktop/cancel":
             guard let id = body?["id"] as? Int, let revision = body?["revision"] as? String,

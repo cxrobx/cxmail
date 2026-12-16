@@ -86,6 +86,7 @@ pub async fn send_email(
         if !deliver.await? {
             return Err(AppError::General("Delivery was interrupted. Review Outbox.".into()));
         }
+        let _ = app.emit("scheduled-send-processed", 1);
         return Ok(SendResult { send_id: None, message_id });
     }
     let event_id = send_id.clone();
@@ -236,7 +237,7 @@ pub async fn resolve_draft_link(
             .filter(|s| !s.is_empty() && s.len() <= 128)
     };
     let conn = state.db.safe_lock();
-    match (clean(draft_id), clean(account_id), uid) {
+    let location = match (clean(draft_id), clean(account_id), uid) {
         (Some(id), None, None) => Ok(db::drafts::get(&conn, &id)?.map(|r| DraftLocation {
             account_id: r.account_id,
             folder: r.folder_name,
@@ -257,7 +258,11 @@ pub async fn resolve_draft_link(
         _ => Err(AppError::General(
             "a draft link names a draft_id, or an account id and a UID".to_string(),
         )),
+    }?;
+    if let Some(loc) = &location {
+        db::draft_cleanup::ensure_current(&conn, &loc.account_id, &loc.folder, loc.uid)?;
     }
+    Ok(location)
 }
 
 #[tauri::command]
@@ -387,6 +392,7 @@ pub async fn edit_draft(
 
     let existing = {
         let conn = state.db.safe_lock();
+        db::draft_cleanup::ensure_current(&conn, &account_id, &old_folder, uid)?;
         db::drafts::find_by_uid(&conn, &account_id, &old_folder, uid)?
     };
     let draft_id = existing

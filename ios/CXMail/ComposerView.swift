@@ -437,6 +437,9 @@ struct ComposerView: View {
         defer { checkingUpdate = false }
         let target: MessageRef
         switch await store.checkLatestRevision(for: old.ref, draftId: id) {
+        case .gone:
+            error = "A newer reply was sent. Your changes are still saved on this iPhone."
+            return
         case .updated(let latest): target = latest
         case .current:
             guard checkSameUIDDigest else { return }
@@ -815,8 +818,15 @@ struct ReviewView: View {
         loading = true; error = nil; html = nil; preview = nil; attempted = false; reviewExpired = false; currentSchedule = nil
         defer { loading = false }
         var destination = target ?? activeRef
-        if followLink, case .updated(let latest) = await store.checkLatestRevision(for: destination, draftId: activeDraftId) {
-            destination = latest
+        if followLink, let activeDraftId {
+            switch await store.checkLatestRevision(for: destination, draftId: activeDraftId) {
+            case .updated(let latest): destination = latest
+            case .gone:
+                guard !Task.isCancelled else { return }
+                await store.refreshAfterMissingDraft(destination, presented: ref)
+                return
+            case .current: break
+            }
         }
         do {
             let p: DraftPreview = try await store.api.get("/api/draft-preview", query: destination.query)
@@ -844,6 +854,12 @@ struct ReviewView: View {
         let revision = await store.checkLatestRevision(for: currentRef, draftId: currentDraftId)
         guard !Task.isCancelled, !loading, !refreshing, !sending, !schedule, !scheduled, attachment == nil,
               activeRef == currentRef, preview?.digest == currentPreview.digest else { return }
+        if revision == .gone {
+            confirm = false
+            reviewExpired = true
+            await store.refreshAfterMissingDraft(currentRef, presented: ref)
+            return
+        }
         if case .updated(let latest) = revision {
             await refreshToLatest(latest, reason: "Updated to the latest version of this draft.", requiresReview: false)
             return
@@ -928,9 +944,6 @@ struct ReviewView: View {
             let outcome = try await store.sendReviewedDraft(preview, draftId: activeDraftId)
             switch outcome {
             case .sent(let result):
-                if result.draftRemoved {
-                    store.removeCachedDraft(preview.ref)
-                }
                 store.review = nil; store.clearLinkedReview()
                 if store.selected == preview.ref || store.selected == ref { store.selected = nil }
                 dismiss(); store.notice = result.draftRemoved ? "Sent." : result.note ?? "Sent. Check Drafts on the Mac for the remaining copy."

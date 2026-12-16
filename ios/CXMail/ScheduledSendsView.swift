@@ -64,9 +64,14 @@ struct ScheduleSendView: View {
         guard !saving && !attempted else { return }
         saving = true; attempted = true; error = nil
         defer { saving = false }
-        if case .updated = await store.checkLatestRevision(for: preview.ref, draftId: preview.draftId) {
+        switch await store.checkLatestRevision(for: preview.ref, draftId: preview.draftId) {
+        case .gone:
+            error = "A newer reply was sent. This draft can’t be scheduled."
+            return
+        case .updated:
             self.error = "This draft was updated. Close Schedule send and review the new version before scheduling."
             return
+        case .current: break
         }
         do {
             var body = preview.ref.payload

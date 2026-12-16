@@ -218,6 +218,14 @@ pub fn finish(conn: &Connection, id: i64, failure: Option<&str>) -> Result<(), A
         return record_outcome(conn, id, "failed", failure);
     }
     let tx = conn.unchecked_transaction()?;
+    // Capture the thread before record_outcome drops References. Cleanup
+    // must never roll back an accepted delivery or turn it into a retry.
+    let reply = tx.query_row(
+        "SELECT account_id, json_extract(email_json,'$.references'), json_extract(email_json,'$.in_reply_to')
+         FROM scheduled_emails WHERE id=?1 AND json_valid(email_json)",
+        [id],
+        |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?, r.get::<_, Option<String>>(2)?)),
+    );
     record_outcome(&tx, id, "sent", None)?;
     // The Sent record retains only the envelope needed for the reminder.
     // Invalid legacy payloads have no reminder. A second completion cannot
@@ -240,6 +248,11 @@ pub fn finish(conn: &Connection, id: i64, failure: Option<&str>) -> Result<(), A
         )?;
     }
     tx.commit()?;
+    if let Ok((account, references, parent)) = reply {
+        if let Err(e) = super::draft_cleanup::record_reply(conn, &account, references.as_deref(), parent.as_deref()) {
+            log::warn!("Could not invalidate older drafts for sent Outbox item {id}: {e}");
+        }
+    }
     Ok(())
 }
 

@@ -1006,6 +1006,50 @@ class Api(unittest.TestCase):
         rows = self.j("/api/drafts")
         self.assertEqual([(r["folder"], r["uid"], r["draft"]) for r in rows], [("[Gmail]/Drafts", 3, True)])
 
+    def test_superseded_draft_drops_out_of_list_and_link(self):
+        draft_id = "0c58515c-55fe-445a-9344-8caee339c8e4"
+        with sqlite3.connect(FIXTURE) as c:
+            c.execute("INSERT INTO drafts VALUES (?,?,?,?,?)", (draft_id, "a1", "[Gmail]/Drafts", 3, 100))
+            c.execute("CREATE VIEW superseded_drafts AS SELECT id,account_id,folder_name,uid FROM messages "
+                      "WHERE account_id='a1' AND folder_name='[Gmail]/Drafts' AND uid=3")
+        try:
+            self.assertEqual(self.j("/api/drafts"), [])
+            retired = {"account": "a1", "folder": "[Gmail]/Drafts", "uid": 3}
+            self.assertEqual(self.j("/api/drafts?include_superseded=1"),
+                             {"drafts": [], "superseded": [retired]})
+            self.assertEqual(self.j("/api/drafts?include_superseded=1&account=a2")["superseded"], [])
+            self.assertEqual(self.req("/api/draft-link?id=" + draft_id)[0], 400)
+            with patch.object(server, "run_send_bin") as helper:
+                for endpoint in ("draft-preview", "draft-body", "draft-attachment", "draft-status", "draft-link"):
+                    query = urllib.parse.urlencode(dict(retired, id=draft_id, digest=DIGEST, index=0))
+                    status, _, response = self.req("/api/" + endpoint + "?" + query)
+                    self.assertEqual(status, 410)
+                    self.assertEqual(json.loads(response)["code"], "draft_gone")
+                for endpoint in ["/api/send", "/api/schedule", "/api/draft-edit"]:
+                    status, _, response = self.req(endpoint, body=dict(retired, digest=DIGEST))
+                    self.assertEqual(status, 410)
+                    self.assertEqual(json.loads(response)["code"], "draft_gone")
+                    self.assertIn(b"newer reply", response)
+                helper.assert_not_called()
+            self.assertFalse(server.MISSING_DRAFTS.items)
+            unknown = dict(retired, uid=77)
+            self.assertEqual(self.j("/api/draft-status?" + urllib.parse.urlencode(unknown)), unknown)
+        finally:
+            with sqlite3.connect(FIXTURE) as c:
+                c.execute("DROP VIEW superseded_drafts")
+                c.execute("DELETE FROM drafts WHERE draft_id=?", (draft_id,))
+
+    def test_confirmed_send_returns_retired_refs_without_risking_acknowledgement(self):
+        body = {"account": "a1", "folder": "[Gmail]/Drafts", "uid": 3, "digest": DIGEST}
+        old = dict(account="a1", folder="[Gmail]/Drafts", uid=2)
+        with patch.object(server, "superseded_refs", return_value=[old]) as refs:
+            result = self.j("/api/send", body=body)
+            self.assertTrue(result["ok"])
+            self.assertEqual(result["superseded"], [old])
+            self.assertEqual(refs.call_args.args[1], "a1")
+        with patch.object(server, "superseded_refs", side_effect=sqlite3.OperationalError("busy")):
+            self.assertTrue(self.j("/api/send", body=body)["ok"])
+
     def test_inbox_search_still_skips_drafts(self):
         self.assertNotIn("[Gmail]/Drafts", [r["folder"] for r in self.j("/api/messages?q=budget")])
 

@@ -138,7 +138,33 @@ struct DraftPreview: Decodable {
 
 struct DraftResult: Decodable { var ok: Bool; var result: String?; var draft: MessageRef? }
 struct ComposeContext: Decodable { var from: String; var html: String? }
-struct SendResult: Decodable, Equatable { var ok: Bool; var draftRemoved: Bool; var note: String? }
+struct SendResult: Decodable, Equatable {
+    var ok: Bool
+    var draftRemoved: Bool
+    var note: String?
+    var superseded: [MessageRef]?
+}
+
+struct DraftPage: Decodable {
+    let drafts: [MailMessage]
+    let superseded: [MessageRef]
+
+    init(from decoder: Decoder) throws {
+        // Older companions return only the visible page. Absence from that
+        // page is never proof that a cached revision has been superseded.
+        if var list = try? decoder.unkeyedContainer() {
+            var rows: [MailMessage] = []
+            while !list.isAtEnd { rows.append(try list.decode(MailMessage.self)) }
+            drafts = rows
+            superseded = []
+        } else {
+            let data = try decoder.container(keyedBy: Keys.self)
+            drafts = try data.decode([MailMessage].self, forKey: .drafts)
+            superseded = try data.decode([MessageRef].self, forKey: .superseded)
+        }
+    }
+    private enum Keys: CodingKey { case drafts, superseded }
+}
 struct ScheduledSend: Decodable, Identifiable {
     var id: Int
     var account: String

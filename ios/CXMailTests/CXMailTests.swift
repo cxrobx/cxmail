@@ -531,6 +531,57 @@ final class CXMailTests: XCTestCase {
             XCTAssertEqual(FailingProtocol.calls, 1)
         }
     }
+    func testConfirmedReplyRetiresOnlyServerIdentifiedCopiesAcrossCaches() async throws {
+        Fixtures.sent = false
+        Fixtures.sentUIDs = []
+        Fixtures.draftLinkUID = 20
+        defer { Fixtures.supersededDrafts = []; Fixtures.sent = false; Fixtures.sentUIDs = [] }
+        let store = MailStore(api: api(), cache: cache())
+        var sent = try APIClient.decoder.decode(MailMessage.self, from: JSONSerialization.data(withJSONObject: Fixtures.message()))
+        sent.account = "work"; sent.folder = "Drafts"; sent.uid = 20
+        var old = sent; old.uid = 19
+        var other = old; other.account = "personal"
+        var newer = old; newer.uid = 21
+        let rows = [old, sent, other, newer]
+        store.rows = rows
+        store.snapshot.lists = ["drafts|||": rows, "drafts||work|": [old, sent, newer], "search|||saved": rows]
+        store.snapshot.messages[old.id] = old; store.snapshot.html[old.id] = "Obsolete"
+        store.selected = newer.ref
+        let local = LocalDraft(account: "work", to: "jordan@example.org", body: "Unsent edits")
+        store.remember(local)
+        Fixtures.supersededDrafts = [old.ref]
+        let preview: DraftPreview = try await store.api.get("/api/draft-preview", query: sent.ref.query)
+        _ = try await store.sendReviewedDraft(preview, draftId: nil)
+        XCTAssertEqual(Fixtures.sentUIDs, [20])
+        XCTAssertEqual(store.rows, [other, newer])
+        XCTAssertEqual(store.selected, newer.ref)
+        let restored = MailStore(api: api(), cache: store.cache)
+        XCTAssertEqual(restored.snapshot.lists["drafts|||"], [other, newer])
+        XCTAssertEqual(restored.snapshot.lists["drafts||work|"], [newer])
+        XCTAssertEqual(restored.snapshot.lists["search|||saved"], [other, newer])
+        XCTAssertNil(restored.snapshot.messages[old.id]); XCTAssertNil(restored.snapshot.html[old.id])
+        XCTAssertEqual(restored.recoveredDraft, local)
+    }
+
+    func testDraftRefreshAfterDesktopSendRetiresExactCopiesEvenWithoutLink() async throws {
+        defer { Fixtures.supersededDrafts = [] }
+        let store = MailStore(api: api(), cache: cache())
+        store.tab = .drafts
+        var old = try APIClient.decoder.decode(MailMessage.self, from: JSONSerialization.data(withJSONObject: Fixtures.message()))
+        old.account = "work"; old.folder = "Drafts"; old.uid = 20
+        var unrelated = old; unrelated.uid = 90
+        store.snapshot.lists["saved-search"] = [old, unrelated]
+        Fixtures.supersededDrafts = [old.ref]
+        let state = await store.checkLatestRevision(for: old.ref, draftId: nil)
+        XCTAssertEqual(state, .gone)
+        await store.load()
+        XCTAssertNil(store.mailboxError)
+        XCTAssertFalse(store.rows.contains(old))
+        XCTAssertEqual(store.snapshot.lists["saved-search"], [unrelated])
+        let legacy = try APIClient.decoder.decode(DraftPage.self, from: Data("[]".utf8))
+        XCTAssertTrue(legacy.superseded.isEmpty)
+    }
+
     func testMissingDraftClearsAllCachedReferencesAndPreservesLocalReply() async throws {
         Fixtures.missingDrafts = [20]
         defer { Fixtures.missingDrafts = [] }

@@ -290,7 +290,16 @@ final class MailStore {
             case .needsYou: path = "/api/needs-you"
             default: path = "/api/messages"
             }
-            let fetched: [MailMessage] = try await api.get(path, query: items)
+            let fetched: [MailMessage]
+            if tab == .drafts {
+                items.append(.init(name: "include_superseded", value: "1"))
+                let page: DraftPage = try await api.get(path, query: items)
+                guard token == generation, key == listKey, !Task.isCancelled else { return }
+                discardServerCopies(Set(page.superseded))
+                fetched = page.drafts
+            } else {
+                fetched = try await api.get(path, query: items)
+            }
             guard token == generation, key == listKey, !Task.isCancelled else { return }
             var seen = Set<String>()
             rows = (more ? rows + fetched : fetched).filter { seen.insert($0.id).inserted }
@@ -617,10 +626,16 @@ final class MailStore {
     /// Checks whether the logical draft (`draftId`) now points to a newer IMAP revision
     /// via the read-only SQLite `/api/draft-link` lookup. Transient failures return `.current`.
     func checkLatestRevision(for ref: MessageRef, draftId: String?) async -> DraftRevisionCheck {
-        guard let draftId, !draftId.isEmpty else { return .current }
         do {
-            let latest: MessageRef = try await api.get("/api/draft-link", query: [.init(name: "id", value: draftId)])
+            let latest: MessageRef
+            if let draftId, !draftId.isEmpty {
+                latest = try await api.get("/api/draft-link", query: ref.query + [.init(name: "id", value: draftId)])
+            } else {
+                latest = try await api.get("/api/draft-status", query: ref.query)
+            }
             return latest == ref ? .current : .updated(latest)
+        } catch MailError.draftUnavailable {
+            return .gone
         } catch {
             return .current
         }
@@ -632,8 +647,10 @@ final class MailStore {
         let resolvedId = preview.draftId ?? draftId
         if let resolvedId, !resolvedId.isEmpty {
             do {
-                let latest: MessageRef = try await api.get("/api/draft-link", query: [.init(name: "id", value: resolvedId)])
+                let latest: MessageRef = try await api.get("/api/draft-link", query: preview.ref.query + [.init(name: "id", value: resolvedId)])
                 if latest != preview.ref { return .superseded(latest) }
+            } catch MailError.draftUnavailable {
+                return .missing
             } catch {
                 if Self.isCancellation(error) { throw error }
                 // Index lag (404) or transient lookup error falls through to /api/send, which
@@ -645,6 +662,11 @@ final class MailStore {
         if let resolvedId, !resolvedId.isEmpty { body["draft_id"] = resolvedId }
         do {
             let result: SendResult = try await api.post("/api/send", body: body)
+            if result.ok {
+                var retired = Set((result.superseded ?? []).filter { $0.account == preview.ref.account })
+                if result.draftRemoved { retired.insert(preview.ref) }
+                removeCachedDrafts(retired)
+            }
             return .sent(result)
         } catch MailError.draftUnavailable {
             if case .updated(let latest) = await checkLatestRevision(for: preview.ref, draftId: resolvedId) {
@@ -661,7 +683,7 @@ final class MailStore {
     func refreshAfterMissingDraft(_ ref: MessageRef, presented: MessageRef? = nil) async {
         // The mini confirmed this exact server revision is gone. Invalidate
         // that revision in every saved list, keeping unrelated drafts and locally typed replies.
-        removeCachedDraft(ref)
+        removeCachedDrafts([ref])
         await load()
         let matches = { (candidate: MessageRef?) in candidate == ref || (presented != nil && candidate == presented) }
         // A different selection made during refresh belongs to the user.
@@ -674,12 +696,21 @@ final class MailStore {
             notice = Self.linkedDraftGoneNotice
         }
     }
-    func removeCachedDraft(_ ref: MessageRef) {
+    private func removeCachedDrafts(_ refs: Set<MessageRef>) {
+        guard !refs.isEmpty else { return }
         generation += 1; loading = false; loadingMore = false
-        rows.removeAll { $0.ref == ref }
-        for key in Array(snapshot.lists.keys) { snapshot.lists[key]?.removeAll { $0.ref == ref } }
-        snapshot.messages.removeValue(forKey: ref.id); snapshot.html.removeValue(forKey: ref.id)
+        discardServerCopies(refs)
         persist()
+    }
+    // Never match by subject, or touch the separate shelf of local compositions.
+    private func discardServerCopies(_ refs: Set<MessageRef>) {
+        guard !refs.isEmpty else { return }
+        rows.removeAll { refs.contains($0.ref) }
+        for key in Array(snapshot.lists.keys) { snapshot.lists[key]?.removeAll { refs.contains($0.ref) } }
+        for ref in refs {
+            snapshot.messages.removeValue(forKey: ref.id)
+            snapshot.html.removeValue(forKey: ref.id)
+        }
     }
     static let linkedDraftGoneNotice = "That draft was already sent or deleted, so there’s nothing to open. Check Sent to confirm."
     func clearCache() {
@@ -694,6 +725,7 @@ final class MailStore {
 
 enum DraftRevisionCheck: Equatable {
     case current
+    case gone
     case updated(MessageRef)
 }
 

@@ -5,6 +5,7 @@ pub mod campaigns;
 pub mod categories;
 pub mod claude_repos;
 pub mod draft_blobs;
+pub mod draft_cleanup;
 pub mod drafts;
 pub mod folders;
 pub mod followup;

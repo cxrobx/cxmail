@@ -31,6 +31,12 @@ A requested follow-up is created in the same transaction that records acceptance
 
 Draft cleanup runs after recorded acceptance. The mail engine checks the Drafts mailbox, live UIDVALIDITY, latest X-CXMail-Draft-Id revision and local edit claim before moving the exact UID to Trash. If these cannot be established, the draft may remain. Cleanup failure never causes another send.
 
+## Superseded replies
+
+After SMTP acceptance, CXMail records the latest reply time for that account and thread. A synced Sent reply also counts, including mail sent elsewhere before the upgrade. The v78 `superseded_drafts` view excludes earlier reply drafts from conversations, draft counts, Drafts lists and local search. Only threads with reply headers qualify. A subject match, an incoming message, an unconfirmed delivery or a scheduled time alone cannot retire a draft. Already approved Outbox deliveries retain their own schedules.
+
+The alternatives remain on IMAP for recovery. CXMail refuses new approvals and edits of those obsolete revisions. Background sync checks Drafts UIDs even when no new mail arrives, so copies removed by another device disappear from the cache.
+
 ## Release checks
 
 Fixtures cover competition, stale edits and cancellation, interrupted workers, late holds, independent reminders, retained attachments and mailbox generation changes. A signed release still needs an awake Mac test with the foreground app quit, a sleep/wake check, and controlled SMTP acceptance and rejection checks. Use a designated test account with explicit authorization.

@@ -60,6 +60,11 @@ account, set `CXMAIL_ASC_KEY_PATH`, `CXMAIL_ASC_KEY_ID`, and
   revision clears that obsolete reference from all phone caches and refreshes
   Drafts. Choose the current draft for a fresh review. Network failures retain
   the draft and its retry action; locally typed replies are preserved.
+- After a reply is sent, the mini identifies older alternatives in that account
+  and conversation. The iPhone retires those exact copies from saved mailboxes
+  and searches on send or Drafts refresh. An open review checks every three
+  seconds, including for drafts without a link. A populated Drafts list refreshes
+  every 30 seconds while active. Local compositions and attachments stay on the phone.
 - Compact glass send controls, Send now and Schedule send with an explicit final
   confirmation. The mini persists schedules while the phone is closed; the clock
   in Drafts opens pending sends, cancellation and delivery outcomes.

@@ -1,7 +1,7 @@
 use chrono::{DateTime, FixedOffset, Utc};
 use rusqlite::{Connection, Result};
 
-const CURRENT_VERSION: i32 = 77;
+const CURRENT_VERSION: i32 = 78;
 
 /// Initialize the database, creating tables if needed and running migrations.
 pub fn initialize(conn: &Connection) -> Result<()> {
@@ -284,6 +284,9 @@ pub fn initialize(conn: &Connection) -> Result<()> {
     }
     if version < 77 {
         super::needs_you::feedback::create_tables(conn)?;
+    }
+    if version < 78 {
+        super::draft_cleanup::create_schema(conn)?;
     }
     set_schema_version(conn, CURRENT_VERSION)?;
     Ok(())

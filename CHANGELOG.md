@@ -5,6 +5,7 @@ All notable changes to CXMail are documented here.
 ## Unreleased
 
 ### Changed
+- **Older drafts disappear after you reply.** CXMail clears earlier drafts in the same conversation from the thread, Drafts and search. Replies sent elsewhere count once Sent syncs. New drafts stay visible, and you can recover unsent alternatives through your mail provider.
 - **Switch inboxes on Mac.** Click an account or group above the message list. The arrow next to a group reveals its accounts. Choose Mail groups or Individual accounts in Settings → General → Inbox tabs.
 - **Chat across Mac, iPhone and the web.** Ask in Chat keeps the conversation inside CXMail. Open in Session hands the message to your chosen external app.
 - **Replying marks the thread read.** Once you reply in a thread, from CXMail on the Mac or phone or from Gmail web, the next sync marks the unread inbox messages that came before your reply as read, in Gmail too. Mail that arrives after your reply stays unread, a message you mark unread yourself stays unread, and mail you send yourself doesn't count as a reply.

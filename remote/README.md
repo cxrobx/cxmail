@@ -128,6 +128,18 @@ A new review is required before sending. Cancel an active schedule before editin
 
 ## Draft freshness
 
+The native client requests `/api/drafts?include_superseded=1` for the current page
+and a separate list of superseded account, folder and UID references. The default
+response stays an array for older clients. A confirmed send also returns superseded
+references for its account when available. The mini derives these from schema 78,
+using a later sent reply in the same account and thread. A page boundary or an absent
+cache row says nothing about another draft's validity.
+
+For an open review, `/api/draft-link` accepts the exact reviewed reference alongside
+the logical ID. Unlinked drafts use `/api/draft-status` with the same reference.
+A superseded revision returns HTTP 410 with `draft_gone` so the phone can close
+that review. These checks use SQLite and leave IMAP copies recoverable.
+
 Draft list metadata comes from the mini's read-only cache. If the signed helper
 confirms a particular revision no longer exists on IMAP, preview/send returns
 HTTP 410 with `code: draft_gone`. The native app removes that exact reference

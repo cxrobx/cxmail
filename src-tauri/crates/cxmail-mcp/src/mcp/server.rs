@@ -3630,7 +3630,10 @@ impl CxMailMcp {
               OR m.to_list LIKE ?1 OR m.cc_list LIKE ?1 OR m.snippet LIKE ?1 \
               OR mb.plain_text LIKE ?1)"
         };
-        let mut conditions: Vec<String> = vec![like_group.to_string()];
+        let mut conditions = vec![
+            like_group.to_string(),
+            "m.id NOT IN (SELECT id FROM superseded_drafts)".to_string(),
+        ];
         let mut sql_params: Vec<Box<dyn rusqlite::types::ToSql>> = vec![Box::new(pattern)];
         let mut idx: usize = 2;
 
@@ -5303,6 +5306,9 @@ impl CxMailMcp {
             }
         };
         let old_uid = expected_uid;
+        let source_folder = row.as_ref().map_or(drafts_folder, |r| r.folder_name.as_str());
+        db::draft_cleanup::ensure_current(&conn, &params.account_id, source_folder, old_uid)
+            .map_err(|e| McpError::invalid_params(e.to_string(), None))?;
         let claim_token = uuid::Uuid::new_v4().to_string();
         let (draft_id, old_folder, row_uidvalidity, claimed) = match row {
             Some(row) => {
@@ -5752,7 +5758,9 @@ impl CxMailMcp {
                     }
                 }
             };
-            if resolved.is_some() {
+            if let Some((account, folder, uid, _)) = &resolved {
+                db::draft_cleanup::ensure_current(&conn, account, folder, *uid)
+                    .map_err(|e| McpError::invalid_params(e.to_string(), None))?;
                 break;
             }
         }

@@ -344,8 +344,17 @@ pub fn prepare_reconciliation(
         Vec::new()
     };
 
-    let reconcile_existence = matches!(mode, SyncMode::Full);
-    let existence_uids = if reconcile_existence {
+    // Saving a revision replaces its UID. Other devices can retire drafts
+    // without producing any new headers, so check existence on every tick.
+    let is_drafts: bool = conn.query_row(
+        &format!("SELECT {}", db::folders::is_draft_sql("?1", "?2")),
+        rusqlite::params![account_id, folder],
+        |row| row.get(0),
+    )?;
+    let reconcile_existence = is_drafts || matches!(mode, SyncMode::Full);
+    let existence_uids = if is_drafts {
+        db::messages::get_uids_for_folder(conn, account_id, folder)?
+    } else if reconcile_existence {
         db::messages::get_recent_uids_for_folder(conn, account_id, folder, FULL_EXISTENCE_WINDOW)?
     } else {
         Vec::new()
@@ -770,6 +779,35 @@ mod tests {
         assert_eq!(history::undo(&mut c, rule).unwrap(), 1);
         assert_eq!(source(&c, 1), "user");
         assert!(!source(&c, 4).starts_with("personal:"));
+    }
+
+    #[test]
+    fn background_sync_reconciles_removed_drafts_even_without_new_headers() {
+        let conn = Connection::open_in_memory().unwrap();
+        db::schema::initialize(&conn).unwrap();
+        conn.execute_batch(
+            "INSERT INTO accounts(id,email,provider,imap_host,smtp_host)
+             VALUES ('a','a@example.org','imap','imap.example.org','smtp.example.org');
+             INSERT INTO folders(account_id,name,folder_type) VALUES
+                ('a','Brouillons','drafts'), ('a','INBOX','inbox');",
+        ).unwrap();
+        for folder in ["INBOX", "Brouillons"] {
+            apply_header_batch(&conn, "a", folder, &[header(1, "old"), header(2, "current")], 2, 9).unwrap();
+            let plan = prepare_reconciliation(&conn, "a", folder, SyncMode::Limited).unwrap();
+            if folder == "INBOX" {
+                assert!(!plan.reconcile_existence);
+                continue;
+            }
+            assert_eq!(plan.existence_uids.len(), 2);
+            let fetched = FetchedReconciliation {
+                unseen_uids: None,
+                flags: vec![],
+                existing_on_server: HashSet::from([2]),
+            };
+            let (_, deleted) = apply_reconciliation(&conn, "a", folder, &plan, fetched).unwrap();
+            assert_eq!(deleted, 1);
+            assert_eq!(db::messages::get_uids_for_folder(&conn, "a", folder).unwrap(), [2]);
+        }
     }
 
     /// v60: a synced header carrying `X-CXMail-Draft-Id` links the drafts

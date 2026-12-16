@@ -10,7 +10,7 @@ enum MailError: LocalizedError {
         case .searchExpired: "Search expired. Search again to refresh the results."
         case .searchBusy: "Search is busy. Try again shortly."
         case .reviewExpired: "The draft review expired or the draft changed. Refresh before sending."
-        case .draftUnavailable: "That draft changed or was removed. Choose its latest version from Drafts."
+        case .draftUnavailable: "This draft changed, was removed, or was replaced by a sent reply. Check Drafts or Sent."
         case .campaignChanged: "This campaign changed after you opened it. Review the new version."
         }
     }

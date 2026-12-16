@@ -292,6 +292,7 @@ pub fn list_by_folder(
 
     let eligible_predicate = format!(
         "m.account_id = ?1 AND m.folder_name = ?2{}{}{}
+         AND m.id NOT IN (SELECT id FROM superseded_drafts)
          AND NOT EXISTS (SELECT 1 FROM snoozed_messages s WHERE s.account_id = m.account_id AND s.folder_name = m.folder_name AND s.uid = m.uid)",
         category_filter, mute_filter, unread_filter
     );
@@ -325,6 +326,7 @@ pub fn list_by_folder(
               JOIN keys k
                 ON k.account_id = m.account_id
                AND k.group_key = COALESCE(m.thread_root_id, m.message_id, 'uid:' || m.folder_name || ':' || m.uid)
+             WHERE m.id NOT IN (SELECT id FROM superseded_drafts)
              GROUP BY m.account_id, group_key
          ),
          ranked AS (
@@ -492,6 +494,7 @@ pub fn list_all_inboxes(
               JOIN keys k
                 ON k.account_id = m.account_id
                AND k.group_key = COALESCE(m.thread_root_id, m.message_id, 'uid:' || m.folder_name || ':' || m.uid)
+             WHERE m.id NOT IN (SELECT id FROM superseded_drafts)
              GROUP BY m.account_id, group_key
          ),
          ranked AS (
@@ -1237,7 +1240,7 @@ pub fn get_attachments(
 /// and the survivor is the copy in the most meaningful folder — see
 /// [`folders::folder_rank_sql`] for why Sent outranks both Drafts and Archive.
 ///
-/// Drafts are deliberately NOT excluded. They are returned like any other
+/// Current drafts are returned like any other
 /// member, and the caller tells them apart by their folder: an unsent reply is
 /// something you want to see sitting in the thread it belongs to, as long as
 /// it does not read as a message that was sent. What it must not do is inflate
@@ -1256,6 +1259,7 @@ pub fn get_thread(
                    {rank} AS folder_rank
               FROM messages
              WHERE account_id = ?1
+             AND id NOT IN (SELECT id FROM superseded_drafts)
              AND (thread_root_id = ?2
                   OR message_id = ?2 OR in_reply_to = ?2 OR reference_ids LIKE ?3
                   OR message_id IN (
@@ -1323,6 +1327,7 @@ pub fn get_thread_with_ids(
         "SELECT uid, folder_name, message_id, subject, from_email, date, to_list, cc_list
          FROM messages
          WHERE account_id = ?1
+         AND id NOT IN (SELECT id FROM superseded_drafts)
          AND (message_id = ?2 OR in_reply_to = ?2 OR reference_ids LIKE ?3
               OR message_id IN (
                 SELECT in_reply_to FROM messages WHERE account_id = ?1 AND message_id = ?2
@@ -1926,6 +1931,7 @@ pub fn get_thread_uids_in_folder(
         "SELECT uid FROM messages
           WHERE account_id = ?1
             AND folder_name = ?2
+            AND id NOT IN (SELECT id FROM superseded_drafts)
             AND COALESCE(thread_root_id, message_id, 'uid:' || folder_name || ':' || uid) = ?3",
     )?;
     let uids = stmt
@@ -2056,13 +2062,16 @@ mod recipient_integrity_tests {
             "CREATE TABLE message_bodies (
                 account_id TEXT NOT NULL, folder_name TEXT NOT NULL, uid INTEGER NOT NULL,
                 to_json TEXT, cc_json TEXT, bcc_json TEXT);
+             CREATE TABLE folders (account_id TEXT, name TEXT, folder_type TEXT);
              CREATE TABLE messages (
+                id INTEGER PRIMARY KEY, thread_root_id TEXT,
                 account_id TEXT NOT NULL, folder_name TEXT NOT NULL, uid INTEGER NOT NULL,
                 message_id TEXT, in_reply_to TEXT, reference_ids TEXT,
                 subject TEXT, from_email TEXT, date TEXT NOT NULL DEFAULT '',
                 to_list TEXT, cc_list TEXT);",
         )
         .unwrap();
+        crate::db::draft_cleanup::create_schema(&conn).unwrap();
         conn
     }
 

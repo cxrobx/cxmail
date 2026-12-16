@@ -92,6 +92,7 @@ pub fn validate_source(
     {
         return Err(stale());
     }
+    cxmail_db::db::draft_cleanup::ensure_current(desktop, account, &draft.folder, draft.uid)?;
     let epoch = synced_epoch(desktop, account, &draft.folder)?;
     let pointer = if let Some(id) = draft.draft_id.as_deref() {
         Some(cxmail_db::db::drafts::get(desktop, id)?.ok_or_else(stale)?)
@@ -218,6 +219,7 @@ pub(crate) fn already_owned(
     item: &ProposalItem,
     source: Option<&SourceDraft>,
 ) -> Result<bool, AppError> {
+    cxmail_db::db::draft_cleanup::ensure_current(desktop, account, &item.folder, item.uid)?;
     if compose_owns(
         desktop,
         account,

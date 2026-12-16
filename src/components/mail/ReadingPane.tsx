@@ -244,8 +244,12 @@ export default function ReadingPane() {
     // separately so the badge stays honest. Both open the stack — a thread
     // that is one message plus the reply you started is exactly where the
     // draft card needs to appear.
-    if (!selectedRow.thread_root_id) return;
-    if ((selectedRow.thread_count ?? 1) <= 0 && (selectedRow.thread_draft_count ?? 0) <= 0) return;
+    if (!selectedRow.thread_root_id ||
+        ((selectedRow.thread_count ?? 1) <= 0 && (selectedRow.thread_draft_count ?? 0) <= 0)) {
+      // A send can retire the only sibling before the Sent copy syncs.
+      setThreadMembers(null);
+      return;
+    }
 
     if (getThreadDebounce.current) clearTimeout(getThreadDebounce.current);
     let cancelled = false;

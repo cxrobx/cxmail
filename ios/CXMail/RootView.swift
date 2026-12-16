@@ -85,6 +85,16 @@ struct RootView: View {
             if store.tab == .search { try? await Task.sleep(for: .milliseconds(300)); if Task.isCancelled { return } }
             await store.load()
         }
+        .task(id: phase == .active && store.tab == .drafts) {
+            guard phase == .active, store.tab == .drafts else { return }
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(30)) } catch { return }
+                guard !Task.isCancelled, store.tab == .drafts else { return }
+                if !store.loading && store.review == nil && store.composer == nil && !store.rows.isEmpty {
+                    await store.load()
+                }
+            }
+        }
         .onChange(of: phase) { _, value in
             if value == .active { Task { await store.load(); await PushNotifications.shared.connect(store.api); await campaigns.refreshBadge() }; if store.chatPresented || store.chatDocked { chat.resume() } }
             else { chat.pause(); if let draft = store.composer { store.remember(draft) } }
