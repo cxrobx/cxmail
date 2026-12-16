@@ -36,6 +36,28 @@ use std::path::{Path, PathBuf};
 
 const MAX_MODEL_CALLS: usize = 2000;
 
+/// `--risk-eval --known`: correspondents and hijacked-vendor lures.
+mod known;
+
+/// The Decisions client: OPENAI_API_KEY (inject with `secret run -k
+/// OPENAI_API_KEY --`, never argv) wins over CXMail's stored provider, as in
+/// triage_compare.
+fn openai_client() -> anyhow::Result<cxmail_email::email::inference::InferenceClient> {
+    let c = match std::env::var("OPENAI_API_KEY").ok().filter(|k| !k.trim().is_empty()) {
+        Some(key) => cxmail_email::email::inference::InferenceClient::openai_with_key(
+            key,
+            cxmail_email::email::triage::DECISIONS_MODEL,
+        )
+        .map_err(|e| anyhow::anyhow!("OpenAI client: {e}"))?,
+        None => cxmail_email::email::inference::InferenceClient::load()
+            .map_err(|e| anyhow::anyhow!("AI provider not configured: {e} (or run under secret run -k OPENAI_API_KEY)"))?,
+    };
+    if c.provider_kind() != cxmail_email::email::inference::ProviderKind::Openai {
+        anyhow::bail!("--risk-eval needs the OpenAI provider for Decisions (or pass --no-model)");
+    }
+    Ok(c)
+}
+
 struct Args {
     spam_per_account: usize,
     ham: usize,
@@ -106,6 +128,9 @@ struct Row {
 }
 
 pub async fn run(db_path: &Path) -> anyhow::Result<()> {
+    if std::env::args().any(|a| a == "--known") {
+        return known::run(db_path).await;
+    }
     let args = parse_args()?;
     let conn = Connection::open_with_flags(db_path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     let trust = db::needs_you::sender_trust(&conn)?;
@@ -210,25 +235,7 @@ pub async fn run(db_path: &Path) -> anyhow::Result<()> {
     }
     drop(conn);
 
-    let client = if args.model {
-        // OPENAI_API_KEY (inject with `secret run -k OPENAI_API_KEY --`, never
-        // argv) wins over CXMail's stored provider, as in triage_compare.
-        let c = match std::env::var("OPENAI_API_KEY").ok().filter(|k| !k.trim().is_empty()) {
-            Some(key) => cxmail_email::email::inference::InferenceClient::openai_with_key(
-                key,
-                cxmail_email::email::triage::DECISIONS_MODEL,
-            )
-            .map_err(|e| anyhow::anyhow!("OpenAI client: {e}"))?,
-            None => cxmail_email::email::inference::InferenceClient::load()
-                .map_err(|e| anyhow::anyhow!("AI provider not configured: {e} (or run under secret run -k OPENAI_API_KEY)"))?,
-        };
-        if c.provider_kind() != cxmail_email::email::inference::ProviderKind::Openai {
-            anyhow::bail!("--risk-eval needs the OpenAI provider for Decisions (or pass --no-model)");
-        }
-        Some(c)
-    } else {
-        None
-    };
+    let client = if args.model { Some(openai_client()?) } else { None };
     let calls_left = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(MAX_MODEL_CALLS));
 
     let rows: Vec<Row> = futures::stream::iter(samples.into_iter())

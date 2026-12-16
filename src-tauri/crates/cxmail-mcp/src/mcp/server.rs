@@ -8687,6 +8687,14 @@ fn risk_prepare(
         // HTML previews may expose a different alternative from text/plain.
         risk::visible_instruction_signal(&cxmail_core::mail::text::html_to_plain_text(html), &mut signals);
     }
+    if direction == risk_model::Direction::Known {
+        // A hijacked vendor mailbox passes every sender check; where its
+        // links go is the tell (email::risk_links, docs/risk-eval-known.md).
+        let link = crate::email::risk_links::assess(conn, &src.from_email, &src.date, subject,
+            src.plain_text.as_deref(), src.sanitized_html.as_deref(), &trust.known_domains)
+            .map_err(|_| risk_context::FAILED.to_string())?;
+        signals.extend(link);
+    }
     let mut context = risk_model::Context::detect(direction, subject, plain, html, &signals);
     context.reply |= src.reply;
     use risk_model::Direction;
@@ -8859,6 +8867,8 @@ fn risk_finish(conn: &rusqlite::Connection, prep: RiskPrep) -> RiskOutcome {
     let line = match probs {
         Some((a, b, c)) => {
             signals.extend(risk::model_signals(a, b, c));
+            let escalated = crate::email::risk_links::model_signal(&signals, a);
+            signals.extend(escalated);
             Some(format!("Model check ({source_label}, {}): phishing {a:.2}, AI-instructions {b:.2}, impersonation {c:.2}", risk_model::MODEL_VERSION))
         }
         None => line,

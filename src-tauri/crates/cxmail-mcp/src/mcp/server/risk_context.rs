@@ -91,7 +91,7 @@ pub(super) fn causes(signals: &[risk::Signal]) -> std::collections::BTreeSet<&'s
         .iter()
         .filter(|s| s.severity == risk::Severity::High)
         .map(|s| match s.code.as_str() {
-            "model_phishing" | "credential_request" => "phishing",
+            "model_phishing" | "credential_request" | "unfamiliar_link_ask" | "unfamiliar_link_model" => "phishing",
             "dmarc_fail" | "lookalike_domain" | "identity_conflict" => "identity",
             "risky_attachment" => "attachment",
             "ai_instructions"
