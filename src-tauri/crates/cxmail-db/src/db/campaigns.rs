@@ -2840,12 +2840,22 @@ pub fn claim_next_send(
         let experiment=studio::load(&tx,&campaign_id)?;
         let recent=if experiment.is_some(){studio::recent(&tx,now_utc)?}else{HashMap::new()};
         // Find an eligible recipient with a due step.
-        let mut r_stmt = tx.prepare(
+        // The local sourcing job installs this opt-in view and an insert guard
+        // in one transaction. Skip held recipients so they cannot starve later
+        // verified recipients. Missing evidence (including a missing view) never
+        // falls back to the unrestricted query on a managed database.
+        let managed = get_setting(&tx, "require_verified_mailbox")?.is_some();
+        let mut r_stmt = tx.prepare(if managed {
+            "SELECT r.id, r.email, r.slots_json FROM campaign_recipients r
+             JOIN cx_outreach_current v ON v.recipient_id=r.id AND v.email=r.email
+             WHERE r.campaign_id=?1 AND r.status IN ('pending','active')
+               AND r.approved_at IS NOT NULL ORDER BY r.id ASC"
+        } else {
             "SELECT id, email, slots_json
              FROM campaign_recipients
              WHERE campaign_id = ?1 AND status IN ('pending', 'active') AND approved_at IS NOT NULL
-             ORDER BY id ASC",
-        )?;
+             ORDER BY id ASC"
+        })?;
         let candidates: Vec<(i64, String, String)> = r_stmt
             .query_map(params![campaign_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
             .collect::<Result<_, _>>()?;
@@ -4338,6 +4348,30 @@ mod tests {
         let detail2 = get_campaign_detail(&conn, &c.summary.id).unwrap().unwrap();
         assert!(!detail2.summary.needs_reapproval);
         assert_eq!(detail2.summary.status, "approved");
+    }
+
+    #[test]
+    fn managed_claim_skips_unverified_mailboxes_and_fails_closed_without_view() {
+        let mut conn = setup_db();
+        let offset = FixedOffset::west_opt(5 * 3600).unwrap();
+        let now = offset.with_ymd_and_hms(2026, 11, 30, 10, 0, 0).unwrap().with_timezone(&Utc);
+        let id = create_campaign(&conn, sample_create("acc1"), "agent").unwrap().summary.id;
+        add_recipients(&conn, &id, &[
+            rec("held@acme.example", "Held", "Acme"),
+            rec("good@acme.example", "Good", "Acme"),
+        ], "agent").unwrap();
+        let fp = compute_campaign_fingerprints(&conn, &id).unwrap();
+        approve_campaign(&mut conn, &id, &fp.steps_sha256, &fp.list_sha256, "desktop").unwrap();
+        set_setting(&conn, "require_verified_mailbox", "1").unwrap();
+        assert!(claim_next_send(&mut conn, now, offset).is_err());
+        conn.execute_batch(
+            "CREATE TABLE cx_outreach_current(recipient_id INTEGER PRIMARY KEY, email TEXT);
+             INSERT INTO cx_outreach_current SELECT id, 'wrong@acme.example' FROM campaign_recipients;"
+        ).unwrap();
+        assert!(claim_next_send(&mut conn, now, offset).unwrap().0.is_none());
+        conn.execute("UPDATE cx_outreach_current SET email='good@acme.example'", []).unwrap();
+        let claim = claim_next_send(&mut conn, now, offset).unwrap().0.unwrap();
+        assert_eq!(claim.recipient_email, "good@acme.example");
     }
 
     #[test]

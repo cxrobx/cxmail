@@ -163,6 +163,18 @@ notification and appears in Remote, so an approval you didn't make is visible at
   still eligible, no reply recorded, fingerprints match, campaign still `sending`, cap
   and window allow it.
 
+### Verified mailboxes on managed installations
+
+The local CX Ventures sourcing job opts this Mac into `require_verified_mailbox` in
+`campaign_settings`. It installs the evidence table, `cx_outreach_current` view and
+claim guards together. The runner joins the view on the exact recipient before every
+step, skipping held rows. The guards also abort any unverified claim from older clients.
+The view requires a positive mailbox result under 30 days old and MX under one day
+old. A missing view on an opted-in installation fails closed. Installations without
+this setting are unaffected. No campaign approval or ordinary email uses this table
+as authorization. Schema changes to campaign recipients or sends must preserve the
+view, its backing table and both triggers on managed installations.
+
 ## Stop rules (read from the inbox CXMail already syncs)
 
 | Signal | Effect |
