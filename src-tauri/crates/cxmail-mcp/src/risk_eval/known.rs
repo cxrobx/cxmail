@@ -563,3 +563,28 @@ fn summarize(rows: &[Row], out: &Path, correspondents: usize) {
     let tokens: u64 = rows.iter().map(|r| r.input_tokens).sum();
     println!("input tokens {tokens} (~${:.4} at $0.10/M)", tokens as f64 / 1e6 * 0.10);
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The link rule counts a body's ask only next to the new link. Every
+    /// lure that asked anywhere before must still ask next to its link, so
+    /// no lure loses its HIGH to that rule (`risk_links` module note).
+    #[test]
+    fn lure_asks_sit_next_to_their_links() {
+        let mut checked = 0;
+        for set in [HIJACK, HOLDOUT, HOLDOUT2] {
+            let lures: Vec<Lure> = serde_json::from_str(set).unwrap();
+            for lure in lures {
+                let new: Vec<String> = risk_links::link_domains(None, Some(&lure.body)).into_iter().collect();
+                if new.is_empty() || risk_links::asks_for_action(&lure.subject) || !risk_links::asks_for_action(&lure.body) {
+                    continue;
+                }
+                checked += 1;
+                assert!(risk_links::asks_near_link(&lure.body, &new), "{} ({})", lure.id, lure.class);
+            }
+        }
+        assert!(checked >= 18, "only {checked} lures exercised the body ask");
+    }
+}

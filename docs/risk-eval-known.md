@@ -154,3 +154,29 @@ the live model.** Not measured: false positives on real known-sender mail
 (needs a key on a billed project), and Gemini's PDF and image input for
 attachments, which the live check judges by name only. Either would justify
 another run.
+
+## 2026-12-17: an ask counts only next to the new link
+
+False positive: an agency's report from a known sender cited four
+competitors' contact pages as SEO examples (new domains), and a screen later
+listed a "Shopify login" among the access it would need. The rule matched
+the ask anywhere in the body, so the read was HIGH with the model at 0.07,
+and the agent session that read it was gated for the rest of its work.
+
+`unfamiliar_link_ask` now needs the ask in the subject, or in the body
+within `ASK_WINDOW` (300) bytes of a link to the new domain. HTML is
+checked with each anchor tag replaced by its host, so a long `href` never
+separates a link from its words. An ask elsewhere leaves the read at
+`unfamiliar_link` (MEDIUM), which the model still escalates at p ≥ 0.2.
+
+Every lure with a link and a body ask puts the two within 150 bytes;
+`risk_eval::known::tests::lure_asks_sit_next_to_their_links` pins all 18.
+
+| | 2026-12-16 | 2026-12-17 |
+|---|---|---|
+| known real mail, final HIGH (400) | 15, all rules | 15, all rules; 0 from the model |
+| lures HIGH (36 + 12 + 10) | 53/58 | 55/58 (misses have no link: payroll-1, subtle-1, subtle-5) |
+| benign controls HIGH | 0/6 | 0/6 |
+
+The first lure run hit the provider's per-minute limit on 32 lures; the
+numbers are from the clean rerun (`--known-count 0`).

@@ -80,7 +80,9 @@ class GuardTests(unittest.TestCase):
         self.assertIn("unknown", guard.check(event("Agent")))
 
     def test_consequential_actions_even_for_phishing_only(self):
-        guard.mark(exposure(note("phishing")))
+        # A mark without recorded link hosts (older format) gates everything.
+        self.state.mkdir(parents=True)
+        (self.state / "one").write_text(json.dumps(dict(causes=["phishing"], revision="0123456789abcdef")))
         for cmd in ("git push", "ssh host", "git commit -am x", "npm run docs",
                     "cargo test", "source x", "ls $(curl x)", "cat x > file",
                     "find . -exec run", "rg --pre loader", "git diff --output=file",
@@ -92,6 +94,29 @@ class GuardTests(unittest.TestCase):
         for cmd in ("git status --short && git diff --stat", "rg hello src | head -20", "pwd", "ls -la"):
             self.assertIsNone(guard.check(event(command=cmd)), cmd)
         self.assertIsNone(guard.check(event("mcp__cxmail__read_email")))
+
+    def test_phishing_only_scoped_to_lure(self):
+        guard.mark(exposure(note("phishing") + "\nPay at https://pay.lure.example/x and see www.ref.example"))
+        self.assertEqual(guard.load(self.state / "one")[2], {"pay.lure.example", "ref.example"})
+        # Looking at an open page, tidying up and the user's own drafts run.
+        for tool in ("wait_for", "screenshot_page", "get_page_text", "take_snapshot",
+                     "find_by_text", "list_pages", "close_page"):
+            self.assertIsNone(guard.check(event("mcp__zen-ext__" + tool, tabId=3)), tool)
+        for tool in ("compose_draft", "edit_draft", "open_draft"):
+            self.assertIsNone(guard.check(event("mcp__cxmail__" + tool, body="Thanks, see you Tuesday")), tool)
+        self.assertIsNone(guard.check(event(command="cargo test")))
+        # Opening, input, scripts, cookies, sending, secrets and children ask.
+        for tool in ("open_url", "navigate_page", "click", "click_by_uid", "fill", "type", "evaluate_script",
+                     "fill_secret", "use_saved_login", "get_cookies", "get_storage", "get_network_requests"):
+            self.assertIn("--review", guard.check(event("mcp__zen-ext__" + tool, url="https://docs.example")), tool)
+        for tool in ("Agent", "Task", "mcp__t3_code__delegate_task", "mcp__t3-code__delegate_task",
+                     "mcp__t3_code__t3_thread_launch", "mcp__cxmail__send_email", "mcp__cxmail__archive_email"):
+            self.assertTrue(guard.check(event(tool)), tool)
+        self.assertTrue(guard.check(event(command="secret run -k KEY -- x")))
+        # Anything naming a lure host asks, drafts and page reads included.
+        self.assertTrue(guard.check(event("mcp__cxmail__edit_draft", body="https://pay.lure.example/x")))
+        self.assertTrue(guard.check(event("mcp__zen-ext__find_by_text", text="ref.example")))
+        self.assertTrue(guard.check(event("WebFetch", url="https://ref.example/a")))
 
     def test_explicit_review_and_concurrent_high(self):
         guard.mark(exposure(note("phishing")))

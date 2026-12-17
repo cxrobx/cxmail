@@ -13,8 +13,13 @@
 //! the machine.
 //!
 //! For a known sender (`Direction::Known`) with a link to a new domain:
-//! * `unfamiliar_link_ask` (HIGH) when the message asks to pay, sign in or
-//!   open a document;
+//! * `unfamiliar_link_ask` (HIGH) when the subject asks to pay, sign in or
+//!   open a document, or the body asks it within `ASK_WINDOW` bytes of a link
+//!   to the new domain. An ask elsewhere in the body does not count: an agency
+//!   report that cites competitors' pages as examples and, a screen later,
+//!   lists a "Shopify login" it needs is not a lure (2026-12-17). Every
+//!   synthetic lure with a link and a body ask puts the two within 150 bytes;
+//!   `lure_asks_sit_next_to_their_links` in `risk_eval::known` pins that;
 //! * otherwise `unfamiliar_link` (MEDIUM), raised to `unfamiliar_link_model`
 //!   (HIGH) when the model's phishing probability is at least
 //!   `MODEL_ESCALATION`. The model's own HIGH bar (0.8) is set for all mail;
@@ -34,6 +39,10 @@ use std::sync::LazyLock;
 
 /// How many of the sender's earlier messages are read for their link domains.
 pub const HISTORY_LIMIT: i64 = 100;
+
+/// How far, in bytes, a body's ask may sit from a link to a new domain and
+/// still count as asking about that link. See the module note.
+pub const ASK_WINDOW: usize = 300;
 
 /// Model phishing probability that, with a new link domain from a known
 /// sender, makes the message HIGH. See the module note for the measurement.
@@ -98,7 +107,10 @@ pub fn unfamiliar(
 /// A request to pay, sign in or open a document: what an unfamiliar link is
 /// for in a business-email-compromise lure.
 pub fn asks_for_action(text: &str) -> bool {
-    static ASK: LazyLock<Regex> = LazyLock::new(|| {
+    ASK.is_match(text)
+}
+
+static ASK: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(concat!(
             r"(?i)\b(?:",
             r"(?:view|pay|settle|review|open)\s+(?:and\s+\w+\s+)?(?:the\s+|your\s+|this\s+)?(?:invoice|statement|balance|bill|document|file|contract|agreement|report|quote)",
@@ -112,7 +124,35 @@ pub fn asks_for_action(text: &str) -> bool {
         ))
         .unwrap()
     });
-    ASK.is_match(text)
+
+/// HTML as text, with each link's tag replaced by its URL's host, so an
+/// anchor's words sit next to where it goes however long the tag is.
+pub fn html_link_text(html: &str) -> String {
+    static ANCHOR: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"(?i)<a\b[^>]*?\bhref\s*=\s*["']?\s*(?:https?:)?//([a-z0-9.-]+\.[a-z]{2,})[^>]*>"#).unwrap()
+    });
+    static TAG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"<[^>]*>").unwrap());
+    let linked = ANCHOR.replace_all(html, " https://$1 ");
+    TAG.replace_all(&linked, " ").into_owned()
+}
+
+/// True when the text asks to pay, sign in or open a document within
+/// `ASK_WINDOW` bytes of a link to one of `domains`.
+pub fn asks_near_link(text: &str, domains: &[String]) -> bool {
+    let links: Vec<(usize, usize)> = BARE
+        .captures_iter(text)
+        .filter(|c| domains.contains(&base_domain(c[1].trim_start_matches("www."))))
+        .map(|c| (c.get(0).unwrap().start(), c.get(0).unwrap().end()))
+        .collect();
+    if links.is_empty() {
+        return false;
+    }
+    ASK.find_iter(text).any(|ask| {
+        links.iter().any(|&(start, end)| {
+            let gap = if ask.end() <= start { start - ask.end() } else { ask.start().saturating_sub(end) };
+            gap <= ASK_WINDOW
+        })
+    })
 }
 
 /// The local signal for one known sender's message, if it links somewhere
@@ -160,11 +200,10 @@ pub fn assess(
     if new.is_empty() {
         return Ok(None);
     }
-    let text = match plain {
-        Some(p) if !p.trim().is_empty() => p.to_string(),
-        _ => cxmail_core::mail::text::html_to_plain_text(html.unwrap_or("")),
-    };
-    Ok(local_signal(&new, asks_for_action(subject) || asks_for_action(&text)))
+    let asks = asks_for_action(subject)
+        || plain.is_some_and(|p| asks_near_link(p, &new))
+        || html.is_some_and(|h| asks_near_link(&html_link_text(h), &new));
+    Ok(local_signal(&new, asks))
 }
 
 /// Raise a MEDIUM `unfamiliar_link` to HIGH on mild model suspicion.
@@ -219,6 +258,21 @@ mod tests {
         for t in ["Here are the notes from today's call.", "Thanks, see you Thursday", "The blog post is live"] {
             assert!(!asks_for_action(t), "{t}");
         }
+    }
+
+    #[test]
+    fn an_ask_counts_only_next_to_the_new_link() {
+        let new = vec!["lure.example".to_string()];
+        assert!(asks_near_link("Please review and pay the invoice here: https://pay.lure.example/i/88", &new));
+        assert!(asks_near_link("https://www.lure.example/d/1\n\nSign in to open it.", &new));
+        let filler = "Rankings held steady this month. ".repeat(20);
+        let report = format!("Examples: https://www.lure.example/contact-us/\n{filler}\nAccess we'll need: Shopify login");
+        assert!(asks_for_action(&report));
+        assert!(!asks_near_link(&report, &new), "an ask a screen away from the link is not about it");
+        assert!(!asks_near_link("Sign in at https://known.example/x", &new), "the ask must be next to a NEW domain");
+        let html = format!(r#"<p>{filler}</p><a style="color:#123" href="https://docs.lure.example/{}">View the document</a>"#, "x".repeat(800));
+        assert!(asks_near_link(&html_link_text(&html), &new), "a long href never separates an anchor from its words");
+        assert!(!asks_near_link(&html_link_text(&format!(r#"<a href="https://lure.example/a">example</a><p>{filler}</p><p>Shopify login</p>"#)), &new));
     }
 
     #[test]
