@@ -183,7 +183,11 @@ final class MailStore {
             // The mini follows CXMail Settings → Open sessions in. T3 returns its
             // universal link for the new thread (the T3 app claims that path);
             // Herdr returns `rex://`, which opens Rex, where the new tab waits.
-            if let link = Self.sessionURL(from: data), await UIApplication.shared.open(link) { return }
+            // For now T3 threads open in CX Code (the T3 fork); the official app is the fallback.
+            if let link = Self.sessionURL(from: data) {
+                if let cx = Self.cxCodeURL(for: link), await UIApplication.shared.open(cx) { return }
+                if await UIApplication.shared.open(link) { return }
+            }
             notice = Self.isHerdrSession(data)
                 ? "Opened a session in Herdr on the mini."
                 : "Opened a thread in T3 on the mini."
@@ -201,6 +205,15 @@ final class MailStore {
         if text == "rex://" { return url }
         guard url.scheme == "https", url.host == "app.t3.codes", url.path.hasPrefix("/threads/") else { return nil }
         return url
+    }
+
+    /// The same thread in CX Code. The official T3 app also claims `t3code://` and
+    /// `app.t3.codes`, so only CX Code's own `cxcode://` scheme reaches it.
+    nonisolated static func cxCodeURL(for link: URL) -> URL? {
+        let prefix = "https://app.t3.codes/threads/"
+        let text = link.absoluteString
+        guard text.hasPrefix(prefix) else { return nil }
+        return URL(string: "cxcode://threads/" + text.dropFirst(prefix.count))
     }
 
     nonisolated static func isHerdrSession(_ data: Data) -> Bool {

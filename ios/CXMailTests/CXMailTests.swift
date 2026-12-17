@@ -80,6 +80,9 @@ final class CXMailTests: XCTestCase {
         XCTAssertNil(url(#"{"url":"https://evil.example/threads/env-1/t-1"}"#))
         XCTAssertNil(url(#"{"url":"http://app.t3.codes/threads/env-1/t-1"}"#))
         XCTAssertNil(url(#"{"url":"https://app.t3.codes/settings"}"#))
+        XCTAssertEqual(MailStore.cxCodeURL(for: URL(string: "https://app.t3.codes/threads/env-1/mcp:t-1?prompt=a%20b")!)?.absoluteString,
+                       "cxcode://threads/env-1/mcp:t-1?prompt=a%20b")
+        XCTAssertNil(MailStore.cxCodeURL(for: URL(string: "rex://")!))
         XCTAssertNil(url(#"{"ok":true}"#))
     }
 
