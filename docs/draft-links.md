@@ -10,6 +10,13 @@ Mac. The browser can require confirmation. Choose **Open Link** or **Open CXMail
 when prompted, or select **Open in CXMail** on the page to retry the handoff.
 Opening a link never sends or approves a send.
 
+On iPhone a link opens even when a compose, review or chat window is open. Once
+the mini confirms the draft, the open window closes and the linked review takes
+its place. An open composition goes to **Drafts on this iPhone** first (an empty one
+is dropped), and chat keeps its conversation. If the lookup fails, the open window
+stays as it was and the banner offers Try again. A repeat of the link for the draft
+already in review does nothing, and sending that draft clears any banner for it.
+
 The public metadata Worker in `integrations/draft-links` has no storage bindings,
 mail endpoint, credentials or outbound requests. Its only successful routes are:
 

@@ -49,6 +49,32 @@ final class DraftLinkUITests: XCTestCase {
         XCTAssertTrue(app.webViews.staticTexts["Hi Chris,"].waitForExistence(timeout: 15))
         XCTAssertFalse(app.buttons["confirmSend"].exists)
     }
+    func testDraftLinkReplacesAnOpenComposerAndIgnoresARepeat() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--uitesting", "--reset"]
+        app.launch()
+        if !app.buttons["compose"].waitForExistence(timeout: 4), app.buttons["showInbox"].exists {
+            app.buttons["showInbox"].tap()
+        }
+        app.buttons["compose"].tap()
+        let body = app.textViews["composeBody"]
+        XCTAssertTrue(body.waitForExistence(timeout: 5))
+        body.tap()
+        body.typeText("Older draft")
+        let link = URL(string: "cxmail://draft/\(id)")!
+        XCUIDevice.shared.system.open(link)
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 10))
+        XCTAssertTrue(app.webViews.staticTexts["Hi Chris,"].waitForExistence(timeout: 15))
+        XCTAssertFalse(body.exists, "The linked draft replaces the composer")
+        XCTAssertFalse(app.buttons["confirmSend"].exists)
+        let shot = XCTAttachment(screenshot: app.screenshot()); shot.name = "Link over composer"; shot.lifetime = .keepAlways; add(shot)
+        // The same link again while its review is open leaves no banner behind.
+        XCUIDevice.shared.system.open(link)
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 10))
+        XCTAssertTrue(app.buttons["sendReviewedDraft"].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["retryDraftLink"].waitForExistence(timeout: 3))
+    }
     func testOfflineLinkOffersRetryAndDismissal() {
         let app = XCUIApplication()
         app.launchArguments = ["--uitesting", "--reset", "--draft-link-unavailable", "--draft-link", "cxmail://draft/\(id)"]

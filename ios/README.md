@@ -43,6 +43,9 @@ account, set `CXMAIL_ASC_KEY_PATH`, `CXMAIL_ASC_KEY_ID`, and
   the writing area. From/To/Cc/Bcc and body are fetched from the mini; sending
   requires separate confirmation and the exact reviewed digest. No automatic
   send retry after an ambiguous connection failure.
+- A draft link replaces an open compose, review or chat window once the mini
+  confirms the draft. The open composition is kept in Drafts on this iPhone.
+  See [draft links](../docs/draft-links.md).
 - Tap Edit draft in review to edit recipients, subject and body. Saving creates
   a new review and retains the original attachments.
 - **Drafts on this iPhone** keeps multiple local messages, replies and edits

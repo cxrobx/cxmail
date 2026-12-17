@@ -213,14 +213,64 @@ final class CXMailTests: XCTestCase {
         await retry.value
         XCTAssertNil(store.review); XCTAssertNil(store.pendingDraftLink)
     }
-    func testDraftLinkNeverReplacesAnOpenComposer() async {
+    func testDraftLinkKeepsAnOpenComposerOnThisIPhoneAndOpensTheLinkedDraft() async throws {
         let store = MailStore(api: api(), cache: cache())
         store.newDraft()
+        store.composer?.subject = "Half written"; store.composer?.body = "Keep me"
+        let written = try XCTUnwrap(store.composer)
+        store.receiveDraftLink(URL(string: "cxmail://draft/\(linkID)")!)
+        await store.resolvePendingDraftLink()
+        XCTAssertNil(store.composer)
+        XCTAssertEqual(store.localDrafts.first { $0.id == written.id }?.body, "Keep me")
+        XCTAssertEqual(store.review?.uid, 20); XCTAssertNil(store.pendingDraftLink)
+    }
+    func testDraftLinkDropsAnEmptyComposerWithoutShelvingIt() async {
+        let store = MailStore(api: api(), cache: cache())
+        store.newDraft()
+        let empty = store.composer
+        store.receiveDraftLink(URL(string: "cxmail://draft/\(linkID)")!)
+        await store.resolvePendingDraftLink()
+        XCTAssertNil(store.composer)
+        XCTAssertFalse(store.localDrafts.contains { $0.id == empty?.id })
+        XCTAssertEqual(store.review?.uid, 20)
+    }
+    func testOfflineDraftLinkLeavesTheOpenComposerAlone() async {
+        let store = MailStore(api: api(), cache: cache())
+        Fixtures.draftLinkUnavailable = true
+        defer { Fixtures.draftLinkUnavailable = false }
+        store.newDraft()
+        store.composer?.body = "Still writing"
         let original = store.composer
         store.receiveDraftLink(URL(string: "cxmail://draft/\(linkID)")!)
         await store.resolvePendingDraftLink()
         XCTAssertEqual(store.composer?.id, original?.id)
-        XCTAssertNotNil(store.pendingDraftLink); XCTAssertNil(store.review)
+        XCTAssertEqual(store.pendingDraftLink, linkID); XCTAssertNil(store.review)
+    }
+    func testDraftLinkReplacesOpenChatAndAnotherReview() async {
+        let store = MailStore(api: api(), cache: cache())
+        store.review = MessageRef(account: "work", folder: "Drafts", uid: 99)
+        store.receiveDraftLink(URL(string: "cxmail://draft/\(linkID)")!)
+        await store.resolvePendingDraftLink()
+        XCTAssertEqual(store.review?.uid, 20)
+        store.review = nil; store.clearLinkedReview()
+        store.chatPresented = true
+        store.receiveDraftLink(URL(string: "cxmail://draft/\(linkID)")!)
+        await store.resolvePendingDraftLink()
+        XCTAssertFalse(store.chatPresented); XCTAssertEqual(store.review?.uid, 20)
+    }
+    func testRepeatedLinkForTheOpenDraftIsIgnoredAndSendingLeavesNoBanner() async {
+        let store = MailStore(api: api(), cache: cache())
+        let url = URL(string: "cxmail://draft/\(linkID)")!
+        store.receiveDraftLink(url)
+        await store.resolvePendingDraftLink()
+        XCTAssertEqual(store.review?.uid, 20)
+        let request = store.draftLinkRequest
+        store.receiveDraftLink(url)
+        XCTAssertEqual(store.draftLinkRequest, request); XCTAssertNil(store.pendingDraftLink)
+        // A link already waiting for this draft is stale once its review closes (here: sent).
+        store.pendingDraftLink = linkID; store.draftLinkError = "stale"
+        store.review = nil; store.clearLinkedReview()
+        XCTAssertNil(store.pendingDraftLink); XCTAssertNil(store.draftLinkError)
     }
     func testMailActionUndoRestoresTheRowWithoutMutatingTheFixture() async throws {
         let store = MailStore(api: api(), cache: cache())

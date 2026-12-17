@@ -222,8 +222,29 @@ final class MailStore {
 
     func receiveDraftLink(_ url: URL) {
         guard let id = DraftLink.parse(url) else { return }
+        // A repeated tap, or iOS delivering the link again, while that draft's review
+        // is already open: there is nothing new to open.
+        if showingLinkedDraft(id) { return }
         draftLinkGeneration += 1
         pendingDraftLink = id; draftLinkError = nil; draftLinkRequest += 1
+    }
+    private func showingLinkedDraft(_ id: String) -> Bool { review != nil && linkedDraftId == id }
+    /// A new draft link replaces whatever window is open. A composer is kept in
+    /// Drafts on this iPhone first, exactly as its "Keep on this iPhone" does, so no
+    /// writing is lost; chat keeps its conversation in ChatStore. Returns nil when
+    /// the composer couldn't be kept, which leaves it open.
+    private func closeWindowsForDraftLink() -> Bool? {
+        var closed = false
+        if let draft = composer {
+            if draft.hasContent {
+                guard remember(draft) else { return nil }
+                composer = nil
+            } else if !clearDraft(draft) { return nil }
+            closed = true
+        }
+        if review != nil { review = nil; clearLinkedReview(); closed = true }
+        if chatPresented { chatPresented = false; closed = true }
+        return closed
     }
     func dismissDraftLink() {
         draftLinkGeneration += 1
@@ -231,20 +252,29 @@ final class MailStore {
     }
     func resolvePendingDraftLink() async {
         guard let id = pendingDraftLink else { return }
+        if showingLinkedDraft(id) { pendingDraftLink = nil; draftLinkError = nil; return }
         draftLinkGeneration += 1; let token = draftLinkGeneration
-        let selection = selected; let currentTab = tab; let currentAccount = account; let currentReview = review
         resolvingDraftLink = true; draftLinkError = nil
         defer { if token == draftLinkGeneration { resolvingDraftLink = false } }
-        guard composer == nil, review == nil, !chatPresented else {
-            draftLinkError = "Close the current compose, review or chat window, then try this draft link again."
-            return
-        }
+        let selection = selected; let currentTab = tab; let currentAccount = account
         do {
+            // Look the draft up first, so a failed lookup leaves the open window alone.
             let ref: MessageRef = try await api.get("/api/draft-link", query: [.init(name: "id", value: id)])
             guard token == draftLinkGeneration, pendingDraftLink == id, !Task.isCancelled else { return }
-            guard selected == selection, tab == currentTab, account == currentAccount, review == currentReview, composer == nil, !chatPresented else {
+            guard selected == selection, tab == currentTab, account == currentAccount else {
                 draftLinkError = "Your selection changed. Try again when you’re ready to open the linked draft."
                 return
+            }
+            if showingLinkedDraft(id) { pendingDraftLink = nil; return }
+            guard let closed = closeWindowsForDraftLink() else {
+                draftLinkError = "Couldn’t keep the open message on this iPhone, so the linked draft wasn’t opened. Save or close it, then try again."
+                return
+            }
+            // A sheet still animating away can't be replaced by the review sheet.
+            if closed {
+                try? await Task.sleep(for: Self.sheetDismissal)
+                guard token == draftLinkGeneration, pendingDraftLink == id, !Task.isCancelled,
+                      review == nil, composer == nil, !chatPresented else { return }
             }
             pendingDraftLink = nil
             // Use the root-owned review sheet; list refreshes cannot replace this reference.
@@ -254,8 +284,14 @@ final class MailStore {
             draftLinkError = friendly(error)
         }
     }
+    static let sheetDismissal: Duration = .milliseconds(450)
     func clearLinkedReview() {
-        if review == nil { linkedReview = nil; linkedDraftId = nil }
+        guard review == nil else { return }
+        // A leftover banner for the draft that just closed (sent or dismissed) is stale.
+        if let pending = pendingDraftLink, pending == linkedDraftId, !resolvingDraftLink {
+            pendingDraftLink = nil; draftLinkError = nil
+        }
+        linkedReview = nil; linkedDraftId = nil
     }
     func load(more: Bool = false) async {
         if more && (loading || loadingMore || !hasMore) { return }
