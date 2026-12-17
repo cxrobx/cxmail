@@ -24,6 +24,34 @@ final class CampaignPlanTests: XCTestCase {
         }
     }
 
+    func testOnlyExplicitMissingPlanAllowsStandardNavigation() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [FailingProtocol.self]
+        let api = APIClient(baseURL: URL(string: "https://mini.example.ts.net"), session: URLSession(configuration: config))
+        let original = (FailingProtocol.responseCode, FailingProtocol.responseBody, FailingProtocol.calls)
+        defer { (FailingProtocol.responseCode, FailingProtocol.responseBody, FailingProtocol.calls) = original }
+        let missing = #"{"error":"No prepared plan is available for this campaign."}"#
+        let path = "/api/campaign-change"
+        for (endpoint, status, body, expected) in [
+            (path, 404, missing, true),
+            (path, 404, #"{"error":"Not found"}"#, false),
+            (path, 409, missing, false),
+            (path, 403, missing, false),
+            ("/api/campaign-preview", 404, missing, false)
+        ] {
+            FailingProtocol.responseCode = status
+            FailingProtocol.responseBody = body
+            do {
+                _ = try await api.data(endpoint)
+                XCTFail("Expected an error")
+            } catch MailError.noCampaignPlan {
+                XCTAssertTrue(expected)
+            } catch MailError.server {
+                XCTAssertFalse(expected)
+            }
+        }
+    }
+
     func testApprovalIsGuardedAndNeverRetries() async throws {
         let url = URL(string: "https://mini.example.ts.net")
         let fixture = APIClient(baseURL: url, fixture: true)

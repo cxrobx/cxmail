@@ -111,9 +111,36 @@ struct CampaignChange: Decodable {
     }
 }
 
+/// Only the authenticated mini knows which screen a campaign link needs.
+struct CampaignLinkSheet: View {
+    let store: CampaignsStore
+    let id: String
+    @Environment(\.dismiss) private var dismiss
+    @State private var standard = false
+
+    var body: some View {
+        if standard {
+            CampaignsSheet(store: store)
+        } else {
+            NavigationStack {
+                CampaignPlanView(store: store, id: id, openStandard: { path in
+                    store.path = path
+                    standard = true
+                })
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Done") { dismiss() }.disabled(store.mutating).accessibilityIdentifier("closePlan")
+                    }
+                }
+            }
+        }
+    }
+}
+
 struct CampaignPlanView: View {
     let store: CampaignsStore
     let id: String
+    var openStandard: (([CampaignRoute]) -> Void)? = nil
     @Environment(\.scenePhase) private var phase
     @State private var change: CampaignChange?
     @State private var error: String?
@@ -283,7 +310,20 @@ struct CampaignPlanView: View {
         let token = generation
         defer { if token == generation { loading = false } }
         do {
-            let result: CampaignChange = try await store.api.get("/api/campaign-change", query: [.init(name: "id", value: id)])
+            let result: CampaignChange
+            do {
+                result = try await store.api.get("/api/campaign-change", query: [.init(name: "id", value: id)])
+            } catch MailError.noCampaignPlan {
+                // Never switch out of an existing review, including after an uncertain approval.
+                guard let openStandard, change == nil, token == generation, !Task.isCancelled else {
+                    throw MailError.noCampaignPlan
+                }
+                let summaries: [CampaignSummary] = try await store.api.get("/api/campaigns")
+                let path = try CampaignRoute.standardPath(id: id, in: summaries)
+                guard token == generation, !Task.isCancelled, !store.mutating else { return }
+                openStandard(path)
+                return
+            }
             guard token == generation, !Task.isCancelled else { return }
             guard result.campaignId == id else { throw MailError.unexpected }
             if result.progress == true { progress = true; return }

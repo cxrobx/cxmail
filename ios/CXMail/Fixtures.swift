@@ -603,6 +603,11 @@ extension Fixtures {
                     "window_start_hour": 8, "window_end_hour": 18, "daily_cap": 10, "delay_days": 4,
                     "start_date": "2027-01-05", "assignments": rows] as [String: Any]
         case "/api/campaign-change":
+            if id == "cmp_" + String(repeating: "7", count: 32) {
+                campaigns[id] = campaigns["cmp_open_house"]
+                if !campaignOrder.contains(id) { campaignOrder.append(id) }
+                throw MailError.noCampaignPlan
+            }
             if appliedPlans.contains(id) { return ["campaign_id": id, "progress": true] as [String: Any] }
             var plan = try campaignResponse("/api/campaign-plan", q: q, body: nil) as! [String: Any]
             plan["continuing"] = 2

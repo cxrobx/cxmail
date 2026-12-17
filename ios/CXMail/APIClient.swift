@@ -1,9 +1,11 @@
 import Foundation
 
 enum MailError: LocalizedError {
+    case noCampaignPlan
     case configuration, server(String), unexpected, draftUnavailable, reviewExpired, searchExpired, searchBusy, campaignChanged
     var errorDescription: String? {
         switch self {
+        case .noCampaignPlan: "No prepared plan is available for this campaign."
         case .configuration: "The mini’s HTTPS address is missing. Rebuild with scripts/configure.sh."
         case .server(let message): message
         case .unexpected: "The mini returned an unexpected response."
@@ -105,6 +107,11 @@ final class APIClient {
             if response.statusCode == 409 && error?["code"] as? String == "review_expired" { throw MailError.reviewExpired }
             if response.statusCode == 410 && error?["code"] as? String == "draft_gone" { throw MailError.draftUnavailable }
             if response.statusCode == 409 && error?["code"] as? String == "fingerprint_mismatch" { throw MailError.campaignChanged }
+            // A generic 404, access failure or stale plan must never select live copy.
+            if path == "/api/campaign-change", body == nil, response.statusCode == 404,
+               error?["error"] as? String == "No prepared plan is available for this campaign." {
+                throw MailError.noCampaignPlan
+            }
             if response.statusCode == 403 { throw MailError.server("Access denied. Connect Tailscale using the mini’s allowed account.") }
             throw MailError.server(error?["error"] as? String ?? "The mini returned HTTP \(response.statusCode).")
         }

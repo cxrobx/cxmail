@@ -2388,19 +2388,57 @@ pub(crate) fn link_segment(s: &str) -> String {
 }
 
 /// Locally configured public metadata origin. No mailbox endpoint or credentials.
-fn phone_draft_link(base: &str, draft_id: &str) -> Option<String> {
+fn phone_link_host(base: &str) -> Option<&str> {
     let host = base.strip_prefix("https://")?.trim_end_matches('/');
     if !regex::Regex::new(r"^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?\.[a-z]{2,}$").ok()?.is_match(host)
         || host.contains("..") || host.len() > 253 { return None; }
+    Some(host)
+}
+
+fn phone_draft_link(base: &str, draft_id: &str) -> Option<String> {
+    let host = phone_link_host(base)?;
     let id = uuid::Uuid::parse_str(draft_id).ok()?.to_string();
     Some(format!("https://{host}/draft/{id}"))
 }
 
-fn configured_phone_draft_link(draft_id: &str) -> Option<String> {
+fn phone_link_base() -> Option<String> {
     let path = dirs::data_dir()?.join("com.cxmail.app/draft-links.json");
     let raw = std::fs::read_to_string(path).ok()?;
     let config: serde_json::Value = serde_json::from_str(&raw).ok()?;
-    phone_draft_link(config.get("base_url")?.as_str()?, draft_id)
+    Some(config.get("base_url")?.as_str()?.to_owned())
+}
+
+fn configured_phone_draft_link(draft_id: &str) -> Option<String> {
+    phone_draft_link(&phone_link_base()?, draft_id)
+}
+
+// Keep campaign content in the fenced JSON. The server-authored note contains
+// only canonical opaque IDs, never a name, recipient or approval parameter.
+fn campaign_handoff<'a>(
+    json: String,
+    ids: impl IntoIterator<Item = &'a str>,
+    base: Option<&str>,
+) -> CallToolResult {
+    let mut content = vec![Content::text(json)];
+    let host = base.and_then(phone_link_host);
+    let mut lines = Vec::new();
+    for id in ids {
+        let valid = id.strip_prefix("cmp_").is_some_and(|hex| {
+            hex.len() == 32 && hex.bytes().all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
+        });
+        if let (Some(host), true) = (host, valid) {
+            lines.push(format!("[Open in CXMail](https://{host}/campaigns/{id})"));
+        } else {
+            lines.push("Phone link unavailable. Do not invent a URL.".to_owned());
+        }
+    }
+    if !lines.is_empty() {
+        content.push(super::untrusted::server_note(format!(
+            "Campaign links in result order. Use these HTTPS links in your reply. Opening a link never approves or sends.\n{}",
+            lines.join("\n")
+        )));
+    }
+    CallToolResult::success(content)
 }
 
 /// The line compose_draft / edit_draft append so the agent can hand the draft
@@ -8148,7 +8186,7 @@ impl CxMailMcp {
 
         let json = serde_json::to_string_pretty(&detail)
             .map_err(|e| McpError::internal_error(format!("Serialize failed: {}", e), None))?;
-        Ok(CallToolResult::success(vec![Content::text(json)]))
+        Ok(campaign_handoff(json, [detail.summary.id.as_str()], phone_link_base().as_deref()))
     }
 
     #[tool(
@@ -8222,7 +8260,7 @@ impl CxMailMcp {
 
         let json = serde_json::to_string_pretty(&detail)
             .map_err(|e| McpError::internal_error(format!("Serialize failed: {}", e), None))?;
-        Ok(CallToolResult::success(vec![Content::text(json)]))
+        Ok(campaign_handoff(json, [detail.summary.id.as_str()], phone_link_base().as_deref()))
     }
 
     #[tool(
@@ -8249,7 +8287,7 @@ impl CxMailMcp {
 
         let json = serde_json::to_string_pretty(&result)
             .map_err(|e| McpError::internal_error(format!("Serialize failed: {}", e), None))?;
-        Ok(CallToolResult::success(vec![Content::text(json)]))
+        Ok(campaign_handoff(json, [params.campaign_id.as_str()], phone_link_base().as_deref()))
     }
 
     #[tool(
@@ -8273,7 +8311,7 @@ impl CxMailMcp {
         });
         let json = serde_json::to_string_pretty(&out)
             .map_err(|e| McpError::internal_error(format!("Serialize failed: {}", e), None))?;
-        Ok(CallToolResult::success(vec![Content::text(json)]))
+        Ok(campaign_handoff(json, [params.campaign_id.as_str()], phone_link_base().as_deref()))
     }
 
     #[tool(
@@ -8291,7 +8329,7 @@ impl CxMailMcp {
 
         let json = serde_json::to_string_pretty(&preview)
             .map_err(|e| McpError::internal_error(format!("Serialize failed: {}", e), None))?;
-        Ok(CallToolResult::success(vec![Content::text(json)]))
+        Ok(campaign_handoff(json, [preview.campaign_id.as_str()], phone_link_base().as_deref()))
     }
 
     #[tool(
@@ -8311,7 +8349,7 @@ impl CxMailMcp {
 
         let json = serde_json::to_string_pretty(&detail)
             .map_err(|e| McpError::internal_error(format!("Serialize failed: {}", e), None))?;
-        Ok(CallToolResult::success(vec![Content::text(json)]))
+        Ok(campaign_handoff(json, [detail.summary.id.as_str()], phone_link_base().as_deref()))
     }
 
     #[tool(
@@ -8328,7 +8366,7 @@ impl CxMailMcp {
 
         let json = serde_json::to_string_pretty(&list)
             .map_err(|e| McpError::internal_error(format!("Serialize failed: {}", e), None))?;
-        Ok(CallToolResult::success(vec![Content::text(json)]))
+        Ok(campaign_handoff(json, list.iter().map(|campaign| campaign.id.as_str()), phone_link_base().as_deref()))
     }
 
     #[tool(
@@ -8348,7 +8386,7 @@ impl CxMailMcp {
 
         let json = serde_json::to_string_pretty(&detail)
             .map_err(|e| McpError::internal_error(format!("Serialize failed: {}", e), None))?;
-        Ok(CallToolResult::success(vec![Content::text(json)]))
+        Ok(campaign_handoff(json, [detail.summary.id.as_str()], phone_link_base().as_deref()))
     }
 
     #[tool(
@@ -8367,7 +8405,7 @@ impl CxMailMcp {
 
         let json = serde_json::to_string_pretty(&detail)
             .map_err(|e| McpError::internal_error(format!("Serialize failed: {}", e), None))?;
-        Ok(CallToolResult::success(vec![Content::text(json)]))
+        Ok(campaign_handoff(json, [detail.summary.id.as_str()], phone_link_base().as_deref()))
     }
 
     #[tool(
@@ -9624,6 +9662,30 @@ mod tests {
             assert!(phone_draft_link(origin, id).is_none(), "{origin}");
         }
         assert!(phone_draft_link("https://links.example.com", "subject/recipient").is_none());
+    }
+
+    #[test]
+    fn campaign_handoff_keeps_the_native_link_outside_the_mail_fence() {
+        let id = "cmp_0123456789abcdef0123456789abcdef";
+        let base = "https://links.example.com";
+        let result = campaign_handoff("private campaign text".into(), [id], Some(base));
+        let wrapped = crate::mcp::untrusted::wrap_result("campaign_preview", result);
+        assert_eq!(wrapped.content.len(), 2);
+        let first = wrapped.content[0].as_text().unwrap();
+        let note = wrapped.content[1].as_text().unwrap();
+        assert!(first.text.contains("UNTRUSTED_EMAIL_CONTENT"));
+        assert!(!note.text.contains("UNTRUSTED_EMAIL_CONTENT"));
+        assert!(!note.text.contains("private campaign text"));
+        assert!(note.text.contains(&format!("[Open in CXMail]({base}/campaigns/{id})")));
+        for (origin, bad) in [
+            (Some(base), "cmp_bad/path"), (Some(base), "cmp_0123456789abcdef0123456789abcdeF"),
+            (Some(base), "cmp_0123456789abcdef0123456789abcdef/approve"),
+            (Some("https://links.example.com/prefix"), id), (None, id),
+        ] {
+            let result = campaign_handoff("{}".into(), [bad], origin);
+            assert!(!result.content[1].as_text().unwrap().text.contains("https://"));
+        }
+        assert_eq!(campaign_handoff("[]".into(), [], Some(base)).content.len(), 1);
     }
 
     #[test]

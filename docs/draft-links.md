@@ -49,10 +49,29 @@ host sees every path it serves, and a Message-ID names the sender's mail servers
 where a draft link carries only an opaque UUID. `open_email` (account_id, folder,
 uid) puts a message on screen on this Mac, as `open_draft` does for drafts.
 
+## Campaign links
+
+In T3 use the **Open in CXMail** HTTPS link returned by the campaign tools.
+Every campaign uses `https://<configured-host>/campaigns/<id>`. No action suffix,
+query, private server address or account information belongs in this link.
+The campaign tools append links in result order outside the mail-content fence.
+The public host and the fallback scheme know only the opaque ID.
+
+Starting in iOS build 28, an explicit missing-plan response from the authenticated
+mini lets the phone look up the exact ID in its current campaign list. Standard
+drafts with eligible recipients open review, paused campaigns open resume review,
+and active or finished campaigns open their details. Empty drafts show details.
+A missing ID, stale proposal, access failure or pending experiment review never
+substitutes a different campaign. An open proposal cannot turn into standard
+approval on refresh. All approvals still require a separate confirmation.
+
+Older Remote links with a campaign hash try the native scheme on a fresh iOS
+browser navigation. Reloads, browser history, desktop and standalone web use
+stay in Remote. A web review also provides a manual handoff on iOS.
+
 ## Proposed campaign copy
 
-In T3 use `https://<configured-host>/campaigns/<id>` with the existing campaign ID.
-A link reads the proposal, frozen review or campaign progress. A browser can ask
+An experiment link reads the proposal, frozen review or campaign progress. A browser can ask
 for confirmation. If automatic opening is blocked, tap **Open in CXMail** in Safari.
 Keep Tailscale connected. The public page cannot look up the campaign or read mail.
 
@@ -110,7 +129,7 @@ selection cannot be overwritten by an older in-flight resolution. Link lookup's
 404 is deliberately **not** `draft_gone` and never evicts cached drafts. The normal
 review screen alone handles authoritative missing revisions.
 
-Run `node --test integrations/draft-links/test/links.test.js`,
+Run `node --test integrations/draft-links/test/links.test.js remote/test_campaign_links.mjs`,
 `/usr/bin/python3 remote/test_server.py`, and `cargo test -p cxmail-mcp --lib`.
 The iOS unit suite checks strict trusted URL parsing, current revision, no send,
 offline retry, composer preservation and stale-response races. `DraftLinkUITests`

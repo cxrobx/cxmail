@@ -164,6 +164,22 @@ final class CampaignTests: XCTestCase {
         XCTAssertEqual(address.postalAddress, "1 Example Way")
     }
 
+    func testStandardCampaignDestinations() throws {
+        var row = try decode(CampaignSummary.self, Self.summaryJSON)
+        func path() throws -> [CampaignRoute] { try CampaignRoute.standardPath(id: row.id, in: [row]) }
+        XCTAssertEqual(try path(), [.campaign(row.id), .review(row.id, .resume)])
+        row.status = "draft"
+        XCTAssertEqual(try path(), [.campaign(row.id), .review(row.id, .approve)])
+        for status in ["approved", "sending", "completed", "stopped"] {
+            row.status = status
+            XCTAssertEqual(try path(), [.campaign(row.id)])
+        }
+        row.status = "paused"
+        row.pauseReason = "experiment_review"
+        XCTAssertThrowsError(try path())
+        XCTAssertThrowsError(try CampaignRoute.standardPath(id: "missing", in: [row]))
+    }
+
     func testDeepLinksAreStrict() {
         XCTAssertEqual(CampaignRoute.path(from: URL(string: "cxmail://campaigns")!), [])
         XCTAssertEqual(CampaignRoute.path(from: URL(string: "cxmail://campaigns/settings")!), [.settings])

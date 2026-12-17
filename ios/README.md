@@ -136,9 +136,12 @@ sent items and cancelled phone schedules. The phone never takes over delivery.
 
 ## Campaigns
 
-[Campaign links](../docs/draft-links.md) open a review of proposed changes or
-the progress of an applied campaign. Opening the link and cancelling the
-confirmation leave the live campaign alone. Choose any variant and recipient
+[Campaign links](../docs/draft-links.md) use the same HTTPS address for every
+campaign. If the mini reports no prepared plan, the phone checks the current
+campaign list by exact ID. It opens approval for drafts with eligible recipients,
+resume for paused campaigns or details for other standard campaigns.
+Experiment links show the proposal, frozen review or applied campaign's progress.
+Opening a link and cancelling a confirmation leave the live campaign alone. Choose any variant and recipient
 to read both messages. Expand **Final delivery** samples to check the sender’s
 signature, postal footer and threaded replies. Check exclusions and timing here too.
 

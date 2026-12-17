@@ -345,6 +345,19 @@ enum CampaignRoute: Hashable {
         }
     }
 
+    static func standardPath(id: String, in summaries: [CampaignSummary]) throws -> [CampaignRoute] {
+        guard let summary = summaries.first(where: { $0.id == id }) else {
+            throw MailError.server("This campaign is no longer available.")
+        }
+        guard summary.pauseReason != "experiment_review" else { throw MailError.noCampaignPlan }
+        var path: [CampaignRoute] = [.campaign(id)]
+        if let mode = summary.reviewMode, !summary.isFinished,
+           mode == .resume || summary.needsApproval {
+            path.append(.review(id, mode))
+        }
+        return path
+    }
+
     /// `cxmail://campaigns[/settings | /<id>[/approve | /resume]]`
     static func path(from url: URL) -> [CampaignRoute]? {
         guard url.scheme == "cxmail", url.host == "campaigns" else { return nil }

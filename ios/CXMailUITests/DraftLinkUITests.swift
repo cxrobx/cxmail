@@ -67,6 +67,23 @@ final class DraftLinkUITests: XCTestCase {
         return URL(string: "https://\(host)/campaigns/\(id)")!
     }
 
+    func testStandardCampaignUniversalLinkOpensReviewWithoutApproving() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--uitesting", "--reset"]
+        app.launch()
+        XCUIDevice.shared.press(.home)
+        XCUIDevice.shared.system.open(try campaignURL("7", universal: true))
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 20))
+        XCTAssertTrue(app.buttons["approveCampaign"].waitForExistence(timeout: 15))
+        XCTAssertTrue(app.navigationBars["Review & approve"].exists)
+        XCTAssertFalse(app.buttons["confirmApproveCampaign"].exists)
+        XCTAssertFalse(app.buttons["approveChanges"].exists)
+        XCUIDevice.shared.system.open(try campaignURL("a", universal: true))
+        XCTAssertTrue(app.staticTexts["Studio weekend"].waitForExistence(timeout: 12))
+        XCTAssertFalse(app.buttons["approveCampaign"].exists)
+    }
+
     func testColdCampaignHandoffAndWarmUniversalLink() throws {
         continueAfterFailure = false
         let app = XCUIApplication()

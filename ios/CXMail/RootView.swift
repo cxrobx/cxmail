@@ -101,18 +101,11 @@ struct RootView: View {
         }
         .onChange(of: store.tab) { _, _ in store.selected = nil }
         .onChange(of: store.chatPresented) { _, showing in if showing { store.chatDocked = false } }
-        .sheet(item: $planLink) { link in
-            NavigationStack {
-                CampaignPlanView(store: campaigns, id: link.campaignID)
-                    .toolbar {
-                        ToolbarItem(placement: .confirmationAction) {
-                            Button("Done") { planLink = nil }.disabled(campaigns.mutating).accessibilityIdentifier("closePlan")
-                        }
-                    }
-            }
-            .id(link.id)
-            .interactiveDismissDisabled(campaigns.mutating)
-            .preferredColorScheme(appearance.colorScheme)
+        .sheet(item: $planLink, onDismiss: { Task { await campaigns.refreshBadge() } }) { link in
+            CampaignLinkSheet(store: campaigns, id: link.campaignID)
+                .id(link.id)
+                .interactiveDismissDisabled(campaigns.mutating)
+                .preferredColorScheme(appearance.colorScheme)
         }
         .sheet(isPresented: $settings) { SettingsView(store: store) }
         .sheet(isPresented: $store.showNeedsSettings) {

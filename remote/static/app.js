@@ -973,6 +973,7 @@ function renderCampaignDetail(d) {
   const [pillLabel, pillTone] = campaignPill(s);
   const parts = [navbar(s.sender_email),
     h("div", { class: "rmeta" },
+      campaignAppLink(),
       h("div", { class: "row", style: "justify-content:space-between;align-items:flex-start" },
         h("h1", { style: "margin:0" }, s.name),
         h("span", { class: "cpill" + (pillTone ? " " + pillTone : "") }, pillLabel)),
@@ -1111,6 +1112,7 @@ function renderCampaignApproval(p, mode) {
   const blocked = (p.blockers || []).length > 0;
   const parts = [navbar(isResume ? "Confirm resume" : "Confirm approval"),
     h("div", { class: "rmeta" },
+      campaignAppLink(),
       h("h1", {}, p.campaign_name),
       h("div", { class: "meta" }, "From ", h("b", {}, [p.sender_display_name,p.sender_email].filter(Boolean).join(" · ")), " · ", p.eligible_count, " eligible", p.delta_new_count ? " (" + p.delta_new_count + " new)" : ""),
       h("div", { class: "meta" }, "Cap ", p.daily_cap, "/day (today ", p.sends_today_account, ") · gap ", p.min_gap_seconds, "–", p.max_gap_seconds, "s · ", fmtWindow(p)),
@@ -1212,7 +1214,27 @@ function onRoute() {
 }
 window.addEventListener("hashchange", onRoute);
 
+// Older chat links point at Remote. Keep internal web navigation and the
+// installed web app in place. An external handoff only navigates to a screen.
+function campaignAppURL() {
+  const ios = /iPhone|iPad|iPod/.test(navigator.userAgent) ||
+    (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+  if (!ios || navigator.standalone || location.search) return null;
+  const match = /^#\/campaign\/(cmp_[a-f0-9]{32})(\/(?:approve|resume))?$/.exec(location.hash);
+  return match ? "cxmail://campaigns/" + match[1] + (match[2] || "") : null;
+}
+
+function campaignAppLink() {
+  const href = campaignAppURL();
+  return href ? h("a", { href }, "Open in CXMail") : null;
+}
+
 (async function init() {
+  const handoff = campaignAppURL();
+  if (handoff && performance.getEntriesByType("navigation")[0]?.type === "navigate") {
+    // Safari may require a tap. Leave the full web review available either way.
+    try { location.replace(handoff); } catch {}
+  }
   renderChrome();
   try {
     state.accounts = await api("/api/accounts");
