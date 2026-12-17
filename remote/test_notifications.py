@@ -347,6 +347,32 @@ class NotificationTests(unittest.TestCase):
         self.assertEqual([call[2]['uid'] for call in self.calls], [1, 2])
         self.assertEqual(self.calls[1][2]['aps']['alert']['subtitle'], 'Campaign reply \u00b7 Spring Launch: Tuesday plan')
 
+    def test_campaign_reply_alerts_from_hidden_outreach_mailbox_only(self):
+        # Real outreach senders are hidden from the combined inbox.
+        self.add_campaign_tables()
+        self.add_campaign('c1', 'Spring Launch', account='b')
+        self.worker.register(self.device)
+        self.worker.set_account({'account': 'b', 'enabled': True})
+        with self.mailbox() as c:
+            c.execute("UPDATE accounts SET hidden_from_aggregates=1 WHERE id='b'")
+        self.worker.tick()
+        self.mail(1, account='b', sender='lead@example.org', thread='<camp1@example.org>')
+        self.add_campaign_event('c1', 'recipient_replied',
+            {'email': 'lead@example.org', 'account_id': 'b', 'folder': 'INBOX', 'uid': 1, 'thread_root_id': '<camp1@example.org>'})
+        # Warm-up mail there stays silent, even from a trusted sender.
+        self.mail(2, account='b', thread='<warmup@example.org>')
+        self.worker.tick()
+        self.assertEqual([call[2]['uid'] for call in self.calls], [1])
+        self.assertEqual(self.calls[0][2]['aps']['alert']['subtitle'], 'Campaign reply \u00b7 Spring Launch: Tuesday plan')
+        # Later replies in the thread alert until the user turns Notify Me off.
+        self.mail(3, account='b', sender='lead@example.org', thread='<camp1@example.org>')
+        self.worker.tick()
+        self.assertEqual([call[2]['uid'] for call in self.calls], [1, 3])
+        self.watch(1, enabled=False)
+        self.mail(4, account='b', sender='lead@example.org', thread='<camp1@example.org>')
+        self.worker.tick()
+        self.assertEqual([call[2]['uid'] for call in self.calls], [1, 3])
+
     def test_campaign_reply_read_and_junk_do_not_alert(self):
         self.add_campaign_tables()
         self.add_campaign('c1', 'Spring Launch', account='b')

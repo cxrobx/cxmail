@@ -359,7 +359,10 @@ first run, the worker sets its event watermark to the current maximum event ID
 so older campaign replies are never backfilled. Each new reply auto-watches its
 conversation thread and alerts without inference using the subtitle
 `Campaign reply · <campaign name>: <subject>`, while still excluding read mail,
-your own replies, junk, phishing, impersonation, and hidden accounts. Every
+your own replies, junk, phishing and impersonation. This is the one alert that
+also covers hidden accounts, because outreach senders are hidden to keep warm-up
+mail out of the combined inbox. Other mail there stays silent. An unsubscribe
+("no thanks") is recorded as an opt-out and does not alert. Every
 later unread inbox reply in that thread alerts too; campaign-created watches
 expire after 30 days without removing user-created Notify Me watches.
 

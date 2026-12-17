@@ -318,6 +318,10 @@ class Notifications:
             placeholders = ','.join('?' for _ in account_ids)
             watched = [r[0] + '\x1f' + r[1] for r in c.execute('SELECT account_id, thread FROM watched_threads')]
             watch_placeholders = ','.join('?' for _ in watched)
+            # Outreach senders are hidden to keep warm-up mail out of the combined inbox.
+            # A reply to your own campaign still alerts; nothing else there does.
+            campaign = [r[0] + '\x1f' + r[1] for r in c.execute('SELECT account_id, thread FROM campaign_threads')]
+            campaign_placeholders = ','.join('?' for _ in campaign)
             for d in devices:
                 # Never backfill pre-registration mail, old sync imports, hidden accounts,
                 # read mail, or non-inbox folders. Pending triage is reconsidered next tick.
@@ -338,10 +342,11 @@ class Notifications:
                             ELSE 'uid:' || m.folder_name || ':' || m.uid END
                     WHERE m.id>? AND (m.account_id IN (''' + placeholders + ''')
                         OR m.account_id || char(31) || ''' + THREAD_KEY + ''' IN (''' + watch_placeholders + '''))
-                        AND a.is_active=1 AND a.hidden_from_aggregates=0
+                        AND a.is_active=1 AND (a.hidden_from_aggregates=0
+                            OR m.account_id || char(31) || ''' + THREAD_KEY + ''' IN (''' + campaign_placeholders + '''))
                         AND f.folder_type='inbox' AND m.is_read=0
                         AND julianday(m.date)>julianday('now','-1 day')
-                    ORDER BY m.id DESC LIMIT 2000''', (d['start_id'], *account_ids, *watched)).fetchall()
+                    ORDER BY m.id DESC LIMIT 2000''', (d['start_id'], *account_ids, *watched, *campaign)).fetchall()
                 for r in rows:
                     active = c.execute('SELECT enabled,start_id FROM devices WHERE id=?', (d['id'],)).fetchone()
                     if not active or not active['enabled']:
@@ -415,11 +420,13 @@ class Notifications:
                                 or not (watching or self.account_allows(c, r))):
                             continue
                         d = current
+                        camp = c.execute('SELECT campaign_name FROM campaign_threads WHERE account_id=? AND thread=?',
+                                         (r['account_id'], r['thread_key'])).fetchone()
                         live = m.execute('''SELECT m.is_read,a.is_active,a.hidden_from_aggregates,f.folder_type
                             FROM messages m JOIN accounts a ON a.id=m.account_id
                             JOIN folders f ON f.account_id=m.account_id AND f.name=m.folder_name
                             WHERE m.id=?''', (r['id'],)).fetchone()
-                        if not live or live['is_read'] or not live['is_active'] or live['hidden_from_aggregates'] or live['folder_type'] != 'inbox':
+                        if not live or live['is_read'] or not live['is_active'] or (live['hidden_from_aggregates'] and not (camp and watching)) or live['folder_type'] != 'inbox':
                             continue
                         # Recheck trust revocation after slow inference.
                         fresh_trust = {t[0] for t in c.execute('SELECT email FROM trusted')}
@@ -433,8 +440,6 @@ class Notifications:
                         c.execute('INSERT OR REPLACE INTO deliveries VALUES (?,?,?,?,?,?)',
                                   (d['id'], key, 'uncertain', attempts, 0, time.time()))
                         c.commit()
-                        camp = c.execute('SELECT campaign_name FROM campaign_threads WHERE account_id=? AND thread=?',
-                                         (r['account_id'], r['thread_key'])).fetchone()
                         payload = {'aps': {'alert': alert_text(r, camp['campaign_name'] if camp else None),
                                            'sound': 'default', 'thread-id': 'cxmail'},
                                    'account': r['account_id'], 'folder': r['folder_name'], 'uid': r['uid']}
