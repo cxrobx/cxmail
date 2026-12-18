@@ -105,3 +105,45 @@ pub fn all_credentials() -> Result<Vec<(String, String)>, AppError> {
             .collect())
     })
 }
+
+/// Read one credential straight from disk, failing on anything but absence.
+///
+/// [`get_credential`] serves a cache that treats an unreadable or corrupt
+/// file as empty, which is fine for mail tokens and wrong for a preference
+/// whose absence means "on". Here only a missing file or a missing key is
+/// `None`; a read or decode error is an error (round 5 H5).
+pub fn get_credential_strict(account_key: &str) -> Result<Option<String>, AppError> {
+    read_strict_at(&credential_path(), account_key)
+}
+
+/// [`get_credential_strict`] against an explicit file (tests use a temp one).
+pub fn read_strict_at(path: &std::path::Path, account_key: &str) -> Result<Option<String>, AppError> {
+    let raw = match std::fs::read(path) {
+        Ok(raw) => raw,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(AppError::Keychain(format!("Failed to read credentials: {}", e))),
+    };
+    let data: HashMap<String, String> = serde_json::from_slice(&xor_bytes(&raw, KEY))
+        .map_err(|_| AppError::Keychain("Credential file is unreadable".into()))?;
+    Ok(data.get(account_key).cloned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn strict_read_fails_on_a_corrupt_file_and_only_absence_is_none() {
+        let dir = std::env::temp_dir().join(format!("cxmail-fs-strict-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("credentials.dat");
+        assert_eq!(read_strict_at(&path, "k").unwrap(), None, "missing file is absence");
+        std::fs::write(&path, b"\x00garbage not json").unwrap();
+        assert!(read_strict_at(&path, "k").is_err(), "a corrupt file is an error, not empty");
+        let json = serde_json::to_vec(&HashMap::from([("k".to_string(), "off".to_string())])).unwrap();
+        std::fs::write(&path, xor_bytes(&json, KEY)).unwrap();
+        assert_eq!(read_strict_at(&path, "k").unwrap(), Some("off".into()));
+        assert_eq!(read_strict_at(&path, "other").unwrap(), None, "missing key is absence");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

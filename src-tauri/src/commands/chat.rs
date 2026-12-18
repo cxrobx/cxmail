@@ -652,7 +652,7 @@ fn answer_line(shared: &Shared, request_id: &str, allow: bool, remember: bool) -
         .and_then(|mut p| p.remove(request_id))
         .ok_or_else(|| AppError::NotFound("That request was already answered.".into()))?;
     Ok(if allow {
-        // A CXTasks write asks every time, whatever the client sent.
+        // A CXTasks or Agent Mode write asks every time, whatever the client sent.
         if remember && chat_agent::can_remember(&tool) {
             if let Ok(mut set) = shared.always_allow.lock() {
                 set.insert(tool);
@@ -1100,6 +1100,34 @@ pub async fn run_remote_chat(db_path: &str, seed: Option<ChatSeed>, model: Optio
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// N7, through the real answer path: "Allow for this chat" on an Agent
+    /// Mode write (or a CXTasks write) allows that one call and remembers
+    /// nothing; an ordinary tool is remembered.
+    #[test]
+    fn agent_mode_writes_are_never_remembered() {
+        let shared = Shared {
+            session_id: StdMutex::new(None),
+            always_allow: StdMutex::new(HashSet::new()),
+            pending: StdMutex::new(HashMap::new()),
+            handshake_ok: AtomicBool::new(false),
+        };
+        let tools = [
+            "mcp__cxmail__set_agent_mode_allowlist",
+            "mcp__cxmail__set_agent_mode_thread",
+            "mcp__cxmail__set_agent_mode_config",
+            "mcp__cxtasks__file_task",
+            "mcp__cxmail__archive_email",
+        ];
+        for (i, tool) in tools.iter().enumerate() {
+            let id = format!("req-{i}");
+            shared.pending.lock().unwrap().insert(id.clone(), (tool.to_string(), serde_json::json!({})));
+            let line = answer_line(&shared, &id, true, true).unwrap();
+            assert!(line.contains(&id), "{line}");
+        }
+        let remembered = shared.always_allow.lock().unwrap().clone();
+        assert_eq!(remembered, HashSet::from(["mcp__cxmail__archive_email".to_string()]));
+    }
 
     /// The resume script must survive the shell with every path intact —
     /// the chat home sits under `Application Support`, so the space is certain.

@@ -19,6 +19,7 @@ import json
 import datetime as dt
 import hashlib
 import os
+import stat
 import re
 import sqlite3
 import subprocess
@@ -37,6 +38,23 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import campaign_plan
 from scheduled import ScheduledQueue, ScheduleConflict
 from notifications import Notifications, thread_key
+
+# Agent Mode (and the T3 runner it imports) is optional: imported on first
+# use inside the protected init path, so a broken or missing module can never
+# stop Remote, mail or ordinary notifications from starting (N12).
+AgentMode = None
+
+
+def _agent_mode_class():
+    global AgentMode
+    if AgentMode is None:
+        try:
+            from agent_mode import AgentMode as cls
+        except Exception:
+            sys.stderr.write("CXMail Agent Mode could not be loaded; ordinary notifications continue\n")
+            raise AgentModeUnavailable("Agent Mode is unavailable on this Mac.") from None
+        AgentMode = cls
+    return AgentMode
 
 from word_preview import FORMATS, render_office, render_word
 
@@ -67,6 +85,9 @@ T3_HOME_PROJECT = os.environ.get("CXMAIL_T3_HOME_PROJECT", os.path.expanduser("~
 # Settings -> Open sessions in, written by the desktop app beside its database
 # (settings.rs::SESSION_HARNESS_FILE). The phone follows the mini's choice.
 HARNESS_PATH = os.environ.get("CXMAIL_SESSION_HARNESS", os.path.join(os.path.dirname(DB_PATH), "session-harness.json"))
+AGENT_MODE_CONFIG_PATH = os.environ.get(
+    "CXMAIL_AGENT_MODE_CONFIG", os.path.join(os.path.dirname(DB_PATH), "agent-mode.json")
+)
 HERDR_ROUTER = os.environ.get("CXMAIL_HERDR_ROUTER", os.path.expanduser("~/.local/bin/cx-open-in-herdr"))
 PHONE_SESSIONS = os.environ.get("CXMAIL_PHONE_SESSIONS", os.path.expanduser(
     "~/Library/Application Support/com.cxmail.remote/claude-sessions"))
@@ -82,6 +103,8 @@ SCHEDULE_PATH = os.environ.get('CXMAIL_SCHEDULE_DB', os.path.expanduser(
     '~/Library/Application Support/com.cxmail.remote/scheduled.sqlite'))
 NOTIFICATIONS = None
 NOTIFICATION_INIT_LOCK = threading.Lock()
+AGENT_MODE = None
+AGENT_MODE_INIT_LOCK = threading.Lock()
 
 def notifications():
     global NOTIFICATIONS
@@ -90,6 +113,158 @@ def notifications():
             NOTIFICATIONS = Notifications(db, os.environ.get("CXMAIL_NOTIFICATIONS_DB"),
                                           classifier=notification_verdict)
     return NOTIFICATIONS
+
+class AgentModeUnavailable(Exception):
+    pass
+
+
+AGENT_MODE_DEV_REFUSAL = ("Agent Mode is off on a development server. Set CXMAIL_AGENT_MODE_DEV_DIR "
+                          "to an isolated folder, and CXMAIL_DB to a fixture mailbox, to try it with "
+                          "fixture storage and no T3 runner.")
+# Fixed production locations a development Agent Mode must never touch,
+# whatever the environment says.
+PROD_APP_DIR = os.path.expanduser("~/Library/Application Support/com.cxmail.app")
+PROD_REMOTE_DIR = os.path.expanduser("~/Library/Application Support/com.cxmail.remote")
+
+
+def _within(path, root):
+    """`path` is `root` or inside it: by canonical path, case-insensitively
+    (APFS is case-insensitive by default), and by inode, so no alias,
+    case variant or hard-linked directory slips past."""
+    path, root = os.path.realpath(path), os.path.realpath(root)
+    p, r = path.casefold(), root.casefold()
+    if p == r or p.startswith(r.rstrip(os.sep) + os.sep):
+        return True
+    try:
+        rst = os.stat(root)
+    except OSError:
+        return False
+    cur = path
+    while True:
+        try:
+            st = os.stat(cur)
+            if (st.st_dev, st.st_ino) == (rst.st_dev, rst.st_ino):
+                return True
+        except OSError:
+            pass
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            return False
+        cur = parent
+
+
+def agent_mode_dev_dir():
+    """The isolated development directory, or raise AgentModeUnavailable.
+
+    Every writable path is canonicalized against the fixed production
+    locations, the mailbox must be a fixture (not the production cxmail.db,
+    by any path), and no runtime file may be a symlink.
+    """
+    dev_dir = os.environ.get("CXMAIL_AGENT_MODE_DEV_DIR", "").strip()
+    if not dev_dir or not os.path.isabs(dev_dir) or os.path.islink(dev_dir):
+        raise AgentModeUnavailable()
+    prod = (PROD_APP_DIR, PROD_REMOTE_DIR)
+    if any(_within(dev_dir, p) or _within(p, dev_dir) for p in prod):
+        raise AgentModeUnavailable()
+    prod_db = os.path.join(PROD_APP_DIR, "cxmail.db")
+    if _within(DB_PATH, PROD_APP_DIR) or (os.path.exists(prod_db) and os.path.exists(DB_PATH)
+                                          and os.path.samefile(DB_PATH, prod_db)):
+        raise AgentModeUnavailable()
+    prod_files = [os.path.join(PROD_APP_DIR, n) for n in ("agent-mode.json", "agent-mode.json.lock", "cxmail.db")]
+    prod_files += [os.path.join(PROD_REMOTE_DIR, n) for n in ("agent-mode.sqlite", "notifications.sqlite")]
+    for name in ("agent-mode.json", "agent-mode.sqlite", "agent-mode.json.lock"):
+        path = os.path.join(dev_dir, name)
+        try:
+            st = os.lstat(path)
+        except OSError:
+            continue
+        # No symlink, no hard link (a second name for some other file,
+        # production included), and never the same inode as a production file.
+        if stat.S_ISLNK(st.st_mode) or st.st_nlink > 1:
+            raise AgentModeUnavailable()
+        for prod_file in prod_files:
+            try:
+                pst = os.stat(prod_file)
+            except OSError:
+                continue
+            if (pst.st_dev, pst.st_ino) == (st.st_dev, st.st_ino):
+                raise AgentModeUnavailable()
+    return dev_dir
+
+
+def agent_mode_risk_check(account, folder, uid):
+    """`cxmail-mcp remote risk-check`: the pre-launch risk report. Never a pass on error."""
+    try:
+        report = run_send_bin("risk-check", account, folder, uid)
+    except SendError:
+        return {"status": "unavailable"}
+    return report if isinstance(report, dict) else {"status": "unavailable"}
+
+
+def agent_mode():
+    """The production Agent Mode, or a fixture-only one in development.
+
+    A development server (`CXMAIL_REMOTE_DEV=1`, no login check) never touches
+    the production runtime database or a real T3 session: its routes are
+    refused unless `CXMAIL_AGENT_MODE_DEV_DIR` names an isolated directory, in
+    which case Agent Mode runs there with no runner, no pushes and the
+    fail-closed default checks.
+    """
+    global AGENT_MODE
+    with AGENT_MODE_INIT_LOCK:
+        if AGENT_MODE is None:
+            if DEV:
+                dev_dir = agent_mode_dev_dir()
+                os.makedirs(dev_dir, mode=0o700, exist_ok=True)
+                AGENT_MODE = _agent_mode_class()(
+                    db,
+                    config_path=os.path.join(dev_dir, "agent-mode.json"),
+                    db_path=os.path.join(dev_dir, "agent-mode.sqlite"),
+                )
+                return AGENT_MODE
+            agent_cls = _agent_mode_class()
+            notif = notifications()
+            from t3_runner import T3Runner
+            userdata = os.path.join(t3_home(), "userdata")
+            runner = T3Runner(t3_cli, runtime_file=os.path.join(userdata, "server-runtime.json"),
+                              environment_file=os.path.join(userdata, "environment-id"),
+                              journal_file=os.path.join(PROD_REMOTE_DIR, "agent-mode-t3-sessions.json"))
+            AGENT_MODE = agent_cls(
+                db,
+                config_path=AGENT_MODE_CONFIG_PATH,
+                db_path=os.environ.get("CXMAIL_AGENT_MODE_DB"),
+                notifier=notif,
+                classifier=notification_verdict,
+                repo_resolver=resolve_repo_strict,
+                runner=runner,
+                sender_auth=lambda a, f, u: message_image_policy((a, f, u)),
+                risk_check=agent_mode_risk_check,
+                home_project=T3_HOME_PROJECT,
+                session_url=lambda tid, env: t3_thread_url({"threadId": tid, "environmentId": env}),
+                environment=runner.environment_id,
+            )
+            # Not attached to Notifications here: start_agent_mode() attaches
+            # it once recovery has succeeded (fail open until then).
+    return AGENT_MODE
+
+
+def start_agent_mode():
+    """Production only, on its own thread: build Agent Mode, recover, then
+    attach it to Notifications. Any failure (corrupt, locked or unreadable
+    storage) is logged and retried; ordinary notifications and the HTTP
+    server never wait for it."""
+    def attach(am):
+        notifications().agent_mode = am
+
+    def run():
+        while True:
+            try:
+                agent_mode().start(on_ready=attach)
+                return
+            except Exception:
+                sys.stderr.write("CXMail Agent Mode unavailable; ordinary notifications continue\n")
+                time.sleep(60)
+    threading.Thread(target=run, daemon=True).start()
 
 def notification_verdict(row):
     try:
@@ -883,7 +1058,7 @@ class Mcp:
             text = "\n".join(c.get("text", "") for c in result.get("content", []))
             if result.get("isError"):
                 raise McpError(text or "cxmail-mcp refused")
-            if tool in ("preview_email_html", "read_email"):
+            if tool in ("preview_email_html", "read_email", "resolve_project_repo"):
                 return reader_tool_text(tool, result.get("content", []))
             return text
 
@@ -1238,17 +1413,48 @@ def claude_prompt(msg, repo, prompt=""):
     return "\n".join(lines)
 
 
-def resolve_repo(account, folder, uid):
-    """Same resolver as the desktop's Open in Session, via the MCP."""
+class RepoResolveError(Exception):
+    pass
+
+
+def resolve_repo_strict(account, folder, uid):
+    """Same resolver as the desktop's Open in Session, via the MCP.
+
+    Returns {"status": "mapped", "path", "source"}, {"status": "missing"}
+    (mapped to a folder that is not on this Mac) or {"status": "unmapped"}.
+    `source` is the resolver's `chosen_by` ("<scope> <key>"), which Agent
+    Mode uses to refuse a match that came from a recipient. Raises
+    RepoResolveError when the resolver itself fails or returns a malformed
+    path, so a caller can tell failure from "no mapping" instead of silently
+    landing in the home folder.
+    """
     try:
-        out = MCP.call("resolve_project_repo", {"account_id": account, "folder": folder, "uid": uid})
-        data = json.loads(out)
+        # The tool's JSON comes back inside the nonce-fenced envelope;
+        # Mcp.call decodes the matching envelope for this tool.
+        data = json.loads(MCP.call("resolve_project_repo", {"account_id": account, "folder": folder, "uid": uid}))
     except (McpError, ValueError):
+        raise RepoResolveError("The project resolver is unavailable.")
+    if not isinstance(data, dict) or data.get("status") not in ("mapped", "missing", "unmapped"):
+        raise RepoResolveError("The project resolver returned an unexpected answer.")
+    if data["status"] == "unmapped":
+        return {"status": "unmapped"}
+    path = data.get("repo_path")
+    if not isinstance(path, str) or "\0" in path or not os.path.isabs(path):
+        raise RepoResolveError("The project resolver returned a malformed path.")
+    real = os.path.realpath(path)
+    if data["status"] == "missing" or not os.path.isdir(real):
+        return {"status": "missing"}
+    source = data.get("chosen_by")
+    return {"status": "mapped", "path": real, "source": source if isinstance(source, str) else None}
+
+
+def resolve_repo(account, folder, uid):
+    """Open in Session: a mapped repo, else {} (the home project)."""
+    try:
+        repo = resolve_repo_strict(account, folder, uid)
+    except RepoResolveError:
         return {}
-    # "mapped" | "missing" (mapped, but the folder isn't there) | "unmapped"
-    if data.get("status") == "mapped" and os.path.isdir(data.get("repo_path") or ""):
-        return {"path": data["repo_path"], "source": data.get("chosen_by")}
-    return {}
+    return {"path": repo["path"], "source": repo["source"]} if repo["status"] == "mapped" else {}
 
 
 def t3_home():
@@ -1686,7 +1892,9 @@ def message_image_policy(ref):
                 "explanation": "Sender authentication is unavailable. Images require a manual choice."},
                 "sender_email": "", "sender_trusted": False, "auto_load": False,
                 "suspicious": False, "has_remote_images": True,
-                "blocked_reason": "Sender authentication is unavailable."}
+                "blocked_reason": "Sender authentication is unavailable.",
+                # The helper failed: transient, unlike a real "unknown" verdict.
+                "unavailable": True}
 
 
 def image_body(html, allowed):
@@ -1775,6 +1983,11 @@ class Handler(BaseHTTPRequestHandler):
                 return self._static("manifest.webmanifest", "application/manifest+json")
             if url.path == "/api/notifications":
                 return self._send(200, notifications().settings())
+            if url.path == "/api/agent-mode":
+                return self._send(200, agent_mode().status_snapshot())
+            if url.path == "/api/agent-mode/message":
+                account, folder, uid = self._ref(q)
+                return self._send(200, agent_mode().run_for_message(account, folder, uid))
             if url.path == "/api/accounts":
                 with db() as c:
                     return self._send(200, accounts(c))
@@ -2067,6 +2280,10 @@ class Handler(BaseHTTPRequestHandler):
                 except SendError as e:
                     return self._campaign_error(e)
             return self._err(404, "not found")
+        except AgentModeUnavailable as e:
+            if str(e):
+                return self._err(503, str(e))
+            return self._err(403, AGENT_MODE_DEV_REFUSAL)
         except ValueError as e:
             return self._err(400, str(e))
         except (sqlite3.Error, OSError) as e:
@@ -2122,6 +2339,16 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, notifications().set_account(data))
             if url.path == "/api/notifications/thread":
                 return self._send(200, notifications().watch(data))
+            if url.path == "/api/agent-mode/config":
+                return self._send(200, agent_mode().update_config(data))
+            if url.path == "/api/agent-mode/allowlist":
+                return self._send(200, agent_mode().set_allowlist_entry(data))
+            if url.path == "/api/agent-mode/thread":
+                return self._send(200, agent_mode().set_thread_override(data))
+            if url.path == "/api/agent-mode/run":
+                return self._send(200, agent_mode().manual_run(data))
+            if url.path == "/api/agent-mode/cancel":
+                return self._send(200, agent_mode().cancel_run(data))
             if url.path == "/api/image-trust":
                 if type(data.get("uid")) is not int or not 1 <= data["uid"] <= 4294967295:
                     return self._err(400, "uid must be a positive integer")
@@ -2520,6 +2747,10 @@ class Handler(BaseHTTPRequestHandler):
             return self._err(404, "not found")
         except ScheduleConflict as e:
             return self._err(409, str(e))
+        except AgentModeUnavailable as e:
+            if str(e):
+                return self._err(503, str(e))
+            return self._err(403, AGENT_MODE_DEV_REFUSAL)
         except (ValueError, TypeError) as e:
             return self._err(400, "bad request: {}".format(e))
         except (sqlite3.Error, OSError):
@@ -2629,7 +2860,10 @@ def main():
     srv = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
     if not DEV:
         schedules().start()
+        # Ordinary notifications first and independent: Agent Mode starts on
+        # its own thread and attaches only once its storage has recovered.
         notifications().start()
+        start_agent_mode()
         threading.Thread(target=index_search_loop, daemon=True).start()
     sys.stderr.write("cxmail-remote on 127.0.0.1:{}{}\n".format(PORT, " (DEV: no login check)" if DEV else ""))
     srv.serve_forever()

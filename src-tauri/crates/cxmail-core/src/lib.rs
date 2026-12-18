@@ -7,6 +7,7 @@
 //! it stayed in the app crate, every other crate would have re-coupled to Tauri
 //! through it.
 
+pub mod agent_mode;
 pub mod bridge;
 pub mod campaigns;
 pub mod error;

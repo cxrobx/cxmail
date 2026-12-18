@@ -18,6 +18,7 @@ import MenuBarSection from "./MenuBarSection";
 import NotificationsSection from "./NotificationsSection";
 import HerdrHostSection from "./HerdrHostSection";
 import SessionHarnessSection from "./SessionHarnessSection";
+import AgentModeSection from "./AgentModeSection";
 import IntelligenceSection from "./IntelligenceSection";
 
 const DENSITIES: { value: DensityMode; label: string }[] = [
@@ -51,7 +52,7 @@ const sections = [
   ["Writing voice", "learning samples exclusions profile rules"],
   ["Mail intelligence", "ai triage search suggestions replies embeddings"],
   ["Campaigns", "approvals outreach sequences"],
-  ["Integrations", "session harness terminal herdr"],
+  ["Integrations", "session harness terminal herdr agent mode allowlist autonomous background t3"],
   ["Mail rules", "automation exceptions snooze dry run undo history"],
   ["Needs You", "feedback not important false positive suggestions marks alerts rules restore"],
 ] as const;
@@ -386,7 +387,7 @@ export default function SettingsDialog() {
           <div hidden={active !== 5}><CampaignsSection /></div>
           {active === 8 && <NeedsYouSettings />}
           {active === 7 && <button className="text-sm text-accent" onClick={() => setRules(true)}>Review mail rules</button>}
-          <div hidden={active !== 6} className="space-y-5"><SessionHarnessSection /><HerdrHostSection /></div>
+          <div hidden={active !== 6} className="space-y-5"><SessionHarnessSection /><HerdrHostSection />{active === 6 && <AgentModeSection />}</div>
           </div>
         </div>
       </div>

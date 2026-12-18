@@ -1,0 +1,217 @@
+{
+ "_comment": "Agent Mode config validation cases shared by remote/test_agent_mode.py and cxmail-core agent_mode.rs tests. Both must agree on every case.",
+ "allowlist_valid": [
+  [
+   " Dana@KESTREL.example ",
+   "dana@kestrel.example"
+  ],
+  [
+   "@KESTREL.example",
+   "@kestrel.example"
+  ],
+  [
+   "person@sub.kestrel-test.example",
+   "person@sub.kestrel-test.example"
+  ],
+  [
+   "first.last+tag@kestrel.test",
+   "first.last+tag@kestrel.test"
+  ],
+  [
+   "Élan@kestrel.test",
+   "Élan@kestrel.test"
+  ],
+  [
+   "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa@kestrel.test",
+   "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa@kestrel.test"
+  ]
+ ],
+ "allowlist_invalid": [
+  "",
+  "   ",
+  "*@kestrel.example",
+  "@*.kestrel.example",
+  "dana",
+  "@localhost",
+  "a b@kestrel.example",
+  "person@-bad.example",
+  "person@bad-.example",
+  "@-bad.example",
+  "person@kestrel",
+  "person@kestrel..example",
+  "<p>@kestrel.test",
+  "p@x_y.example",
+  "p@@kestrel.test",
+  "person@KESTREL.éxample",
+  "@",
+  "person@",
+  "@kestrel.test.",
+  "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa@kestrel.test",
+  "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa@kestrel.test",
+  "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa@kestrel.test"
+ ],
+ "config_valid": [
+  {
+   "input": {},
+   "expect": {
+    "enabled": false,
+    "runtime_mode": "approval-required",
+    "max_concurrent": 2,
+    "start_id": null,
+    "revision": 0
+   }
+  },
+  {
+   "input": {
+    "enabled": true,
+    "allowlist": [
+     "Dana@KESTREL.example",
+     "@kestrel.example",
+     "dana@kestrel.example"
+    ],
+    "max_concurrent": 3
+   },
+   "expect": {
+    "enabled": true,
+    "allowlist": [
+     "@kestrel.example",
+     "dana@kestrel.example"
+    ],
+    "max_concurrent": 3
+   }
+  },
+  {
+   "input": {
+    "accounts": [
+     " a1 ",
+     "a1",
+     "b2"
+    ]
+   },
+   "expect": {
+    "accounts": [
+     "a1",
+     "b2"
+    ]
+   }
+  },
+  {
+   "input": {
+    "revision": 7,
+    "start_id": 120,
+    "unknown_key": "ignored"
+   },
+   "expect": {
+    "revision": 7,
+    "start_id": 120
+   }
+  },
+  {
+   "input": {
+    "start_id": null
+   },
+   "expect": {
+    "start_id": null
+   }
+  },
+  {
+   "input": {
+    "max_concurrent": 1,
+    "max_daily_runs": 100,
+    "timeout_seconds": 1800
+   },
+   "expect": {
+    "max_daily_runs": 100,
+    "timeout_seconds": 1800
+   }
+  }
+ ],
+ "config_invalid": [
+  {
+   "max_concurrent": 0
+  },
+  {
+   "max_concurrent": 5
+  },
+  {
+   "max_concurrent": "2"
+  },
+  {
+   "max_concurrent": 2.5
+  },
+  {
+   "max_concurrent": null
+  },
+  {
+   "max_daily_runs": 101
+  },
+  {
+   "timeout_seconds": 59
+  },
+  {
+   "timeout_seconds": 1801
+  },
+  {
+   "runtime_mode": "auto"
+  },
+  {
+   "runtime_mode": "full-access"
+  },
+  {
+   "runtime_mode": ""
+  },
+  {
+   "runtime_mode": null
+  },
+  {
+   "enabled": "true"
+  },
+  {
+   "enabled": 1
+  },
+  {
+   "enabled": null
+  },
+  {
+   "allowlist": "dana@kestrel.example"
+  },
+  {
+   "allowlist": [
+    "person@-bad.example"
+   ]
+  },
+  {
+   "allowlist": [
+    7
+   ]
+  },
+  {
+   "accounts": [
+    ""
+   ]
+  },
+  {
+   "accounts": [
+    "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+   ]
+  },
+  {
+   "accounts": "a1"
+  },
+  {
+   "start_id": -1
+  },
+  {
+   "start_id": "5"
+  },
+  {
+   "revision": -1
+  },
+  {
+   "revision": 1.5
+  },
+  {
+   "runtime_mode": "auto-accept-edits"
+  }
+ ]
+}

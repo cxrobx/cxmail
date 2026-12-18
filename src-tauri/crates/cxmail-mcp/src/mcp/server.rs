@@ -90,6 +90,58 @@ pub struct PreviewEmailHtmlParams {
 }
 
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+pub struct GetAgentModeParams {
+    #[schemars(description = "Maximum recent Agent Mode runs to include (default 15, max 50)")]
+    pub limit: Option<usize>,
+}
+
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+pub struct SetAgentModeAllowlistParams {
+    #[schemars(
+        description = "Exact email address (e.g. 'dana@kestrel.example') or domain rule (e.g. '@kestrel.example') to add or remove from Agent Mode's allowlist."
+    )]
+    pub entry: String,
+    #[schemars(description = "true to allowlist this address/domain for automatic background Agent Mode runs; false to remove it.")]
+    pub allowed: bool,
+}
+
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+pub struct SetAgentModeThreadParams {
+    #[schemars(description = "Account ID of a message in the target email thread")]
+    pub account_id: String,
+    #[schemars(description = "Folder name (e.g. INBOX)")]
+    pub folder: String,
+    #[schemars(description = "UID of any message in the target thread")]
+    pub uid: u32,
+    #[schemars(
+        description = "Per-thread Agent Mode behavior: 'force' (run Agent Mode on future replies in this thread), 'mute' (never run Agent Mode on this thread), or 'default' (clear override and follow normal allowlist/replied-thread rules)."
+    )]
+    pub mode: String,
+}
+
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+pub struct SetAgentModeConfigParams {
+    #[schemars(description = "Master switch to enable or disable background Agent Mode.")]
+    pub enabled: Option<bool>,
+    #[schemars(description = "Auto-trigger Agent Mode on future replies in threads the user previously replied to.")]
+    pub replied_threads: Option<bool>,
+    #[schemars(description = "When replied_threads is true, require an actionable Luna triage verdict so simple FYI/'thanks' replies are skipped.")]
+    pub require_actionable_for_replied: Option<bool>,
+    #[schemars(description = "Hold back the initial new-mail phone alert while Agent Mode works, notifying once an outcome or input request is ready (fails open on error/skip).")]
+    pub suppress_initial_push: Option<bool>,
+    #[schemars(description = "Optional list of account IDs in scope. Pass an empty list [] to cover all active non-hidden accounts.")]
+    pub accounts: Option<Vec<String>>,
+    #[schemars(description = "Max simultaneous background T3 sessions (1-4).")]
+    pub max_concurrent: Option<u32>,
+    #[schemars(description = "Rolling 24-hour cap on background runs (1-100).")]
+    pub max_daily_runs: Option<u32>,
+    #[schemars(description = "Per-run timeout in seconds before falling back to a normal notification (60-1800).")]
+    pub timeout_seconds: Option<u32>,
+    #[schemars(description = "T3 permission mode for background sessions. Only 'approval-required' is accepted: the agent asks before file edits and before commands its provider does not treat as safe (Codex runs safe read-only commands in a read-only sandbox without asking). The per-run T3 credential cannot launch anything broader.")]
+    pub runtime_mode: Option<String>,
+}
+
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
 pub struct ReadThreadParams {
     #[schemars(description = "Account ID")]
     pub account_id: String,
@@ -3212,6 +3264,9 @@ pub struct CxMailMcp {
     /// not to any session, so a relative path would land somewhere the caller
     /// never meant — it is refused instead.
     relative_paths_from_cwd: bool,
+    /// Optional override for Remote's `agent-mode.sqlite` path (used in tests
+    /// so unit tests stay isolated from the user's live state directory).
+    agent_mode_db_override: Option<PathBuf>,
 }
 
 impl CxMailMcp {
@@ -3546,6 +3601,7 @@ impl CxMailMcp {
             db_path,
             claimed: Arc::new(AtomicBool::new(false)),
             relative_paths_from_cwd: true,
+            agent_mode_db_override: None,
         }
     }
 
@@ -8451,6 +8507,118 @@ impl CxMailMcp {
             .map_err(|e| McpError::internal_error(format!("Serialize failed: {}", e), None))?;
         Ok(CallToolResult::success(vec![Content::text(json)]))
     }
+
+    // ─── Agent Mode ────────────────────────────────────────────
+
+    #[tool(
+        name = "get_agent_mode",
+        description = "Inspect CXMail Agent Mode settings (enabled flag, allowlisted senders/domains, replied-thread rules, push suppression, caps), active thread overrides, and recent background T3 runs. Read-only."
+    )]
+    async fn get_agent_mode(
+        &self,
+        Parameters(params): Parameters<GetAgentModeParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let app_dir = agent_mode::config_dir_for_db(&self.db_path);
+        let remote_db = agent_mode::resolve_remote_db(self.agent_mode_db_override.as_deref());
+        let status = agent_mode::get_status(
+            &app_dir,
+            remote_db.as_deref(),
+            params.limit.unwrap_or(15),
+        )
+        .map_err(|e| McpError::internal_error(e, None))?;
+        let json = serde_json::to_string_pretty(&status)
+            .map_err(|e| McpError::internal_error(format!("Serialize failed: {}", e), None))?;
+        Ok(CallToolResult::success(vec![Content::text(json)]))
+    }
+
+    #[tool(
+        name = "set_agent_mode_allowlist",
+        description = "Add or remove an exact email address (e.g. 'dana@kestrel.example') or domain ('@kestrel.example') on CXMail Agent Mode's allowlist. Allowlisted senders automatically spin up a background T3/CX Code session on future incoming mail and notify the user's phone when an outcome or input request is ready (never sends email automatically). Only call when the user explicitly asks."
+    )]
+    async fn set_agent_mode_allowlist(
+        &self,
+        Parameters(params): Parameters<SetAgentModeAllowlistParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let conn = self.open_db()?;
+        let app_dir = agent_mode::config_dir_for_db(&self.db_path);
+        let (entry, saved) = agent_mode::set_allowlist(&app_dir, &conn, &params.entry, params.allowed)
+            .map_err(|e| McpError::invalid_params(e, None))?;
+        let payload = serde_json::json!({
+            "ok": true,
+            "entry": entry,
+            "allowed": params.allowed,
+            "enabled": saved.enabled,
+            "allowlist": saved.allowlist,
+        });
+        let json = serde_json::to_string_pretty(&payload)
+            .map_err(|e| McpError::internal_error(format!("Serialize failed: {}", e), None))?;
+        Ok(CallToolResult::success(vec![Content::text(json)]))
+    }
+
+    #[tool(
+        name = "set_agent_mode_thread",
+        description = "Enable ('force'), disable ('mute'), or reset ('default') CXMail Agent Mode for future replies in a specific email conversation, identified by any message's account_id, folder, and uid. Never backfills older replies. Only call when the user explicitly asks."
+    )]
+    async fn set_agent_mode_thread(
+        &self,
+        Parameters(params): Parameters<SetAgentModeThreadParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let conn = self.open_db()?;
+        let remote_db = agent_mode::resolve_remote_db(self.agent_mode_db_override.as_deref())
+            .ok_or_else(|| {
+                McpError::internal_error("Cannot locate Agent Mode state directory".to_string(), None)
+            })?;
+        agent_mode::set_thread_override(
+            &conn,
+            &remote_db,
+            &params.account_id,
+            &params.folder,
+            params.uid,
+            &params.mode,
+        )
+        .map_err(|e| McpError::invalid_params(e, None))?;
+        let payload = serde_json::json!({
+            "ok": true,
+            "account_id": params.account_id,
+            "folder": params.folder,
+            "uid": params.uid,
+            "mode": params.mode,
+        });
+        let json = serde_json::to_string_pretty(&payload)
+            .map_err(|e| McpError::internal_error(format!("Serialize failed: {}", e), None))?;
+        Ok(CallToolResult::success(vec![Content::text(json)]))
+    }
+
+    #[tool(
+        name = "set_agent_mode_config",
+        description = "Update CXMail Agent Mode settings (enable/disable globally, replied-to threads, actionable triage gating, initial-push suppression, account scope, parallel/daily caps, timeout). Turning Agent Mode on records the activation boundary in the same write, so mail that arrived earlier (or while it was off) is never backfilled. Only call when the user explicitly asks."
+    )]
+    async fn set_agent_mode_config(
+        &self,
+        Parameters(params): Parameters<SetAgentModeConfigParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let conn = self.open_db()?;
+        let app_dir = agent_mode::config_dir_for_db(&self.db_path);
+        let saved = agent_mode::update_config(
+            &app_dir,
+            &conn,
+            agent_mode::ConfigPatch {
+                enabled: params.enabled,
+                replied_threads: params.replied_threads,
+                require_actionable_for_replied: params.require_actionable_for_replied,
+                suppress_initial_push: params.suppress_initial_push,
+                accounts: params.accounts,
+                max_concurrent: params.max_concurrent,
+                max_daily_runs: params.max_daily_runs,
+                timeout_seconds: params.timeout_seconds,
+                runtime_mode: params.runtime_mode,
+            },
+        )
+        .map_err(|e| McpError::invalid_params(e, None))?;
+        let json = serde_json::to_string_pretty(&saved)
+            .map_err(|e| McpError::internal_error(format!("Serialize failed: {}", e), None))?;
+        Ok(CallToolResult::success(vec![Content::text(json)]))
+    }
 }
 
 /// Resolve the caller-supplied save_path into an absolute file path.
@@ -8542,6 +8710,7 @@ fn prepare_attachment_text(name: &str, mime: &str, bytes: &[u8]) -> (String, Opt
 
 // ─── Per-message risk check (email::risk + email::risk_model + db::message_risk)
 
+mod agent_mode;
 mod risk_context;
 
 /// Owned facts about one message, from the DB cache or a fresh parse.
@@ -8683,6 +8852,23 @@ fn model_enabled() -> bool {
         crate::keychain::get_credential(RISK_MODEL_SETTING).ok().flatten().as_deref().map(str::trim),
         Some("off")
     )
+}
+
+/// The model preference for Agent Mode's admission gate, read strictly. Unlike
+/// `model_enabled`, an unreadable preference is not "on": the strict reader
+/// keeps a Keychain or file-store error an error (the ordinary reader turns
+/// it into a fallback or `None`, i.e. "on"), and `None` here means the gate
+/// reports `unavailable` (wait), so a cached rating cannot admit work the
+/// user may have switched off (N5).
+fn read_model_setting_strict() -> Result<Option<String>, crate::error::AppError> {
+    crate::keychain::get_credential_strict(RISK_MODEL_SETTING)
+}
+
+fn model_setting_from(read: Result<Option<String>, ()>) -> Option<bool> {
+    match read {
+        Ok(v) => Some(v.as_deref().map(str::trim) != Some("off")),
+        Err(()) => None,
+    }
 }
 
 /// Step 1, sync: rescan local facts and validate any cached model result.
@@ -8935,6 +9121,86 @@ async fn risk_check(db_path: &str, account_id: &str, folder: &str, uid: u32, par
     let prep = risk_model_step(prep).await;
     let conn = rusqlite::Connection::open(db_path).map_err(|_| risk_context::FAILED.to_string())?;
     Ok(risk_finish(&conn, prep))
+}
+
+/// What `model` says for one message, for Agent Mode's pre-launch gate.
+fn agent_mode_model_state(model: &ModelState, enabled: bool) -> (&'static str, Option<(f64, f64, f64)>) {
+    if !enabled {
+        return ("off", None);
+    }
+    match model {
+        ModelState::Stored(a, b, c, _) | ModelState::Judged(a, b, c, _) => ("rated", Some((*a, *b, *c))),
+        ModelState::Unrated(_) => ("unrated", None),
+        ModelState::Withheld(_) | ModelState::StoredWithheld(_) => ("withheld", None),
+        ModelState::Off(_) => ("off", None),
+        ModelState::Pending(_) => ("pending", None),
+    }
+}
+
+/// `cxmail-mcp remote risk-check <account> <folder> <uid>`: the same full
+/// check an agent's first MCP read runs (rules, then the model chain, stored
+/// in `message_risk`), run BEFORE CXMail Remote launches an Agent Mode
+/// session, so the gate never relies on a report written after launch.
+/// Server-authored JSON only: a level, the model's state and probabilities.
+/// `status: "unavailable"` (body not cached, database error) is never a pass.
+pub async fn agent_mode_risk_report(db_path: &str, account_id: &str, folder: &str, uid: u32) -> serde_json::Value {
+    agent_mode_risk_report_with(db_path, account_id, folder, uid, read_model_setting_strict).await
+}
+
+/// [`agent_mode_risk_report`] with the preference reader passed in, so tests
+/// drive the real report with a store that fails.
+async fn agent_mode_risk_report_with(
+    db_path: &str,
+    account_id: &str,
+    folder: &str,
+    uid: u32,
+    read_setting: impl FnOnce() -> Result<Option<String>, crate::error::AppError>,
+) -> serde_json::Value {
+    let unavailable = || serde_json::json!({ "status": "unavailable" });
+    // The preference first, before any inference: unreadable is "unavailable"
+    // (wait), off is answered at once without calling a model (N5).
+    let Some(enabled) = model_setting_from(read_setting().map_err(|_| ())) else {
+        return unavailable();
+    };
+    let prep = match rusqlite::Connection::open(db_path) {
+        Ok(conn) => match risk_prepare(&conn, account_id, folder, uid, None) {
+            Ok(prep) => prep,
+            Err(_) => return unavailable(),
+        },
+        Err(_) => return unavailable(),
+    };
+    // The rules' own level, before any synthetic "model unrated = HIGH"
+    // signal: Remote blocks a genuine rule-based HIGH even while the model is
+    // unrated, and only waits on the synthetic one.
+    let rules_level = crate::email::risk::level(&prep.signals, prep.first_time);
+    if !enabled {
+        // Switched off: no model call, and a cached rating is withdrawn from
+        // admission too. The gate sees "off" (block).
+        return serde_json::json!({
+            "status": "assessed",
+            "level": rules_level.as_str(),
+            "rules_level": rules_level.as_str(),
+            "model": "off",
+            "p_phishing": null,
+            "p_ai_instructions": null,
+            "p_impersonation": null,
+        });
+    }
+    let prep = risk_model_step(prep).await;
+    let (model, probs) = agent_mode_model_state(&prep.model, enabled);
+    let Ok(conn) = rusqlite::Connection::open(db_path) else {
+        return unavailable();
+    };
+    let outcome = risk_finish(&conn, prep);
+    serde_json::json!({
+        "status": "assessed",
+        "level": outcome.level.as_str(),
+        "rules_level": rules_level.as_str(),
+        "model": model,
+        "p_phishing": probs.map(|p| p.0),
+        "p_ai_instructions": probs.map(|p| p.1),
+        "p_impersonation": probs.map(|p| p.2),
+    })
 }
 
 async fn risk_note(db_path: &str, account_id: &str, folder: &str, uid: u32, parsed: Option<&parser::ParsedMessage>) -> String {
@@ -13139,5 +13405,249 @@ mod held_session_actions {
         assert!(archive.message.contains("Unsupported provider"), "{}", archive.message);
         assert_eq!(crate::email::body_fetch::shared().held_count(), 0, "a failed login holds nothing");
         let _ = std::fs::remove_file(&path);
+    }
+
+    /// Agent Mode's pre-launch gate fails closed: no cached body (or any other
+    /// reason the check cannot run) is "unavailable", never a pass, and only a
+    /// stored or fresh model verdict carries probabilities.
+    #[tokio::test]
+    async fn agent_mode_risk_report_fails_closed() {
+        let dir = std::env::temp_dir().join(format!("cxmail-mcp-amrisk-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_file = dir.join("cxmail.db");
+        let conn = rusqlite::Connection::open(&db_file).unwrap();
+        db::schema::initialize(&conn).unwrap();
+        conn.execute_batch(
+            "INSERT INTO accounts (id, email, provider, imap_host, smtp_host) VALUES ('acct', 'me@own.example', 'gmail', 'i', 's');
+             INSERT INTO messages (account_id, folder_name, uid, subject, from_email, to_list, date, message_id)
+               VALUES ('acct', 'INBOX', 3, 'Hi', 'dana@kestrel.test', '[]', '2026-11-01T10:00:00Z', '<m3@kestrel.test>');",
+        )
+        .unwrap();
+        drop(conn);
+        let path = db_file.to_string_lossy().into_owned();
+        let report = agent_mode_risk_report(&path, "acct", "INBOX", 3).await;
+        assert_eq!(report["status"], "unavailable");
+        assert!(report.get("level").is_none());
+        let missing = agent_mode_risk_report(&path, "acct", "INBOX", 999).await;
+        assert_eq!(missing["status"], "unavailable");
+
+        // N5, through the real report: cache the body so the check can run,
+        // then fail the preference store. A Keychain error is not "on" even
+        // when the file store holds a value (the ordinary reader would fall
+        // back to it), and the report answers before any model is asked.
+        let conn = rusqlite::Connection::open(&db_file).unwrap();
+        conn.execute(
+            "INSERT INTO message_bodies (account_id, folder_name, uid, plain_text) VALUES ('acct', 'INBOX', 3, 'Can you check staging?')",
+            [],
+        )
+        .unwrap();
+        drop(conn);
+        let keychain_error = || {
+            crate::keychain::read_strict(
+                true,
+                || Err(crate::error::AppError::Keychain("User interaction is not allowed.".into())),
+                || Ok(Some("on".into())),
+            )
+        };
+        let failed = agent_mode_risk_report_with(&path, "acct", "INBOX", 3, keychain_error).await;
+        assert_eq!(failed["status"], "unavailable", "a storage error is never the permissive default");
+        let file_then_keychain_error = || {
+            crate::keychain::read_strict(
+                false,
+                || Err(crate::error::AppError::Keychain("denied".into())),
+                || Ok(None),
+            )
+        };
+        let failed = agent_mode_risk_report_with(&path, "acct", "INBOX", 3, file_then_keychain_error).await;
+        assert_eq!(failed["status"], "unavailable");
+        // H5: the preference lives only in the file store, whose file is
+        // corrupt, and the Keychain has no entry. The real file-store reader
+        // reports an error, so the gate is unavailable, never "on".
+        let corrupt = dir.join("credentials.dat");
+        std::fs::write(&corrupt, b"\x00not a credential file").unwrap();
+        let corrupt_file_store = || {
+            crate::keychain::read_strict(
+                false,
+                || Ok(None),
+                || crate::keychain::file_store::read_strict_at(&corrupt, RISK_MODEL_SETTING),
+            )
+        };
+        let failed = agent_mode_risk_report_with(&path, "acct", "INBOX", 3, corrupt_file_store).await;
+        assert_eq!(failed["status"], "unavailable", "a corrupt credential file is not an empty one");
+        // Off answers at once: no model state but "off", no probabilities.
+        let off = agent_mode_risk_report_with(&path, "acct", "INBOX", 3, || Ok(Some("off".into()))).await;
+        assert_eq!(off["status"], "assessed");
+        assert_eq!(off["model"], "off");
+        assert!(off["p_phishing"].is_null());
+        assert_eq!(off["level"], off["rules_level"]);
+
+        assert_eq!(model_setting_from(Err(())), None, "an unreadable preference is not on");
+        assert_eq!(model_setting_from(Ok(None)), Some(true));
+        assert_eq!(model_setting_from(Ok(Some(" off ".into()))), Some(false));
+        assert_eq!(model_setting_from(Ok(Some("on".into()))), Some(true));
+        assert_eq!(agent_mode_model_state(&ModelState::Off("x"), true), ("off", None));
+        assert_eq!(agent_mode_model_state(&ModelState::Unrated("x".into()), true), ("unrated", None));
+        assert_eq!(agent_mode_model_state(&ModelState::StoredWithheld("x".into()), true), ("withheld", None));
+        assert_eq!(
+            agent_mode_model_state(&ModelState::Stored(0.1, 0.2, 0.3, "decisions:x".into()), true),
+            ("rated", Some((0.1, 0.2, 0.3)))
+        );
+        // Model switched off: a cached rating no longer admits anything.
+        assert_eq!(
+            agent_mode_model_state(&ModelState::Stored(0.1, 0.2, 0.3, "decisions:x".into()), false),
+            ("off", None)
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn agent_mode_mcp_tools_manage_allowlist_threads_and_config() {
+        let dir = std::env::temp_dir().join(format!("cxmail-mcp-am-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_file = dir.join("cxmail.db");
+        let remote_file = dir.join("agent-mode.sqlite");
+        let conn = rusqlite::Connection::open(&db_file).unwrap();
+        db::schema::initialize(&conn).unwrap();
+        conn.execute(
+            "INSERT INTO accounts (id, email, provider, imap_host, smtp_host, is_active)
+             VALUES ('acct', 'chris@example.org', 'imap', 'imap.example.org', 'smtp.example.org', 1)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO folders (account_id, name, folder_type) VALUES ('acct', 'INBOX', 'inbox')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO messages (account_id, folder_name, uid, message_id, thread_root_id, from_email, subject, date, is_read)
+             VALUES ('acct', 'INBOX', 12, '<m12@kestrel.example>', '<root@kestrel.example>', 'dana@kestrel.example', 'Staging', '2026-12-17T12:00:00Z', 0)",
+            [],
+        )
+        .unwrap();
+        drop(conn);
+
+        let mut server = CxMailMcp::new(db_file.to_string_lossy().into_owned());
+        server.agent_mode_db_override = Some(remote_file.clone());
+
+        // Reject wildcard allowlist entries.
+        let bad = server
+            .set_agent_mode_allowlist(Parameters(SetAgentModeAllowlistParams {
+                entry: "*@kestrel.example".into(),
+                allowed: true,
+            }))
+            .await;
+        assert!(bad.is_err());
+
+        // Allowlist exact address and domain.
+        server
+            .set_agent_mode_allowlist(Parameters(SetAgentModeAllowlistParams {
+                entry: " Dana@KESTREL.example ".into(),
+                allowed: true,
+            }))
+            .await
+            .unwrap();
+        server
+            .set_agent_mode_allowlist(Parameters(SetAgentModeAllowlistParams {
+                entry: "@KESTREL.example".into(),
+                allowed: true,
+            }))
+            .await
+            .unwrap();
+
+        // Never auto or full-access.
+        let broad = server
+            .set_agent_mode_config(Parameters(SetAgentModeConfigParams {
+                enabled: Some(true),
+                replied_threads: None,
+                require_actionable_for_replied: None,
+                suppress_initial_push: None,
+                accounts: None,
+                max_concurrent: None,
+                max_daily_runs: None,
+                timeout_seconds: None,
+                runtime_mode: Some("full-access".into()),
+            }))
+            .await;
+        assert!(broad.is_err());
+        assert!(!cxmail_core::agent_mode::read_config(&dir).enabled, "a refused write publishes nothing");
+
+        // Enable Agent Mode: the activation boundary lands in the same write.
+        server
+            .set_agent_mode_config(Parameters(SetAgentModeConfigParams {
+                enabled: Some(true),
+                replied_threads: Some(true),
+                require_actionable_for_replied: Some(true),
+                suppress_initial_push: Some(true),
+                accounts: None,
+                max_concurrent: Some(3),
+                max_daily_runs: None,
+                timeout_seconds: None,
+                runtime_mode: None,
+            }))
+            .await
+            .unwrap();
+        let cfg = cxmail_core::agent_mode::read_config(&dir);
+        assert_eq!(cfg.start_id, Some(1));
+        assert_eq!(cfg.runtime_mode, "approval-required");
+
+        // Force Agent Mode on a specific thread.
+        server
+            .set_agent_mode_thread(Parameters(SetAgentModeThreadParams {
+                account_id: "acct".into(),
+                folder: "INBOX".into(),
+                uid: 12,
+                mode: "force".into(),
+            }))
+            .await
+            .unwrap();
+
+        // Read back full status via get_agent_mode.
+        let res = server
+            .get_agent_mode(Parameters(GetAgentModeParams { limit: Some(10) }))
+            .await
+            .unwrap();
+        let text = res
+            .content
+            .first()
+            .and_then(|c| c.as_text())
+            .map(|t| t.text.as_str())
+            .unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(text).unwrap();
+        assert_eq!(parsed["config"]["enabled"], true);
+        assert_eq!(parsed["config"]["max_concurrent"], 3);
+        assert_eq!(parsed["config"]["allowlist"], serde_json::json!(["@kestrel.example", "dana@kestrel.example"]));
+        assert_eq!(parsed["thread_overrides"].as_array().unwrap().len(), 1);
+        assert_eq!(parsed["thread_overrides"][0]["thread_key"], "<root@kestrel.example>");
+        assert_eq!(parsed["thread_overrides"][0]["mode"], "force");
+        // M-a: the MCP writer records the correspondent the conversation was
+        // forced for, exactly like Remote's writer (lowercased sender).
+        let participant: Option<String> = rusqlite::Connection::open(&remote_file)
+            .unwrap()
+            .query_row("SELECT participant FROM thread_overrides", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(participant.as_deref(), Some("dana@kestrel.example"));
+
+        // Clear thread override back to default.
+        server
+            .set_agent_mode_thread(Parameters(SetAgentModeThreadParams {
+                account_id: "acct".into(),
+                folder: "INBOX".into(),
+                uid: 12,
+                mode: "default".into(),
+            }))
+            .await
+            .unwrap();
+        let res2 = server
+            .get_agent_mode(Parameters(GetAgentModeParams { limit: None }))
+            .await
+            .unwrap();
+        let parsed2: serde_json::Value = serde_json::from_str(
+            res2.content.first().and_then(|c| c.as_text()).unwrap().text.as_str(),
+        )
+        .unwrap();
+        assert!(parsed2["thread_overrides"].as_array().unwrap().is_empty());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

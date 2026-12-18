@@ -52,7 +52,7 @@ and the client:
 3. **Client approval.** Only the client can ask the human. For Claude Code, a PreToolUse
    hook on `mcp__cxmail__.*` with this policy: ask for `delete_email`,
    `bulk_delete_emails`, `move_email` into Trash/Junk/Spam, `apply_mail_rule` with
-   `dry_run=false`, mail-rule and voice-rule writes, `delete_group`, `send_email`, and
+   `dry_run=false`, mail-rule, voice-rule, and Agent Mode writes (`set_agent_mode_*`), `delete_group`, `send_email`, and
    drafts with attachments; `download_attachment` always asks (with a warning for risky
    types) and denies what the server refuses. A second Bash hook asks before a shell
    command runs, opens, unpacks or `chmod +x`es a quarantined file, or strips the flag,
@@ -235,6 +235,34 @@ delete_email(uid: number, permanent?: boolean) → void
   - permanent=true: permanently deletes (EXPUNGE)
   - UI shows modal with message preview and permanent/trash option
 ```
+
+### Agent Mode Tools
+
+```
+get_agent_mode() → settings, allowlist, thread overrides, recent runs   (UNTRUSTED_OUTPUT)
+set_agent_mode_allowlist(entry, allowed)                               (agent guard: always ask)
+set_agent_mode_thread(account_id, folder, uid, mode)                   (agent guard: always ask)
+set_agent_mode_config(enabled?, allowlist?, …, runtime_mode?)          (agent guard: always ask)
+```
+
+- The three writes go through `cxmail_core::agent_mode::update_config`, the same
+  flock-protected, atomic, validated path Desktop Settings and CXMail Remote use. Turning
+  Agent Mode on records the activation boundary (`start_id`) in the same write.
+- `runtime_mode` accepts only `approval-required` (the per-run T3 token's ceiling);
+  `auto-accept-edits`, `auto` and `full-access` are refused and nothing is written.
+- The agent guard asks a person before every write, in clean sessions as well as
+  tainted ones. CXMail's in-app chat treats them like CXTasks writes: an ask rule
+  forces each call to ask, and "Allow for this chat" never covers them. Codex allows one only after an authenticated human review at the
+  unlocked Mac within 15 seconds, and denies it otherwise (approvals off, no review). Agent Mode itself never runs through these tools: it
+  launches T3 threads through the T3 server's own MCP endpoint (`remote/t3_runner.py`).
+- `cxmail-mcp remote risk-check <account> <folder> <uid>` is CXMail Remote's pre-launch
+  risk gate (`agent_mode_risk_report`). It prints `{"status":"assessed", level, rules_level,
+  model, p_phishing, p_ai_instructions, p_impersonation}` or `{"status":"unavailable"}`
+  (also when the model preference cannot be read from the Keychain), and Remote treats
+  anything but a rated low-risk report as "not yet" or "blocked", never as a pass. It
+  stores the assessment in `message_risk`, like an agent's first read, but runs no schema
+  migration. It is a helper subcommand, not an MCP tool. Full contract:
+  [`agent-mode.md`](agent-mode.md).
 
 ### Campaign Tools
 

@@ -312,11 +312,14 @@ async fn main() -> anyhow::Result<()> {
         return Ok(());
     }
 
-    // These reads must stay read-only even during startup. Staging's only
-    // write is its guarded transaction, so it also skips startup migrations.
+    // These skip startup migrations. The reads must stay read-only even during
+    // startup; staging's only write is its guarded transaction, and risk-check's
+    // only write is the message's own risk record.
     if args.get(1).map(String::as_str) == Some("remote") && (matches!(
         args.get(2).map(String::as_str),
-        Some("compose-identity" | "campaign-preview" | "campaign-stage" | "campaign-change-preview")
+        // `risk-check` (Agent Mode's pre-launch gate) runs on every claimed
+        // message: no startup migrations or other unrelated startup work.
+        Some("compose-identity" | "campaign-preview" | "campaign-stage" | "campaign-change-preview" | "risk-check")
     ) || args[2..] == ["campaign-approve", "--changes"]) {
         let (code, out) = run_remote(&db_path.to_string_lossy(), &args[2..]).await;
         println!("{out}");
@@ -674,6 +677,11 @@ async fn run_remote(db_path: &str, args: &[String]) -> (i32, String) {
                 Ok(p) => (0, serde_json::to_string(&p).unwrap_or_default()),
                 Err(e) => err(e.to_string()),
             },
+            None => err("uid must be a number".into()),
+        },
+        // Agent Mode's pre-launch risk gate (remote/agent_mode.py).
+        Some("risk-check") if args.len() == 4 => match uid(args.get(3)).filter(|u| *u > 0) {
+            Some(u) => (0, cxmail_lib::mcp::server::agent_mode_risk_report(db_path, &args[1], &args[2], u).await.to_string()),
             None => err("uid must be a number".into()),
         },
         Some("trust-images" | "untrust-images") if args.len() == 4 => match uid(args.get(3)) {

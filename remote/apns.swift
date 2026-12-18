@@ -12,11 +12,82 @@ struct Payload: Codable {
         enum CodingKeys: String, CodingKey { case alert, sound, category; case threadID = "thread-id" }
     }
     var aps: APS; let account: String; let folder: String; let uid: Int
+    var agentRunID: String?
+    var agentStatus: String?
+    var sessionURL: String?
+    var draftFolder: String?
+    var draftUID: Int?
+    var draftID: String?
+
+    enum CodingKeys: String, CodingKey {
+        case aps, account, folder, uid
+        case agentRunID = "agent_run_id"
+        case agentStatus = "agent_status"
+        case sessionURL = "session_url"
+        case draftFolder = "draft_folder"
+        case draftUID = "draft_uid"
+        case draftID = "draft_id"
+    }
+
+    private static let allowedCategories: Set<String> = [
+        "CXMAIL_SMART_MAIL",
+        "CXMAIL_AGENT_READY",
+        "CXMAIL_AGENT_INPUT",
+    ]
+
+    private static func isDraftID(_ id: String) -> Bool {
+        id.range(of: "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\z",
+                 options: .regularExpression) != nil
+    }
+
+    private static func isSafeT3ID(_ id: Substring) -> Bool {
+        // `\z`, not `$`: ICU's `$` also matches before a trailing newline.
+        String(id).range(of: "^[A-Za-z0-9][A-Za-z0-9:._-]{0,199}\\z", options: .regularExpression) != nil
+    }
+
+    /// Agent Mode outcome pushes carry only an exact T3 thread link, rebuilt
+    /// from its two IDs: no `rex://`, query, fragment, port or extra path.
+    static func agentSessionURL(_ raw: String?) -> String? {
+        let prefix = "https://app.t3.codes/threads/"
+        guard let raw, raw.hasPrefix(prefix) else { return nil }
+        let parts = raw.dropFirst(prefix.count).split(separator: "/", omittingEmptySubsequences: false)
+        guard parts.count == 2, parts.allSatisfy(isSafeT3ID) else { return nil }
+        return prefix + parts[0] + "/" + parts[1]
+    }
+
+    private static func allowedSessionURL(_ raw: String?) -> String? {
+        guard let raw, !raw.isEmpty else { return nil }
+        if raw == "rex://" { return raw }
+        guard let url = URL(string: raw),
+              url.scheme == "https",
+              url.host == "app.t3.codes",
+              url.path.hasPrefix("/threads/") else { return nil }
+        return raw
+    }
 
     func forDelivery() -> Payload {
         var payload = self
         let refersToMail = !account.isEmpty && !folder.isEmpty && uid > 0 && uid <= Int(UInt32.max)
-        payload.aps.category = refersToMail ? "CXMAIL_SMART_MAIL" : nil
+        if let requested = aps.category, Self.allowedCategories.contains(requested) {
+            payload.aps.category = requested
+        } else {
+            payload.aps.category = refersToMail ? "CXMAIL_SMART_MAIL" : nil
+        }
+        payload.sessionURL = agentRunID != nil || payload.aps.category?.hasPrefix("CXMAIL_AGENT_") == true
+            ? Self.agentSessionURL(sessionURL)
+            : Self.allowedSessionURL(sessionURL)
+        // The phone opens a draft only by its stable id (a lowercase UUID); a
+        // folder and UID alone could name another draft after a resync.
+        if let df = draftFolder, !df.isEmpty, let du = draftUID, du > 0, du <= Int(UInt32.max),
+           let id = draftID, Self.isDraftID(id) {
+            payload.draftFolder = df
+            payload.draftUID = du
+            payload.draftID = id
+        } else {
+            payload.draftFolder = nil
+            payload.draftUID = nil
+            payload.draftID = nil
+        }
         return payload
     }
 }
@@ -30,7 +101,9 @@ Task {
         let config = try JSONDecoder().decode(Config.self, from: Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[1])))
         let input = try JSONDecoder().decode(Input.self, from: FileHandle.standardInput.readDataToEndOfFile())
         guard ["development", "production"].contains(input.environment),
-              input.token.range(of: "^[0-9a-f]{32,512}$", options: .regularExpression) != nil else { exit(1) }
+              input.token.range(of: "^[0-9a-f]{32,512}\\z", options: .regularExpression) != nil,
+              // APNs rejects a collapse id over 64 bytes (BadCollapseId).
+              !input.collapse.isEmpty, input.collapse.utf8.count <= 64 else { exit(1) }
         let key = try P256.Signing.PrivateKey(pemRepresentation: String(contentsOfFile: config.keyPath, encoding: .utf8))
         let header = b64(try JSONSerialization.data(withJSONObject: ["alg": "ES256", "kid": config.keyID]))
         let claims = b64(try JSONSerialization.data(withJSONObject: ["iss": config.teamID, "iat": Int(Date().timeIntervalSince1970)]))

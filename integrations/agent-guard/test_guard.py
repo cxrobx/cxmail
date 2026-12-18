@@ -189,6 +189,23 @@ class GuardTests(unittest.TestCase):
         self.assertIsNone(self.hook("cxmail-taint-check.sh", event(command="git diff")))
         self.assertIsNone(self.hook("codex-guard.py", event("WebFetch", "two"), "pre"))
         self.assertEqual(self.hook("cxmail-taint-check.sh", event("Agent", nested={"session_id":"two"})), "ask")
+        for tool in (
+            "mcp__cxmail__set_agent_mode_allowlist",
+            "mcp__cxmail__set_agent_mode_thread",
+            "mcp__cxmail__set_agent_mode_config",
+        ):
+            self.assertEqual(self.hook("cxmail-taint-check.sh", event(tool)), "ask")
+            self.assertEqual(self.hook("codex-guard.py", event(tool), "pre"), "deny")
+
+    def test_agent_mode_writes_ask_in_a_clean_session(self):
+        # Finding 10: no CXMail read in this session, still never silent.
+        for tool in sorted(guard.AGENT_MODE_WRITES):
+            self.assertIn("Agent Mode", guard.check(event(tool, "clean")))
+            self.assertEqual(self.hook("cxmail-taint-check.sh", event(tool, "clean")), "ask")
+            self.assertEqual(self.hook("codex-guard.py", event(tool, "clean"), "pre"), "deny")
+        # Reads and other tools in a clean session stay unprompted.
+        self.assertIsNone(guard.check(event("mcp__cxmail__get_agent_mode", "clean")))
+        self.assertIsNone(self.hook("cxmail-taint-check.sh", event("mcp__cxmail__get_agent_mode", "clean")))
 
     @unittest.skipUnless(os.environ.get("CXMAIL_TEST_STDIO") == "1", "requires local debug binary on macOS")
     def test_stdio_to_both_hooks(self):
@@ -252,6 +269,12 @@ class GuardTests(unittest.TestCase):
             self.hook("codex-guard.py", exposure(ordinary, "ordinary"), "post")
             self.assertIsNone(guard.check(event("Agent", "ordinary")))
             self.assertIn("phishing", guard.check(event("Agent", "scoped")))
+            for tool in (
+                "mcp__cxmail__set_agent_mode_allowlist",
+                "mcp__cxmail__set_agent_mode_thread",
+                "mcp__cxmail__set_agent_mode_config",
+            ):
+                self.assertIn("phishing", guard.check(event(tool, "scoped")))
             p.stdin.close()
             p.wait(timeout=10)
 

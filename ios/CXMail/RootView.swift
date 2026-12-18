@@ -174,6 +174,19 @@ struct RootView: View {
         case .reply(let ref): Task { await store.replyFromNotification(ref, proposed: false) }
         case .proposedReply(let ref): Task { await store.replyFromNotification(ref, proposed: true) }
         case .openSession(let ref): store.requestSession(for: ref)
+        case .agentReady(let ref, let draftId, _):
+            // The session opens only from its own button, never from a tap.
+            store.selected = ref
+            if let draftId { store.openDraft(id: draftId) }
+        case .agentNeedsInput(let ref, let sessionURL):
+            store.selected = ref
+            if let sessionURL {
+                Task { await store.openValidatedSessionURL(sessionURL) }
+            }
+        case .openAgentSession(let sessionURL):
+            Task { await store.openValidatedSessionURL(sessionURL) }
+        case .reviewAgentDraft(let draftId):
+            store.openDraft(id: draftId)
         }
     }
 

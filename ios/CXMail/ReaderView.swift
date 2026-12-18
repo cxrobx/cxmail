@@ -19,6 +19,7 @@ struct ReaderView: View {
     @State private var move = false
     @State private var trash = false
     @State private var details = false
+    @State private var agentRun: AgentModeRun?
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -27,6 +28,16 @@ struct ReaderView: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 12) {
                         messageHeader(message)
+                        if let agentRun {
+                            AgentModeBanner(
+                                run: agentRun,
+                                onOpenSession: { url in Task { await store.openValidatedSessionURL(url) } },
+                                onReviewDraft: { draftId in store.openDraft(id: draftId) },
+                                // The run's draft belongs to the message it answered; a run
+                                // reached through thread fallback offers no draft here.
+                                offersDraft: agentRun.messageRef == ref
+                            )
+                        }
                         if let bodyError = message.bodyError {
                             bodyFailure(bodyError)
                         } else if message.hasHtml == true {
@@ -115,7 +126,7 @@ struct ReaderView: View {
         }
         .navigationTitle(split ? "" : "Message").navigationBarTitleDisplayMode(.inline)
         .toolbar(split && !showsSidebar ? .hidden : .visible, for: .navigationBar)
-        .onChange(of: ref) { attachment = nil }
+        .onChange(of: ref) { attachment = nil; agentRun = nil }
         .task(id: ref) { await load() }
     }
 
@@ -215,6 +226,18 @@ struct ReaderView: View {
             }
             guard ref == requestRef, generation == imageGeneration, !Task.isCancelled else { return }
             if !loaded.read, await store.action("read", loaded) { message?.read = true }
+            if !store.api.fixture {
+                if let status: AgentModeMessageStatus = try? await store.api.get(
+                    "/api/agent-mode/message",
+                    query: [
+                        URLQueryItem(name: "account", value: requestRef.account),
+                        URLQueryItem(name: "folder", value: requestRef.folder),
+                        URLQueryItem(name: "uid", value: String(requestRef.uid)),
+                    ]
+                ), ref == requestRef, generation == imageGeneration {
+                    agentRun = status.run
+                }
+            }
         } catch { if ref == requestRef, generation == imageGeneration, !Task.isCancelled { self.error = store.friendly(error) } }
     }
     private func loadImages() async {
@@ -272,6 +295,9 @@ struct MailActions: View {
             Button("Ask in Chat", systemImage: "bubble.left.and.bubble.right") { store.chatSeed = message.ref; store.chatPresented = true }
             Button("Open in Session", systemImage: "arrow.up.forward.app") {
                 store.requestSession(for: message.ref)
+            }
+            Button("Run Agent Mode", systemImage: "sparkles") {
+                Task { await store.runAgentMode(for: message.ref) }
             }
             Button("Archive", systemImage: "archivebox") { Task { await store.action("archive", message) } }
             Button(message.starred ? "Unstar" : "Star", systemImage: "star") { Task { await store.action(message.starred ? "unstar" : "star", message) } }

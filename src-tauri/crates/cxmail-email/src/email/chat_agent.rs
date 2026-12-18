@@ -122,7 +122,19 @@ pub const CXTASKS_WRITE_TOOLS: &[&str] = &[
     "upsert_section",
 ];
 
-/// The `--settings` document: an ask rule per CXTasks write tool.
+/// CXMail tools that change Agent Mode (who and what may start a background
+/// coding session from an email). Same treatment as the CXTasks writes:
+/// forced into the ask tier and never rememberable, so a chat reading an
+/// email can never widen Agent Mode without the user approving that exact
+/// call (N7).
+pub const CXMAIL_ALWAYS_ASK_TOOLS: &[&str] = &[
+    "set_agent_mode_allowlist",
+    "set_agent_mode_thread",
+    "set_agent_mode_config",
+];
+
+/// The `--settings` document: an ask rule per CXTasks write tool and per
+/// Agent Mode write.
 ///
 /// `--allowedTools` is additive over every settings file the session loads,
 /// and an allow rule for `mcp__cxtasks__file_task` is exactly what a user who
@@ -133,12 +145,17 @@ pub fn settings_json() -> String {
     let ask: Vec<String> = CXTASKS_WRITE_TOOLS
         .iter()
         .map(|t| format!("mcp__cxtasks__{t}"))
+        .chain(CXMAIL_ALWAYS_ASK_TOOLS.iter().map(|t| format!("mcp__cxmail__{t}")))
         .collect();
     json!({ "permissions": { "ask": ask } }).to_string()
 }
 
-/// Whether "Allow for this chat" may cover a tool. Never a CXTasks write.
+/// Whether "Allow for this chat" may cover a tool. Never a CXTasks write or
+/// an Agent Mode write.
 pub fn can_remember(tool_name: &str) -> bool {
+    if let Some(short) = tool_name.strip_prefix("mcp__cxmail__") {
+        return !CXMAIL_ALWAYS_ASK_TOOLS.contains(&short);
+    }
     match tool_name.strip_prefix("mcp__cxtasks__") {
         Some(short) => PASSTHROUGH_SERVERS
             .iter()
@@ -900,6 +917,9 @@ mod tests {
             "dismiss_nudge",
             "set_open_tracking",
             "download_attachment",
+            "set_agent_mode_allowlist",
+            "set_agent_mode_thread",
+            "set_agent_mode_config",
         ] {
             let full = format!("mcp__cxmail__{t}");
             assert!(
@@ -933,6 +953,13 @@ mod tests {
         // A tool CXTasks adds later is not rememberable either.
         assert!(!can_remember("mcp__cxtasks__some_new_tool"));
         assert!(can_remember("mcp__cxmail__archive_email"));
+        // N7: the Agent Mode writes are treated the same way.
+        for t in CXMAIL_ALWAYS_ASK_TOOLS {
+            let full = format!("mcp__cxmail__{t}");
+            assert!(!allowed.split(',').any(|a| a == full), "{full} would run without asking");
+            assert!(ask.contains(&full.as_str()), "{full} has no ask rule");
+            assert!(!can_remember(&full), "{full} could be allowed for the whole chat");
+        }
 
         let args = launch_args(None, &[]);
         assert_eq!(value_after(&args, "--settings"), settings_json());

@@ -83,6 +83,42 @@ pub fn get_credential(account_key: &str) -> Result<Option<String>, AppError> {
     }
 }
 
+/// Like [`get_credential`], but a storage error is an error, never `None`.
+///
+/// `get_credential` turns a Keychain failure into a file-store read (signed
+/// app) or `None` (local tools), which is right for mail tokens and wrong
+/// for a preference whose absence means "on": a denied or broken Keychain
+/// read would then silently become the permissive default. Callers that must
+/// fail closed (Agent Mode's admission gate) use this instead. Same store
+/// order; a miss falls through, an error stops. The file store is read
+/// straight from disk, so a corrupt or unreadable file is an error too,
+/// never an empty store.
+pub fn get_credential_strict(account_key: &str) -> Result<Option<String>, AppError> {
+    read_strict(
+        use_keychain(),
+        || macos::get_credential(account_key),
+        || file_store::get_credential_strict(account_key),
+    )
+}
+
+/// The store order of [`get_credential`], with every error preserved.
+pub fn read_strict(
+    keychain_first: bool,
+    keychain: impl FnOnce() -> Result<Option<String>, AppError>,
+    file: impl FnOnce() -> Result<Option<String>, AppError>,
+) -> Result<Option<String>, AppError> {
+    if keychain_first {
+        if let Some(value) = keychain()? {
+            return Ok(Some(value));
+        }
+        return file();
+    }
+    if let Some(value) = file()? {
+        return Ok(Some(value));
+    }
+    keychain()
+}
+
 /// Store a credential. In the signed app, writes to the Keychain, falling back to
 /// the file store only if the Keychain write fails. Local tools write the file
 /// store directly.
@@ -280,6 +316,20 @@ fn plan_migration(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn strict_read_keeps_storage_errors() {
+        let err = || Err(AppError::Keychain("denied".into()));
+        // Keychain first (signed app): an error stops, the file store is not
+        // consulted as a fallback; a miss falls through.
+        assert!(read_strict(true, err, || Ok(Some("on".into()))).is_err());
+        assert_eq!(read_strict(true, || Ok(None), || Ok(Some("off".into()))).unwrap(), Some("off".into()));
+        // File first (local tools): a file hit never touches the Keychain; a
+        // miss reaches it and keeps its error.
+        assert_eq!(read_strict(false, err, || Ok(Some("off".into()))).unwrap(), Some("off".into()));
+        assert!(read_strict(false, err, || Ok(None)).is_err());
+        assert!(read_strict(false, || Ok(None), || Err(AppError::Keychain("io".into()))).is_err());
+    }
 
     #[test]
     fn is_bundle_path_true_for_signed_app_and_helper() {

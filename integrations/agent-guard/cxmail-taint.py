@@ -203,12 +203,23 @@ def lure_only(tool, args, hosts):
     return not any(h in text for h in hosts)
 
 
+# Agent Mode changes decide which senders can start an unattended coding
+# agent. They always need a person, tainted session or not: a clean session
+# can still have been steered by mail it never read through CXMail.
+AGENT_MODE_WRITES = {"mcp__cxmail__set_agent_mode_allowlist",
+                     "mcp__cxmail__set_agent_mode_thread",
+                     "mcp__cxmail__set_agent_mode_config"}
+
+
 def check(event):
     path = path_for(event.get("session_id"))
     causes, revision, hosts = load(path)
-    if not causes:
-        return
     tool = event["tool_name"]
+    if not causes:
+        if tool in AGENT_MODE_WRITES:
+            return ("CXMail Agent Mode change. This decides which senders can start an unattended "
+                    "coding agent on this Mac. Approve only a change you asked for yourself.")
+        return
     args = event.get("tool_input") or {}
     if tool == "Read" or tool in LOCAL or (tool == "Bash" and local_read(args.get("command"))):
         return

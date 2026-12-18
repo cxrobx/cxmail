@@ -413,3 +413,50 @@ Enable Push Notifications for `app.cxmail.remote` and regenerate its iOS signing
 profile. The iOS `aps-environment` entitlement and embedded profile determine the
 correct sandbox/production APNs host; a development-signed Release install still
 uses sandbox. No public listener or inbound APNs callback endpoint is needed.
+
+## Agent Mode
+
+Background T3 Code / CX Code sessions for allowlisted senders/domains
+(`dana@kestrel.example`, `@kestrel.example`), replied-to threads, or per-thread overrides. See
+`../specs/agent-mode.md` for the full contract.
+
+- Shared configuration lives beside `cxmail.db` in `agent-mode.json` (`0600`), written
+  under a flock by Desktop Settings → Integrations → Agent Mode, Remote's
+  `/api/agent-mode/*` endpoints and the MCP tools, with identical validation.
+  `runtime_mode` is `approval-required`, the most a per-run T3 bearer can hold;
+  `auto-accept-edits`, `auto` and `full-access` are refused. `revision` and `start_id` are server-managed.
+- Runtime state lives in `com.cxmail.remote/agent-mode.sqlite` (`0600`), separate
+  from the read-only mailbox.
+- **Runner.** `t3_runner.py` talks to the running T3 server's MCP endpoint (origin from
+  `~/.t3/userdata/server-runtime.json`, loopback only, read-only). Each run mints a
+  scoped token with `t3 auth session issue … --label cxmail-agent-mode-<run>-<nonce>`,
+  keeps it in memory only, and revokes it on every exit. The label (never the token) is
+  journaled in `com.cxmail.remote/agent-mode-t3-sessions.json` first (no journal, no
+  token), and cleanup revokes only journaled credentials. Launches use `approval-required`; follow-ups are queued
+  (`mode: "queue"`), and a follow-up to a thread that is busy or waiting on you is held.
+  An uncertain launch or send is retried once with the same `clientRequestId`, then
+  fails without stopping anything; interrupts name the exact thread and run, and a launch
+  that names no run is never waited on or interrupted.
+- **Gates.** An automatic run needs an authenticated sender (the image policy's
+  `passed` result for the From domain; Gmail only today) and a rated low-risk report
+  from `cxmail-mcp remote risk-check`. A missing report means "check again later"; until
+  the installed CXMail app includes that subcommand, nothing auto-launches.
+- **Startup and isolation.** Remote serves HTTP and starts notifications first; Agent Mode
+  starts on its own thread and attaches to notifications only after its storage recovers.
+  With Agent Mode off, broken, locked or busy, ordinary pushes behave as if it did not
+  exist (2-second caps on its lock and database, any error delivers normally and skips
+  Agent Mode for the rest of that pass). `agent_mode` is imported lazily, so a broken
+  module never stops Remote.
+- **Notifications fail open.** While Agent Mode verifies or works on an eligible email,
+  `notifications.py` holds back the initial new-mail push (a claim expires after
+  10 minutes). The single `CXMAIL_AGENT_READY` or `CXMAIL_AGENT_INPUT` alert goes through
+  a per-device outbox with retries. Failures, timeouts, cancellations, held follow-ups,
+  `skipped` verdicts and undeliverable outcome pushes release the hold, so the normal
+  Smart Notification still fires; an outcome reservation that never became a send
+  expires after 2 hours on the ordinary pass.
+- A development server (`CXMAIL_REMOTE_DEV=1`) refuses Agent Mode unless
+  `CXMAIL_AGENT_MODE_DEV_DIR` names an isolated directory.
+- After updating `remote/apns.swift`, recompile `cxmail-apns` (`xcrun swiftc -O remote/apns.swift -o ~/Library/Application\ Support/com.cxmail.remote/cxmail-apns`) and restart `com.cx.cxmail-remote` (`remote/install.sh`).
+- Tests: `/usr/bin/python3 remote/test_agent_mode.py` (a fake T3 runner, plus the real
+  `T3Runner`/`T3Client` against a local HTTP server and a stub `t3` CLI; no real T3
+  server, APNs or mailbox).

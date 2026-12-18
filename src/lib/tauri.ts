@@ -145,6 +145,55 @@ export interface T3Handoff {
   host: string | null;
 }
 
+export interface AgentModeConfig {
+  enabled: boolean;
+  allowlist: string[];
+  replied_threads: boolean;
+  require_actionable_for_replied: boolean;
+  suppress_initial_push: boolean;
+  accounts: string[];
+  max_concurrent: number;
+  max_daily_runs: number;
+  timeout_seconds: number;
+  /** How much a run may do without asking. Never `auto` or `full-access`. */
+  runtime_mode: AgentModeRuntimeMode;
+  /** Compare-and-set token: send back the revision you loaded. */
+  revision: number;
+  /** Activation boundary, set by the server when Agent Mode is turned on. */
+  start_id: number | null;
+}
+
+/** The only mode: the per-run T3 credential cannot launch anything broader. */
+export type AgentModeRuntimeMode = "approval-required";
+
+export interface AgentModeRun {
+  id: string;
+  account_id: string;
+  folder_name: string;
+  uid: number;
+  from_email: string | null;
+  from_name: string | null;
+  subject: string | null;
+  trigger_reason: string;
+  status: "queued" | "running" | "ready" | "needs_input" | "skipped" | "failed" | "cancelled" | string;
+  t3_thread_id: string | null;
+  session_url: string | null;
+  project: string | null;
+  summary: string | null;
+  question: string | null;
+  draft_folder: string | null;
+  draft_uid: number | null;
+  error: string | null;
+  created: number;
+  finished: number | null;
+}
+
+export interface AgentModeActivity {
+  active: boolean;
+  daily_runs: number;
+  runs: AgentModeRun[];
+}
+
 export interface VoiceControls {
   rules: {id:number; recipient:string; text:string}[];
   excluded:boolean;
@@ -856,6 +905,12 @@ export const api = {
     getSessionHarness: () => invoke<SessionHarness>("get_session_harness"),
     setSessionHarness: (harness: SessionHarness) =>
       invoke<SessionHarness>("set_session_harness", { harness }),
+    getAgentModeConfig: () => invoke<AgentModeConfig>("get_agent_mode_config"),
+    setAgentModeConfig: (config: AgentModeConfig) =>
+      invoke<AgentModeConfig>("set_agent_mode_config", { config }),
+    listAgentModeRuns: () => invoke<AgentModeActivity | null>("list_agent_mode_runs"),
+    openAgentSessionUrl: (sessionUrl: string) =>
+      invoke<void>("open_agent_session_url", { sessionUrl }),
     getNotifyCategories: () => invoke<EmailCategory[]>("get_notify_categories"),
     /** Resolves to the list as saved (validated, in display order). */
     setNotifyCategories: (categories: EmailCategory[]) =>

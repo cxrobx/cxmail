@@ -8,6 +8,7 @@ the database read-only.
 """
 
 import base64
+import contextlib
 import json
 import os
 import sqlite3
@@ -333,6 +334,129 @@ class Api(unittest.TestCase):
             self.assertFalse({r['uid']:r for r in self.j('/api/messages?view=all&account=a1')}[10]['notify'])
         finally:
             server.NOTIFICATIONS=original
+
+    def test_agent_mode_endpoints_require_auth_csrf_and_validate(self):
+        from agent_mode import AgentMode
+        # The production mailbox columns and tables Agent Mode reads (the
+        # shared fixture predates them).
+        with contextlib.closing(sqlite3.connect(FIXTURE)) as c, c:
+            for table, col in (('folders', 'uidvalidity INTEGER'), ('messages', 'in_reply_to TEXT'),
+                               ('messages', 'reference_ids TEXT')):
+                if col.split()[0] not in [r[1] for r in c.execute('PRAGMA table_info({})'.format(table))]:
+                    c.execute('ALTER TABLE {} ADD COLUMN {}'.format(table, col))
+            c.execute('CREATE TABLE IF NOT EXISTS triage_verdicts(account_id TEXT, folder_name TEXT, uid INTEGER, '
+                      'needs_response REAL, needs_action REAL, category TEXT, urgency INTEGER, model TEXT, '
+                      'prompt_version TEXT, withheld_reason TEXT)')
+            c.execute('CREATE TABLE IF NOT EXISTS message_risk(account_id TEXT, message_key TEXT, p_phishing REAL, '
+                      'p_impersonation REAL, p_ai_instructions REAL)')
+        original = server.AGENT_MODE
+        server.AGENT_MODE = AgentMode(
+            server.db,
+            config_path=os.path.join(TMP, 'test-agent-mode.json'),
+            db_path=os.path.join(TMP, 'test-agent-mode.sqlite'),
+        )
+        try:
+            self.assertEqual(self.req('/api/agent-mode', login=None)[0], 403)
+            self.assertEqual(self.req('/api/agent-mode/config', {'enabled': True}, login=None)[0], 403)
+            self.assertEqual(self.req('/api/agent-mode/config', {'enabled': True}, headers={'X-CXMail-Remote': '0'})[0], 400)
+            self.assertEqual(self.req('/api/agent-mode/allowlist', {'entry': '*@bad.com', 'allowed': True})[0], 400)
+            self.assertEqual(self.req('/api/agent-mode/config', {'enabled': True})[0], 200)
+            self.assertEqual(self.req('/api/agent-mode/allowlist', {'entry': 'Dana@KESTREL.example', 'allowed': True})[0], 200)
+            snap = self.j('/api/agent-mode')
+            self.assertTrue(snap['config']['enabled'])
+            self.assertEqual(snap['config']['allowlist'], ['dana@kestrel.example'])
+            self.assertEqual(self.req('/api/agent-mode/thread', {'account': 'a1', 'folder': 'INBOX', 'uid': 10, 'mode': 'force'})[0], 200)
+            msg_state = self.j('/api/agent-mode/message?account=a1&folder=INBOX&uid=10')
+            self.assertEqual(msg_state['thread_mode'], 'force')
+            # Never auto or full-access, from any writer.
+            self.assertEqual(self.req('/api/agent-mode/config', {'runtime_mode': 'full-access'})[0], 400)
+            # auto-accept-edits could never launch (the credential's ceiling is
+            # approval-required), so it is refused too.
+            self.assertEqual(self.req('/api/agent-mode/config', {'runtime_mode': 'auto-accept-edits'})[0], 400)
+            # A stale revision is refused rather than overwriting a newer change.
+            self.assertEqual(self.req('/api/agent-mode/config', {'max_concurrent': 3, 'revision': 0})[0], 400)
+        finally:
+            server.AGENT_MODE = original
+
+    def test_dev_server_refuses_agent_mode_without_isolated_fixture_storage(self):
+        # Finding 11: CXMAIL_REMOTE_DEV=1 skips login, so Agent Mode must not
+        # open the production runtime DB (or recover its runs) from a GET.
+        original = server.AGENT_MODE
+        server.AGENT_MODE = None
+        try:
+            with patch.object(server, "DEV", True), patch.dict(os.environ, {"CXMAIL_AGENT_MODE_DEV_DIR": ""}):
+                code, _, body = self.req('/api/agent-mode')
+                self.assertEqual(code, 403)
+                self.assertIn("development server", body.decode())
+                self.assertEqual(self.req('/api/agent-mode/run', {'account': 'a1', 'folder': 'INBOX', 'uid': 10})[0], 403)
+                self.assertIsNone(server.AGENT_MODE)
+            prod = os.path.expanduser("~/Library/Application Support/com.cxmail.remote")
+            with patch.object(server, "DEV", True), patch.dict(os.environ, {"CXMAIL_AGENT_MODE_DEV_DIR": prod}):
+                self.assertEqual(self.req('/api/agent-mode')[0], 403)
+            # Alternate spellings of a production location are refused too.
+            sneaky = os.path.join(prod, "..", "com.cxmail.remote", "sub")
+            with patch.object(server, "DEV", True), patch.dict(os.environ, {"CXMAIL_AGENT_MODE_DEV_DIR": sneaky}):
+                self.assertEqual(self.req('/api/agent-mode')[0], 403)
+            dev_dir = os.path.join(TMP, 'agent-dev')
+            # The production mailbox is refused even with an isolated folder.
+            prod_db = os.path.expanduser("~/Library/Application Support/com.cxmail.app/cxmail.db")
+            with patch.object(server, "DEV", True), patch.object(server, "DB_PATH", prod_db), \
+                    patch.dict(os.environ, {"CXMAIL_AGENT_MODE_DEV_DIR": dev_dir}):
+                self.assertEqual(self.req('/api/agent-mode')[0], 403)
+            # A symlinked runtime file is refused.
+            linked = os.path.join(TMP, 'agent-dev-linked')
+            os.makedirs(linked, exist_ok=True)
+            link = os.path.join(linked, 'agent-mode.sqlite')
+            if not os.path.lexists(link):
+                os.symlink(os.path.join(TMP, 'elsewhere.sqlite'), link)
+            with patch.object(server, "DEV", True), patch.dict(os.environ, {"CXMAIL_AGENT_MODE_DEV_DIR": linked}):
+                self.assertEqual(self.req('/api/agent-mode')[0], 403)
+            self.assertIsNone(server.AGENT_MODE)
+            with patch.object(server, "DEV", True), patch.dict(os.environ, {"CXMAIL_AGENT_MODE_DEV_DIR": dev_dir}):
+                self.assertEqual(self.req('/api/agent-mode')[0], 200)
+                self.assertEqual(server.AGENT_MODE.db_path, os.path.join(dev_dir, 'agent-mode.sqlite'))
+                self.assertIsNone(server.AGENT_MODE.runner)
+                self.assertIsNone(server.AGENT_MODE.notifier)
+        finally:
+            server.AGENT_MODE = original
+
+    def test_agent_mode_risk_check_never_passes_on_error(self):
+        # Finding 2: a failed or malformed risk report is "not yet", never a pass.
+        with patch.object(server, "run_send_bin", side_effect=server.SendError("helper missing")):
+            self.assertEqual(server.agent_mode_risk_check("a1", "INBOX", 10), {"status": "unavailable"})
+        with patch.object(server, "run_send_bin", return_value=["not", "a", "report"]):
+            self.assertEqual(server.agent_mode_risk_check("a1", "INBOX", 10), {"status": "unavailable"})
+        report = {"status": "assessed", "level": "low", "model": "rated",
+                  "p_phishing": 0.01, "p_ai_instructions": 0.0, "p_impersonation": 0.0}
+        with patch.object(server, "run_send_bin", return_value=report) as call:
+            self.assertEqual(server.agent_mode_risk_check("a1", "INBOX", 10), report)
+        self.assertEqual(call.call_args.args, ("risk-check", "a1", "INBOX", 10))
+
+    def test_production_agent_mode_wires_authentication_and_risk(self):
+        # Findings 1 and 2: production Agent Mode gets the image-policy
+        # authentication check, the risk helper and the MCP runner.
+        captured = {}
+
+        class Capture:
+            def __init__(self, mailbox, **kw):
+                captured.update(kw)
+
+        original = server.AGENT_MODE
+        server.AGENT_MODE = None
+        try:
+            with patch.object(server, "DEV", False), patch.object(server, "AgentMode", Capture), \
+                    patch.object(server, "notifications", return_value=type("N", (), {})()), \
+                    patch.object(server, "message_image_policy", return_value={"authentication": {"status": "passed"}}) as policy:
+                server.agent_mode()
+                captured["sender_auth"]("a1", "INBOX", 10)
+            policy.assert_called_once_with(("a1", "INBOX", 10))
+            self.assertIs(captured["risk_check"], server.agent_mode_risk_check)
+            self.assertIs(captured["repo_resolver"], server.resolve_repo_strict)
+            self.assertEqual(type(captured["runner"]).__name__, "T3Runner")
+            # Session bindings compare this Mac's T3 environment id (H9).
+            self.assertEqual(captured["environment"], captured["runner"].environment_id)
+        finally:
+            server.AGENT_MODE = original
 
     def test_draft_preview_carries_the_logical_draft_id(self):
         path = "/api/draft-preview?account=a1&folder=%5BGmail%5D%2FDrafts&uid=3"
@@ -785,6 +909,43 @@ class Api(unittest.TestCase):
             self.assertFalse(msg["has_html"])
         finally:
             server.MCP.call = old
+
+    def test_resolve_project_repo_decodes_the_real_fenced_reply(self):
+        # Finding 4: the resolver's JSON arrives nonce-fenced. It used to fail
+        # json.loads and silently fall back to the home folder.
+        old = server.MCP
+        repo = os.path.join(TMP, "mapped-repo")
+        os.makedirs(repo, exist_ok=True)
+        reply = json.dumps({"status": "mapped", "repo_path": repo, "chosen_by": "contact"}, indent=2)
+        server.MCP = reader_mcp({"resolve_project_repo": {"content": [fenced_block("resolve_project_repo", reply)]}})
+        try:
+            self.assertEqual(server.resolve_repo_strict("a1", "INBOX", 10),
+                             {"status": "mapped", "path": os.path.realpath(repo), "source": "contact"})
+            self.assertEqual(server.resolve_repo("a1", "INBOX", 10)["path"], os.path.realpath(repo))
+            # Unmapped stays unmapped. A mapping whose folder is gone is
+            # "missing" (Agent Mode holds it for review; Open in Session uses
+            # home), never silently "unmapped".
+            cases = [({"status": "unmapped"}, "unmapped"), ({"status": "missing", "repo_path": "/nope"}, "missing"),
+                     ({"status": "mapped", "repo_path": os.path.join(TMP, "gone")}, "missing")]
+            for data, want in cases:
+                server.MCP = reader_mcp({"resolve_project_repo": {"content": [fenced_block("resolve_project_repo", json.dumps(data))]}})
+                self.assertEqual(server.resolve_repo_strict("a1", "INBOX", 10), {"status": want})
+                self.assertEqual(server.resolve_repo("a1", "INBOX", 10), {})
+            # A malformed mapped path is a resolver failure, not "home".
+            for data in ({"status": "mapped", "repo_path": "relative/repo"}, {"status": "mapped"},
+                         {"status": "mapped", "repo_path": "/tmp/a\u0000b"}):
+                server.MCP = reader_mcp({"resolve_project_repo": {"content": [fenced_block("resolve_project_repo", json.dumps(data))]}})
+                with self.assertRaises(server.RepoResolveError):
+                    server.resolve_repo_strict("a1", "INBOX", 10)
+            # A broken envelope or an unreachable MCP is a resolver failure.
+            bad = fenced_block("resolve_project_repo", reply)
+            bad["text"] = bad["text"].replace("nonce=8746208a0555437d>>>\n{", "nonce=0000000000000000>>>\n{", 1)
+            server.MCP = reader_mcp({"resolve_project_repo": {"content": [bad]}})
+            with self.assertRaises(server.RepoResolveError):
+                server.resolve_repo_strict("a1", "INBOX", 10)
+            self.assertEqual(server.resolve_repo("a1", "INBOX", 10), {})
+        finally:
+            server.MCP = old
 
     def test_fenced_html_reaches_reader_as_html(self):
         old = server.MCP
@@ -2159,6 +2320,156 @@ class ScheduleReliability(unittest.TestCase):
         self.blocked = True
         with self.assertRaises(ValueError):
             self.add()
+
+
+class AgentModeStartup(unittest.TestCase):
+    """H1: Remote starts, serves and notifies whatever Agent Mode's state."""
+
+    def test_server_imports_and_runs_without_the_agent_mode_modules(self):
+        # N12: Agent Mode and the T3 runner are imported only inside the
+        # protected init path; a broken module means "unavailable", not a
+        # Remote that cannot start.
+        code = (
+            "import sys\n"
+            "sys.modules['agent_mode'] = None\n"
+            "sys.modules['t3_runner'] = None\n"
+            "import server\n"
+            "try:\n"
+            "    server.agent_mode()\n"
+            "except server.AgentModeUnavailable as e:\n"
+            "    print('UNAVAILABLE', e)\n"
+            "print('NOTIF', type(server.notifications).__name__)\n"
+        )
+        env = dict(os.environ, CXMAIL_DB=os.path.join(TMP, 'none.db'))
+        p = subprocess.run([sys.executable, '-c', code], cwd=os.path.dirname(os.path.abspath(__file__)),
+                           capture_output=True, text=True, timeout=60, env=env)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn('UNAVAILABLE Agent Mode is unavailable on this Mac.', p.stdout)
+        self.assertIn('NOTIF function', p.stdout)
+
+    def run_main(self, agent_mode_fn):
+        events = []
+
+        class Srv:
+            def __init__(self, *a, **kw):
+                events.append("http-bound")
+
+            def serve_forever(self):
+                events.append("serving")
+
+        class Starter:
+            def __init__(self, name):
+                self.name = name
+                self.agent_mode = None
+
+            def start(self):
+                events.append(self.name)
+
+        notif = Starter("notifications")
+        with patch.object(server, "DEV", False), patch.object(server, "ThreadingHTTPServer", Srv), \
+                patch.object(server, "DB_PATH", FAKE_BIN), \
+                patch.object(server, "ALLOWED_LOGINS", {"owner@example.com"}), \
+                patch.object(server, "schedules", return_value=Starter("schedules")), \
+                patch.object(server, "notifications", return_value=notif), \
+                patch.object(server, "agent_mode", agent_mode_fn), \
+                patch.object(server, "index_search_loop", lambda: None):
+            t = threading.Thread(target=server.main, daemon=True)
+            started = time.monotonic()
+            t.start()
+            t.join(3)
+            elapsed = time.monotonic() - started
+        return events, notif, elapsed, t.is_alive()
+
+    def test_hanging_agent_mode_init_never_delays_notifications_or_http(self):
+        gate = threading.Event()
+        self.addCleanup(gate.set)
+
+        def hang():
+            gate.wait(30)  # a locked database or a hanging t3 CLI
+            raise sqlite3.OperationalError("database is locked")
+        events, notif, elapsed, alive = self.run_main(hang)
+        self.assertFalse(alive)
+        self.assertLess(elapsed, 2)
+        self.assertEqual(events[-1], "serving")
+        self.assertIn("notifications", events)
+        self.assertIsNone(notif.agent_mode)
+
+    def test_corrupt_agent_mode_db_leaves_notifications_unattached(self):
+        def corrupt():
+            raise sqlite3.DatabaseError("file is not a database")
+        events, notif, _, alive = self.run_main(corrupt)
+        self.assertFalse(alive)
+        self.assertEqual(events[-1], "serving")
+        self.assertIn("notifications", events)
+        time.sleep(0.1)
+        self.assertIsNone(notif.agent_mode)
+
+    def test_agent_mode_attaches_only_after_recovery(self):
+        recovered = threading.Event()
+
+        class FakeAgent:
+            def start(self, on_ready=None):
+                recovered.set()
+                on_ready(self)
+        agent = FakeAgent()
+        events, notif, _, _ = self.run_main(lambda: agent)
+        self.assertTrue(recovered.wait(2))
+        deadline = time.time() + 2
+        while notif.agent_mode is None and time.time() < deadline:
+            time.sleep(0.01)
+        self.assertIs(notif.agent_mode, agent)
+
+    def test_real_corrupt_agent_mode_db_refuses_routes_but_not_the_server(self):
+        bad = os.path.join(TMP, "corrupt-agent-mode.sqlite")
+        with open(bad, "wb") as f:
+            f.write(b"not a database" * 100)
+        original = server.AGENT_MODE
+        server.AGENT_MODE = None
+        try:
+            with patch.object(server, "DEV", False), patch.dict(os.environ, {"CXMAIL_AGENT_MODE_DB": bad}):
+                with self.assertRaises(sqlite3.DatabaseError):
+                    server.agent_mode()
+            self.assertIsNone(server.AGENT_MODE)
+        finally:
+            server.AGENT_MODE = original
+
+
+class AgentModeDevIsolation(unittest.TestCase):
+    """Round-2 M7 / L15: aliases and hard links."""
+
+    def test_case_variant_and_hard_linked_runtime_files_are_refused(self):
+        root = tempfile.mkdtemp(dir=TMP)
+        prod = os.path.join(root, "Prod")
+        os.makedirs(prod)
+        with patch.object(server, "PROD_REMOTE_DIR", prod), patch.object(server, "PROD_APP_DIR", os.path.join(root, "App")), \
+                patch.object(server, "DB_PATH", FIXTURE):
+            # A case variant of a production folder (APFS is case-insensitive).
+            with patch.dict(os.environ, {"CXMAIL_AGENT_MODE_DEV_DIR": os.path.join(root, "prod", "sub")}):
+                with self.assertRaises(server.AgentModeUnavailable):
+                    server.agent_mode_dev_dir()
+            # A runtime file hard-linked to another name (production or not).
+            dev = os.path.join(root, "dev")
+            os.makedirs(dev)
+            target = os.path.join(prod, "agent-mode.sqlite")
+            open(target, "w").close()
+            os.link(target, os.path.join(dev, "agent-mode.sqlite"))
+            with patch.dict(os.environ, {"CXMAIL_AGENT_MODE_DEV_DIR": dev}):
+                with self.assertRaises(server.AgentModeUnavailable):
+                    server.agent_mode_dev_dir()
+            clean = os.path.join(root, "clean")
+            os.makedirs(clean)
+            with patch.dict(os.environ, {"CXMAIL_AGENT_MODE_DEV_DIR": clean}):
+                self.assertEqual(server.agent_mode_dev_dir(), clean)
+
+    def test_inode_alias_of_a_production_folder_is_within_it(self):
+        root = tempfile.mkdtemp(dir=TMP)
+        prod = os.path.join(root, "prod")
+        os.makedirs(os.path.join(prod, "inner"))
+        alias = os.path.join(root, "alias")
+        os.symlink(prod, alias)
+        self.assertTrue(server._within(os.path.join(alias, "inner"), prod))
+        self.assertTrue(server._within(os.path.join(root, "PROD", "inner"), prod))
+        self.assertFalse(server._within(root, prod))
 
 
 if __name__ == "__main__":

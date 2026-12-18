@@ -18,15 +18,26 @@ enum MailNotificationAction: Equatable {
     case reply(MessageRef)
     case proposedReply(MessageRef)
     case openSession(MessageRef)
+    /// `draftId` is the draft's stable logical id; the review opens through the
+    /// generation-aware draft link, never a folder and UID a later sync could reuse.
+    case agentReady(message: MessageRef, draftId: String?, sessionURL: URL?)
+    case agentNeedsInput(message: MessageRef, sessionURL: URL?)
+    case openAgentSession(URL)
+    case reviewAgentDraft(String)
 }
 
 @MainActor @Observable
 final class PushNotifications: NSObject, UNUserNotificationCenterDelegate {
     static let shared = PushNotifications()
     nonisolated static let mailCategory = "CXMAIL_SMART_MAIL"
+    nonisolated static let agentReadyCategory = "CXMAIL_AGENT_READY"
+    nonisolated static let agentInputCategory = "CXMAIL_AGENT_INPUT"
     nonisolated static let openSessionIdentifier = "CXMAIL_OPEN_SESSION"
     nonisolated static let replyIdentifier = "CXMAIL_REPLY"
     nonisolated static let proposedReplyIdentifier = "CXMAIL_PROPOSED_REPLY"
+    nonisolated static let agentReviewDraftIdentifier = "CXMAIL_AGENT_REVIEW_DRAFT"
+    nonisolated static let agentOpenSessionIdentifier = "CXMAIL_AGENT_OPEN_SESSION"
+    nonisolated static let agentReadEmailIdentifier = "CXMAIL_AGENT_READ_EMAIL"
     var status = "Notifications are off"
     var settings: NotificationSettings?
     private(set) var accounts: [NotificationAccount] = []
@@ -76,9 +87,32 @@ final class PushNotifications: NSObject, UNUserNotificationCenterDelegate {
     }
 
     func registerCategories() {
+        let readyActions = [
+            UNNotificationAction(identifier: Self.agentReviewDraftIdentifier, title: "Review Draft",
+                options: [.foreground, .authenticationRequired],
+                icon: UNNotificationActionIcon(systemImageName: "paperplane")),
+            UNNotificationAction(identifier: Self.agentOpenSessionIdentifier, title: "Open in CX Code",
+                options: [.foreground, .authenticationRequired],
+                icon: UNNotificationActionIcon(systemImageName: "arrow.up.forward.app")),
+            UNNotificationAction(identifier: Self.agentReadEmailIdentifier, title: "Read Email",
+                options: [.foreground, .authenticationRequired],
+                icon: UNNotificationActionIcon(systemImageName: "envelope.open")),
+        ]
+        let inputActions = [
+            UNNotificationAction(identifier: Self.agentOpenSessionIdentifier, title: "Open in CX Code",
+                options: [.foreground, .authenticationRequired],
+                icon: UNNotificationActionIcon(systemImageName: "arrow.up.forward.app")),
+            UNNotificationAction(identifier: Self.agentReadEmailIdentifier, title: "Read Email",
+                options: [.foreground, .authenticationRequired],
+                icon: UNNotificationActionIcon(systemImageName: "envelope.open")),
+        ]
         UNUserNotificationCenter.current().setNotificationCategories([
             UNNotificationCategory(identifier: Self.mailCategory, actions: Self.mailActions(sessionAction: offersSessionAction),
-                                   intentIdentifiers: [], options: [])
+                                   intentIdentifiers: [], options: []),
+            UNNotificationCategory(identifier: Self.agentReadyCategory, actions: readyActions,
+                                   intentIdentifiers: [], options: []),
+            UNNotificationCategory(identifier: Self.agentInputCategory, actions: inputActions,
+                                   intentIdentifiers: [], options: []),
         ])
     }
 
@@ -204,8 +238,44 @@ final class PushNotifications: NSObject, UNUserNotificationCenterDelegate {
               let uid = info["uid"] as? Int, uid > 0, uid <= Int(UInt32.max) else { return nil }
         return MessageRef(account: account, folder: folder, uid: uid)
     }
+    nonisolated static func draftID(_ info: [AnyHashable: Any]) -> String? {
+        DraftLink.validID(info["draft_id"] as? String)
+    }
+
     nonisolated static func action(identifier: String, category: String, ref: MessageRef,
-                                   sessionActionEnabled: Bool) -> MailNotificationAction? {
+                                   sessionActionEnabled: Bool,
+                                   userInfo: [AnyHashable: Any] = [:]) -> MailNotificationAction? {
+        let sessionURL = MailStore.agentSessionURL(userInfo["session_url"] as? String)
+        let draftId = draftID(userInfo)
+        if category == agentReadyCategory {
+            switch identifier {
+            case UNNotificationDefaultActionIdentifier:
+                // A tap opens the email, and the draft when there is one. It never
+                // leaves CXMail for a session link on a plain tap.
+                guard draftId != nil else { return .read(ref) }
+                return .agentReady(message: ref, draftId: draftId, sessionURL: sessionURL)
+            case agentReviewDraftIdentifier:
+                return draftId.map(MailNotificationAction.reviewAgentDraft) ?? .read(ref)
+            case agentOpenSessionIdentifier:
+                return sessionURL.map(MailNotificationAction.openAgentSession) ?? .read(ref)
+            case agentReadEmailIdentifier:
+                return .read(ref)
+            default:
+                return nil
+            }
+        }
+        if category == agentInputCategory {
+            switch identifier {
+            case UNNotificationDefaultActionIdentifier:
+                return .agentNeedsInput(message: ref, sessionURL: sessionURL)
+            case agentOpenSessionIdentifier:
+                return sessionURL.map(MailNotificationAction.openAgentSession) ?? .read(ref)
+            case agentReadEmailIdentifier:
+                return .read(ref)
+            default:
+                return nil
+            }
+        }
         switch identifier {
         case UNNotificationDefaultActionIdentifier:
             return .read(ref)
@@ -229,9 +299,11 @@ final class PushNotifications: NSObject, UNUserNotificationCenterDelegate {
         if let ref = Self.messageReference(content.userInfo) {
             let identifier = response.actionIdentifier
             let category = content.categoryIdentifier
+            let info = content.userInfo
             Task { @MainActor in
                 if let action = Self.action(identifier: identifier, category: category, ref: ref,
-                                            sessionActionEnabled: self.enabled && self.offersSessionAction) {
+                                            sessionActionEnabled: self.enabled && self.offersSessionAction,
+                                            userInfo: info) {
                     self.pendingAction = action
                 }
                 completionHandler()

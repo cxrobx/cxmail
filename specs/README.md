@@ -23,6 +23,7 @@ macOS-first email client. Rust (Tauri 2) backend, React 19 + TypeScript frontend
 | Scheduled-Send Proposals | specs/scheduled-send-proposals.md | propose_scheduled_send, proposal, approve, batch, scheduled, send later, agent, digest, stale, expiry, v73 |
 | Mail Intelligence | specs/mail-intelligence.md | proactive drafts, suggestions, embeddings, meaning search, attachment text, cited answers, needs you, action queue, waiting, deadlines |
 | Campaigns | specs/campaigns.md | campaign, outreach, cold email, sequence, follow-up, template, approval, fingerprint, suppression, unsubscribe, bounce, daily cap, runner |
+| Agent Mode | specs/agent-mode.md | agent mode, background session, allowlist, replied threads, t3, cx code, t3 mcp runner, runtime mode, sender authentication, risk gate, outcome notification, needs input, suppression |
 
 ## Conventions
 

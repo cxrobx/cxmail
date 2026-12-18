@@ -62,6 +62,7 @@ pub const UNTRUSTED_OUTPUT: &[&str] = &[
     "campaign_delete",
     "suppress_address",
     "propose_scheduled_send",
+    "get_agent_mode",
 ];
 
 /// Tools whose output is written by this server or by the user's own settings:
@@ -103,6 +104,9 @@ pub const SERVER_AUTHORED_OUTPUT: &[&str] = &[
     "create_mail_rule",
     "update_mail_rule",
     "delete_mail_rule",
+    "set_agent_mode_allowlist",
+    "set_agent_mode_thread",
+    "set_agent_mode_config",
 ];
 
 const OPEN_MARK: &str = "<<<UNTRUSTED_EMAIL_CONTENT";

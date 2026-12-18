@@ -51,6 +51,10 @@ struct SettingsView: View {
                         NeedsSettings(store: store)
                     } label: { Label("Needs You", systemImage: "checklist") }
                     .accessibilityIdentifier("needsSettings")
+                    NavigationLink {
+                        AgentModeSettingsView(store: store)
+                    } label: { Label("Agent Mode", systemImage: "sparkles") }
+                    .accessibilityIdentifier("agentModeSettings")
                 }
                 AppearanceSection()
                 Section {

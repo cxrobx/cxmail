@@ -1,4 +1,5 @@
 pub mod accounts;
+pub mod agent_mode;
 pub mod attachments;
 pub mod ai;
 pub mod auth;

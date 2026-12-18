@@ -14,7 +14,12 @@ enum DraftLink {
         else if c.scheme == "https", let host, c.host == host, c.percentEncodedPath.hasPrefix("/draft/") {
             raw = String(c.percentEncodedPath.dropFirst(7))
         } else { return nil }
-        guard raw.range(of: "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", options: .regularExpression) != nil else { return nil }
+        return validID(raw)
+    }
+    /// A logical draft id (lowercase UUID), or nil. `\z`, not `$`: no trailing newline.
+    static func validID(_ raw: String?) -> String? {
+        guard let raw, raw.range(of: "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\z",
+                                 options: .regularExpression) != nil else { return nil }
         return raw
     }
 }

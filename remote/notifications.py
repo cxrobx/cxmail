@@ -16,6 +16,22 @@ import uuid
 from contextlib import contextmanager
 
 STATE = os.path.expanduser('~/Library/Application Support/com.cxmail.remote')
+# Agent Mode outcome pushes: bounded per device, then the ordinary push.
+AGENT_ATTEMPTS = 5
+# An attempt recorded before the APNs call and never resolved (a crash) is
+# retried after this lease. The collapse id is stable per message, so a resend
+# replaces the first copy on the phone rather than adding one.
+AGENT_LEASE = 120
+# An outcome push not confirmed sent by then gives the device its ordinary
+# push back, whether or not Agent Mode is still running to release it (the
+# outcome retry window is one hour; this adds margin).
+AGENT_RESERVATION_TTL = 2 * 3600
+APNS_COLLAPSE_MAX = 64
+
+
+def agent_collapse_id(message_key):
+    """APNs `apns-collapse-id` for a message's Agent Mode outcome (<= 64 bytes)."""
+    return 'am-' + hashlib.sha256(('agent:' + message_key).encode()).hexdigest()[:40]
 # The desktop's conversation key (cxmail-db get_thread_uids_in_folder), so a
 # watched thread matches the same replies the desktop groups together.
 THREAD_KEY = "COALESCE(m.thread_root_id, m.message_id, 'uid:' || m.folder_name || ':' || m.uid)"
@@ -74,11 +90,12 @@ def important(row, trusted):
 
 
 class Notifications:
-    def __init__(self, mailbox, path=None, sender=None, classifier=None):
+    def __init__(self, mailbox, path=None, sender=None, classifier=None, agent_mode=None):
         self.mailbox = mailbox
         self.path = path or os.path.join(STATE, 'notifications.sqlite')
         self.sender = sender or self.send
         self.classifier = classifier
+        self.agent_mode = agent_mode
         self.lock = threading.RLock()
         os.makedirs(os.path.dirname(self.path), mode=0o700, exist_ok=True)
         with self.connect() as c:
@@ -107,6 +124,35 @@ class Notifications:
                     PRIMARY KEY(account_id, thread));
             ''')
         os.chmod(self.path, 0o600)
+        # Agent Mode's outcome outbox is optional: created in its own guarded
+        # step, so a damaged or foreign table can never stop ordinary
+        # notifications (or Remote) from starting. If it is unusable, outcome
+        # pushes are disabled and Agent Mode runs fall back to ordinary ones.
+        self.agent_outbox_ok = self._init_agent_outbox()
+
+    AGENT_OUTBOX_COLUMNS = {'device', 'run_id', 'message', 'state', 'attempts', 'retry_at', 'created', 'updated'}
+
+    def _init_agent_outbox(self):
+        try:
+            with self.connect() as c:
+                c.execute('''CREATE TABLE IF NOT EXISTS agent_outbox (
+                    device TEXT NOT NULL, run_id TEXT NOT NULL, message TEXT NOT NULL,
+                    state TEXT NOT NULL, attempts INTEGER NOT NULL, retry_at REAL NOT NULL,
+                    created REAL NOT NULL, updated REAL NOT NULL, PRIMARY KEY(device, run_id))''')
+                cols = {r[1] for r in c.execute('PRAGMA table_info(agent_outbox)')}
+                if not self.AGENT_OUTBOX_COLUMNS <= cols:
+                    raise sqlite3.DatabaseError('agent_outbox has an unexpected shape')
+                c.execute('CREATE INDEX IF NOT EXISTS idx_agent_outbox_message ON agent_outbox(device, message)')
+                # Older rows marked a confirmed outcome send as 'agent' too.
+                c.execute('''UPDATE deliveries SET state='agent_sent' WHERE state='agent' AND EXISTS (
+                                 SELECT 1 FROM agent_outbox o WHERE o.device=deliveries.device
+                                 AND o.message=deliveries.message AND o.state='sent')''')
+            return True
+        except sqlite3.Error:
+            import sys
+            sys.stderr.write('CXMail Agent Mode outcome pushes unavailable (outbox table); '
+                             'ordinary notifications continue\n')
+            return False
 
     @contextmanager
     def connect(self):
@@ -308,8 +354,12 @@ class Notifications:
     def tick(self):
         if not self.configured() and self.sender == self.send:
             return
+        # One Agent Mode failure or timeout bypasses it for the rest of the
+        # pass: a broken or locked Agent Mode costs one wait, not one per message.
+        self._agent_bypass = False
         with self.connect() as c, self.mailbox() as m:
             self.import_campaign_replies(c, m)
+            self.expire_agent_reservations(c)
             classifications = 0
             deliveries = 0
             trusted = {r[0] for r in c.execute('SELECT email FROM trusted')}
@@ -375,6 +425,10 @@ class Notifications:
                                                (r['account_id'], r['folder_name'])).fetchone()[0]
                         mid = '{}:{}:{}'.format(r['folder_name'], generation, r['uid'])
                     key = hashlib.sha256((r['account_id'] + ':' + mid).encode()).hexdigest()
+                    # If Agent Mode owns this message, suppress the initial email alert
+                    # so the user gets the outcome/needs-input alert instead.
+                    if self.agent_owns(c, d['id'], r, key):
+                        continue
                     # A watched thread skips the importance filter and its inference.
                     if (not watching and not important(r, trusted) and self.classifier
                             and (r['model'] != 'decisions:gpt-6-luna' or r['prompt_version'] != 'v2')):
@@ -432,6 +486,8 @@ class Notifications:
                         fresh_trust = {t[0] for t in c.execute('SELECT email FROM trusted')}
                         if hard_excluded(r) or (not watching and not important(r, fresh_trust)):
                             continue
+                        if self.agent_owns(c, d['id'], r, key):
+                            continue
                         if deliveries >= 5:
                             break
                         deliveries += 1
@@ -459,6 +515,217 @@ class Notifications:
                             break
             c.execute('DELETE FROM deliveries WHERE updated<?', (time.time() - 7 * 86400,))
             c.execute('DELETE FROM verdicts WHERE attempted<?', (time.time() - 7 * 86400,))
+            try:
+                c.execute('DELETE FROM agent_outbox WHERE updated<?', (time.time() - 7 * 86400,))
+            except sqlite3.Error:
+                pass  # Agent Mode's table only: never fails the ordinary pass
+
+    def expire_agent_reservations(self, c, now=None):
+        """Give back every Agent Mode reservation that never became a send.
+
+        An outcome push that is `uncertain` or `retry` past its absolute expiry,
+        and any `agent` dedupe row with no live outbox entry behind it, is
+        released here by the ordinary pass itself, so a reservation cannot
+        outlive an Agent Mode that crashed or never attached. Confirmed sends
+        stay (they are the device's delivery).
+        """
+        now = time.time() if now is None else now
+        cutoff = now - AGENT_RESERVATION_TTL
+        # The ordinary path's own table first, on its own: a reservation is
+        # `deliveries.state = 'agent'` (a confirmed outcome send is
+        # 'agent_sent'), so an expired one is released whatever state the
+        # outbox is in (H3).
+        try:
+            c.execute("DELETE FROM deliveries WHERE state='agent' AND updated<?", (cutoff,))
+            c.commit()
+        except sqlite3.Error:
+            c.rollback()
+            import sys
+            sys.stderr.write('CXMail Agent Mode reservations could not be released\n')
+        try:
+            stale = c.execute("SELECT device, message FROM agent_outbox WHERE state IN ('uncertain','retry') "
+                              "AND created<?", (cutoff,)).fetchall()
+            c.execute("UPDATE agent_outbox SET state='failed', updated=? WHERE state IN ('uncertain','retry') "
+                      "AND created<?", (now, cutoff))
+            for r in stale:
+                self._release_device(c, r['device'], r['message'])
+            c.commit()
+        except sqlite3.Error:
+            c.rollback()
+            import sys
+            sys.stderr.write('CXMail Agent Mode reservations could not be checked\n')
+
+    def agent_owns(self, c, device_id, row, key):
+        """Whether Agent Mode has (or is about to have) this device's push.
+
+        Per device: an outcome push sent, in flight or retrying for any run of
+        this message owns it; one that failed for this device releases it.
+        Fails open: any error (a damaged outbox table included), or Agent Mode
+        failing or timing out once in this pass, means the ordinary push.
+        """
+        if getattr(self, '_agent_bypass', False):
+            return False
+        try:
+            if not getattr(self, 'agent_outbox_ok', True):
+                # No outcome push can be sent, so Agent Mode never takes the
+                # ordinary one: no outbox read, no suppression claim.
+                return False
+            states = {r[0] for r in c.execute('SELECT state FROM agent_outbox WHERE device=? AND message=?',
+                                              (device_id, key))}
+            if 'sent' in states:
+                return True
+            if states & {'uncertain', 'retry'}:
+                # An unsent outcome owns the push only while its reservation
+                # in `deliveries` is live: the reservation expires on its own
+                # even when the outbox can't be updated (round 5 H3).
+                return c.execute("SELECT 1 FROM deliveries WHERE device=? AND message=? AND state='agent'",
+                                 (device_id, key)).fetchone() is not None
+            if 'failed' in states:
+                return False
+            agent = self.agent_mode
+            if agent is None:
+                return False
+            return bool(agent.should_suppress_push(row, key))
+        except Exception:
+            # Fail open, per message, and skip Agent Mode for the rest of the
+            # pass: an Agent Mode fault never costs an ordinary push, aborts
+            # the pass or delays it message by message.
+            self._agent_bypass = True
+            import sys
+            sys.stderr.write('CXMail Agent Mode check unavailable; delivering normally\n')
+            return False
+
+    def _release_device(self, c, device_id, key):
+        """Give a device its ordinary push back, unless an outcome reached it
+        (a confirmed send is 'agent_sent' and is kept)."""
+        c.execute("DELETE FROM deliveries WHERE device=? AND message=? AND state='agent'", (device_id, key))
+
+    def release_agent_run(self, run):
+        """The run gave up: every device not yet sent falls back to the ordinary push."""
+        with self.lock, self.connect() as c:
+            try:
+                rows = c.execute("SELECT device, message FROM agent_outbox WHERE run_id=? "
+                                 "AND state IN ('uncertain','retry')", (run['id'],)).fetchall()
+                c.execute("UPDATE agent_outbox SET state='failed', updated=? WHERE run_id=? "
+                          "AND state IN ('uncertain','retry')", (time.time(), run['id']))
+            except sqlite3.Error:
+                # The outbox is unreadable: release every unconfirmed
+                # reservation for the message from `deliveries` alone.
+                c.rollback()
+                c.execute("DELETE FROM deliveries WHERE message=? AND state='agent'", (run['message_key'],))
+                return
+            for r in rows:
+                self._release_device(c, r['device'], r['message'])
+
+    def send_agent_alert(self, run):
+        """Deliver an Agent Mode outcome push. Returns 'done', 'retry', 'failed' or 'unavailable'.
+
+        A durable per-device outbox keyed by device and run (a repeat run of
+        the same message delivers again). Each attempt is recorded, with a
+        lease, before the network call; an attempt a crash left unresolved is
+        retried once its lease ends, under a stable collapse id. 429/5xx retry
+        with backoff, up to five attempts. Device and account eligibility are
+        rechecked exactly as for an ordinary push, including a hidden or
+        deactivated account. A recorded attempt also marks the message
+        delivered for that device (`deliveries.state = 'agent'`, a temporary
+        reservation that expires on the ordinary pass; 'agent_sent' once the
+        send is confirmed), so no later ordinary push duplicates a sent
+        outcome even after Agent Mode is off; any attempt that does not end in
+        a send releases that mark.
+        """
+        if not self.configured() and self.sender == self.send:
+            return 'unavailable'
+        if not getattr(self, 'agent_outbox_ok', True):
+            return 'unavailable'
+        from agent_mode import agent_alert_payload
+
+        key = run['message_key']
+        rid = run['id']
+        payload = agent_alert_payload(run)
+        collapse = agent_collapse_id(key)
+        pending = False
+        now = time.time()
+        def current_message(m):
+            row = m.execute('SELECT m.id, m.account_id, m.from_email, ' + THREAD_KEY + ' AS thread_key, '
+                            'a.email AS account_email FROM messages m JOIN accounts a ON a.id=m.account_id '
+                            'WHERE m.account_id=? AND m.folder_name=? AND m.uid=? '
+                            'AND a.is_active=1 AND a.hidden_from_aggregates=0',
+                            (run['account_id'], run['folder_name'], run['uid'])).fetchone()
+            if row is not None and run.get('msg_id') is not None and row['id'] != run['msg_id']:
+                return None
+            return row
+
+        with self.lock, self.connect() as c, self.mailbox() as m:
+            devices = c.execute('SELECT * FROM devices WHERE enabled=1').fetchall()
+            for d in devices:
+                # Rechecked per device: a send to one device can take seconds,
+                # and the account or message may change meanwhile.
+                msg = current_message(m)
+                d = c.execute('SELECT * FROM devices WHERE id=? AND enabled=1', (d['id'],)).fetchone()
+                if d is None:
+                    continue
+                old = c.execute('SELECT * FROM agent_outbox WHERE device=? AND run_id=?',
+                                (d['id'], rid)).fetchone()
+                if old and old['state'] in ('sent', 'failed', 'ineligible'):
+                    continue
+                if old and old['state'] in ('uncertain', 'retry'):
+                    if old['retry_at'] > now:
+                        pending = True
+                        continue
+                    if old['attempts'] >= AGENT_ATTEMPTS:
+                        c.execute("UPDATE agent_outbox SET state='failed', updated=? WHERE device=? AND run_id=?",
+                                  (now, d['id'], rid))
+                        self._release_device(c, d['id'], key)
+                        c.commit()
+                        continue
+                eligible = bool(msg) and msg['id'] > d['start_id'] and (
+                    self.account_allows(c, msg) or self.watch_allows(c, msg))
+                if not eligible:
+                    c.execute('INSERT OR REPLACE INTO agent_outbox VALUES (?,?,?,?,?,?,?,?)',
+                              (d['id'], rid, key, 'ineligible', old['attempts'] if old else 0, 0,
+                               old['created'] if old else now, now))
+                    if old:
+                        self._release_device(c, d['id'], key)
+                    c.commit()
+                    continue
+                attempts = old['attempts'] + 1 if old else 1
+                # Persist before the network call, with a lease: no ordinary
+                # duplicate after a crash, and no attempt stuck forever.
+                c.execute('INSERT OR REPLACE INTO agent_outbox VALUES (?,?,?,?,?,?,?,?)',
+                          (d['id'], rid, key, 'uncertain', attempts, now + AGENT_LEASE,
+                           old['created'] if old else now, now))
+                c.execute('INSERT OR IGNORE INTO deliveries VALUES (?,?,?,?,?,?)',
+                          (d['id'], key, 'agent', 0, 0, now))
+                c.commit()
+                try:
+                    status, reason = self.sender(d, collapse, payload)
+                except (OSError, ValueError, subprocess.TimeoutExpired):
+                    status, reason = 0, 'helper'
+                state = 'sent' if status == 200 else 'failed'
+                if status == 429 or status >= 500 or status == 0:
+                    state = 'retry'
+                if status == 410 or reason in ('BadDeviceToken', 'DeviceTokenNotForTopic', 'Unregistered'):
+                    c.execute('UPDATE devices SET enabled=0 WHERE id=?', (d['id'],))
+                    state = 'failed'
+                if state == 'retry' and attempts >= AGENT_ATTEMPTS:
+                    state = 'failed'
+                c.execute('UPDATE agent_outbox SET state=?, retry_at=?, updated=? WHERE device=? AND run_id=?',
+                          (state, time.time() + min(900, 30 * 2 ** attempts), time.time(), d['id'], rid))
+                if state == 'sent':
+                    # Confirmed: the device's delivery, kept (not a reservation).
+                    c.execute("UPDATE deliveries SET state='agent_sent', updated=? WHERE device=? AND message=?",
+                              (time.time(), d['id'], key))
+                if state == 'failed':
+                    self._release_device(c, d['id'], key)
+                c.commit()
+                if state == 'retry':
+                    pending = True
+        if pending:
+            return 'retry'
+        with self.connect() as c:
+            states = {r[0] for r in c.execute('SELECT state FROM agent_outbox WHERE run_id=?', (rid,))}
+        # Every device that could have it gave up: the run itself falls back.
+        return 'failed' if 'failed' in states and 'sent' not in states else 'done'
 
     def send(self, device, key, payload):
         p = subprocess.run([os.path.join(STATE, 'cxmail-apns'), os.path.join(STATE, 'apns.json')],

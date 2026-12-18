@@ -185,8 +185,7 @@ final class MailStore {
             // Herdr returns `rex://`, which opens Rex, where the new tab waits.
             // For now T3 threads open in CX Code (the T3 fork); the official app is the fallback.
             if let link = Self.sessionURL(from: data) {
-                if let cx = Self.cxCodeURL(for: link), await UIApplication.shared.open(cx) { return }
-                if await UIApplication.shared.open(link) { return }
+                if await openValidatedSessionURL(link) { return }
             }
             notice = Self.isHerdrSession(data)
                 ? "Opened a session in Herdr on the mini."
@@ -196,15 +195,54 @@ final class MailStore {
         }
     }
 
+    @discardableResult
+    func openValidatedSessionURL(_ link: URL) async -> Bool {
+        if let cx = Self.cxCodeURL(for: link), await UIApplication.shared.open(cx) { return true }
+        return await UIApplication.shared.open(link)
+    }
+
+    func runAgentMode(for ref: MessageRef) async {
+        guard !api.fixture else { return }
+        do {
+            _ = try await api.data("/api/agent-mode/run", body: ref.payload)
+            notice = "Agent Mode started in the background. You’ll get a notification when ready."
+        } catch {
+            notice = "Couldn’t start Agent Mode. \(friendly(error))"
+        }
+    }
+
     /// Only T3's own thread links and the bare Rex link are opened, never an
     /// arbitrary server-supplied URL.
-    nonisolated static func sessionURL(from data: Data) -> URL? {
-        guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let text = object["url"] as? String, let url = URL(string: text)
-        else { return nil }
+    nonisolated static func validatedSessionURL(_ text: String?) -> URL? {
+        guard let text, !text.isEmpty, let url = URL(string: text) else { return nil }
         if text == "rex://" { return url }
         guard url.scheme == "https", url.host == "app.t3.codes", url.path.hasPrefix("/threads/") else { return nil }
         return url
+    }
+
+    /// Agent Mode push and run links come from Remote's own database, which
+    /// the phone does not trust either: only an exact T3 thread link,
+    /// `https://app.t3.codes/threads/<environment>/<thread>` with safe IDs (the
+    /// pattern Remote's `t3_thread_url` builds with), and no `rex://`, query,
+    /// fragment, port, user or extra path. The URL is rebuilt from the two IDs.
+    nonisolated static func agentSessionURL(_ text: String?) -> URL? {
+        let prefix = "https://app.t3.codes/threads/"
+        guard let text, text.hasPrefix(prefix) else { return nil }
+        let parts = text.dropFirst(prefix.count).split(separator: "/", omittingEmptySubsequences: false)
+        guard parts.count == 2, parts.allSatisfy({ isSafeT3ID(String($0)) }) else { return nil }
+        return URL(string: prefix + parts[0] + "/" + parts[1])
+    }
+
+    nonisolated static func isSafeT3ID(_ id: String) -> Bool {
+        // `\z`, not `$`: ICU's `$` also matches before a trailing newline.
+        id.range(of: "^[A-Za-z0-9][A-Za-z0-9:._-]{0,199}\\z", options: .regularExpression) != nil
+    }
+
+    nonisolated static func sessionURL(from data: Data) -> URL? {
+        guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let text = object["url"] as? String
+        else { return nil }
+        return validatedSessionURL(text)
     }
 
     /// The same thread in CX Code. The official T3 app also claims `t3code://` and
@@ -225,6 +263,13 @@ final class MailStore {
         // A repeated tap, or iOS delivering the link again, while that draft's review
         // is already open: there is nothing new to open.
         if showingLinkedDraft(id) { return }
+        draftLinkGeneration += 1
+        pendingDraftLink = id; draftLinkError = nil; draftLinkRequest += 1
+    }
+    /// Open a draft by its logical id (an Agent Mode outcome), through the same
+    /// resolver as a draft link: the server maps it to the current revision.
+    func openDraft(id: String) {
+        guard let id = DraftLink.validID(id), !showingLinkedDraft(id) else { return }
         draftLinkGeneration += 1
         pendingDraftLink = id; draftLinkError = nil; draftLinkRequest += 1
     }
