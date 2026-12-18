@@ -11,7 +11,7 @@ entry there, then add its one line here.
 - **#12** Never run two CXMail instances on one SQLite file — `pkill -f target/debug/cxmail` before restarting dev.
 - **#19** Production builds have no DevTools; debug UI in `tauri dev`.
 - **#28** Owner builds need `CXMAIL_OWNER_LICENSE=owner`; `strings | grep OWNER` reads 0 on a working build; owner builds skip update checks on purpose.
-- **#31** Keychain prompts are gated by the item's ACL trusted-app list (set only at creation), not the partition list. Use `scripts/dev-signed.sh` (`--identifier com.cxmail.app`); sign `cxmail-mcp` after every rebuild (copy + `mv`); the HTTP agent starts via `scripts/run-mcp-signed.sh`, which re-signs or refuses. Audit with `scripts/audit-keychain-acls.sh` (it can truncate — check the count).
+- **#31** Keychain prompts are gated by the item's ACL trusted-app list (set only at creation), not the partition list. Use `scripts/dev-signed.sh` (`--identifier com.cxmail.app`); sign `cxmail-mcp` after every rebuild (copy + `mv`); the mini's HTTP agent and the laptop's stdio launcher start it via `scripts/run-mcp-signed.sh`, which re-signs it (or refuses; the laptop warns and runs). Audit with `scripts/audit-keychain-acls.sh` (it can truncate — check the count).
 - **#42** vitest "21 errors, no tests" = Node 20. Use `~/.nvm/versions/node/v24.11.1/bin`.
 
 ## Backend

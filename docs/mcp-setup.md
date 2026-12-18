@@ -132,3 +132,7 @@ process per client. Register it as `{ "type": "http", "url": "http://127.0.0.1:1
   Keychain dialog on every calendar/AI read (gotcha #31). The wrapper signs it with the Developer ID
   (copy + rename, identifier `cxmail-mcp`) before exec, and exits non-zero instead of running it
   unsigned; the reason lands in `~/Library/Logs/mcp-cxmail.log`.
+- **Per-session stdio launchers use it too** (the laptop's `~/.local/bin/cxmail-mcp-keyed` does) with
+  `CXMAIL_MCP_BIN=<binary> CXMAIL_MCP_ON_SIGN_FAIL=run`. In that mode a failed signing (an SSH session
+  has no Keychain) warns on stderr and starts the binary anyway, because a session whose MCP never
+  starts just has no mail tools, with nothing saying why.
