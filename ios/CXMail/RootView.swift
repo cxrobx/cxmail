@@ -1,7 +1,6 @@
 import SwiftUI
 
 struct RootView: View {
-    @AppStorage(AppAppearance.storageKey) private var appearance: AppAppearance = .system
     @Bindable var store: MailStore
     @State private var settings = false
     @State private var chat: ChatStore
@@ -28,7 +27,7 @@ struct RootView: View {
             }
         }
         .tint(Color.accentColor)
-        .preferredColorScheme(appearance.colorScheme)
+        .mailAppearance()
         .environment(campaigns)
         .environment(proposals)
         .safeAreaInset(edge: .bottom, spacing: 0) {
@@ -105,7 +104,7 @@ struct RootView: View {
             CampaignLinkSheet(store: campaigns, id: link.campaignID)
                 .id(link.id)
                 .interactiveDismissDisabled(campaigns.mutating)
-                .preferredColorScheme(appearance.colorScheme)
+                .mailAppearance()
         }
         .sheet(isPresented: $settings) { SettingsView(store: store) }
         .sheet(isPresented: $store.showNeedsSettings) {
@@ -475,7 +474,7 @@ struct MailboxView: View {
         .listStyle(.plain)
         .environment(\.defaultMinListRowHeight, 0)
         .scrollContentBackground(.hidden)
-        .background(Color("MailCanvas"))
+        .background(Color.mailCanvas)
         .navigationTitle(tab.title)
         .navigationBarTitleDisplayMode(split && !largeTitle ? .inline : .large)
         .toolbar {

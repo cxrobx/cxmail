@@ -20,7 +20,6 @@ enum AppAppearance: String, CaseIterable, Identifiable {
 }
 
 struct SettingsView: View {
-    @AppStorage(AppAppearance.storageKey) private var appearance: AppAppearance = .system
     @Bindable var store: MailStore
     @Environment(\.dismiss) private var dismiss
     @State private var clear = false
@@ -53,13 +52,7 @@ struct SettingsView: View {
                     } label: { Label("Needs You", systemImage: "checklist") }
                     .accessibilityIdentifier("needsSettings")
                 }
-                Section("Appearance") {
-                    Picker("Appearance", selection: $appearance) {
-                        ForEach(AppAppearance.allCases) { mode in Text(mode.title).tag(mode) }
-                    }
-                    .pickerStyle(.segmented)
-                    .accessibilityIdentifier("appearancePicker")
-                }
+                AppearanceSection()
                 Section {
                     Label(store.online ? "Connected" : "Not connected", systemImage: store.online ? "checkmark.icloud" : "icloud.slash")
                     if let url = store.api.baseURL { Text(url.absoluteString).font(.footnote).textSelection(.enabled) }
@@ -82,7 +75,7 @@ struct SettingsView: View {
                 Button("Clear saved mail", role: .destructive) { store.clearCache() }
             }
         }
-        .preferredColorScheme(appearance.colorScheme)
+        .mailAppearance()
     }
 }
 

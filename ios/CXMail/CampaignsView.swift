@@ -3,7 +3,6 @@ import SwiftUI
 /// The Campaigns sheet. Closed phone: a push stack. A window wide enough for
 /// two mail columns: list | detail. Both read one path in CampaignsStore.
 struct CampaignsSheet: View {
-    @AppStorage(AppAppearance.storageKey) private var appearance: AppAppearance = .system
     @Bindable var store: CampaignsStore
 
     var body: some View {
@@ -24,7 +23,7 @@ struct CampaignsSheet: View {
                                 ContentUnavailableView("Choose a campaign", systemImage: "megaphone",
                                     description: Text("Its progress, steps and approval appear here."))
                                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                                    .background(Color("MailCanvas"))
+                                    .background(Color.mailCanvas)
                             }
                         }
                         .navigationDestination(for: CampaignRoute.self) { CampaignDestination(store: store, route: $0) }
@@ -39,7 +38,7 @@ struct CampaignsSheet: View {
             }
         }
         .tint(Color.accentColor)
-        .preferredColorScheme(appearance.colorScheme)
+        .mailAppearance()
         .interactiveDismissDisabled(store.mutating)
         .task { await store.load() }
     }
@@ -72,7 +71,7 @@ struct CampaignListView: View {
         }
         .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)
-        .background(Color("MailCanvas"))
+        .background(Color.mailCanvas)
         .navigationTitle("Campaigns")
         .navigationBarTitleDisplayMode(.large)
         .toolbar {

@@ -17,6 +17,8 @@ struct CXMailApp: App {
             UserDefaults.standard.removeObject(forKey: DuoLayout.inboxFractionStorageKey)
             UserDefaults.standard.removeObject(forKey: MailStore.accountTabStorageKey(fixture: true))
             UserDefaults.standard.removeObject(forKey: MailStore.accountFolderStorageKey(fixture: true))
+            UserDefaults.standard.removeObject(forKey: LightTheme.storageKey)
+            UserDefaults.standard.removeObject(forKey: DarkTheme.storageKey)
         }
         #endif
         let model = MailStore(api: APIClient(baseURL: url, fixture: fixture), cache: cache)

@@ -209,8 +209,9 @@ final class CXMailUITests: XCTestCase {
         enable.tap()
         XCTAssertEqual(app.alerts.count,0,"Fixture must never request real push authorization")
         let sessionAction = app.switches["Open in Session action"]
+        // Form builds rows lazily: scroll to the switch before asking for it.
+        for _ in 0..<4 { if sessionAction.exists && sessionAction.isHittable { break }; app.swipeUp() }
         XCTAssertTrue(sessionAction.exists)
-        for _ in 0..<2 { if sessionAction.isHittable { break }; app.swipeUp() }
         XCTAssertTrue(sessionAction.isHittable)
         XCTAssertEqual(sessionAction.value as? String, "0")
         // SwiftUI exposes the entire labeled row as a switch. Tap its trailing control.
@@ -287,6 +288,73 @@ final class CXMailUITests: XCTestCase {
         XCTAssertTrue(picker.buttons["System"].isSelected)
         capture("System appearance settings")
     }
+    /// The theme must actually repaint the canvas, not just tick a checkmark:
+    /// the colours ride a custom trait, and a trait that fails to bridge into
+    /// SwiftUI would leave every theme looking like Paper.
+    func testThemeChoiceRepaintsCanvasAndPersists() {
+        launch()
+        if !app.buttons["Settings"].exists { app.buttons["showInbox"].tap() }
+        app.buttons["Settings"].tap()
+        let picker = app.segmentedControls["appearancePicker"]
+        XCTAssertTrue(picker.waitForExistence(timeout: 5))
+        picker.buttons["Light"].tap()
+        app.buttons["lightThemePicker"].tap()
+        let cream = app.buttons["theme-cream"]
+        XCTAssertTrue(cream.waitForExistence(timeout: 5))
+        assertCanvas(244, 241, 236, "Paper by default")
+        cream.tap()
+        XCTAssertTrue(cream.isSelected)
+        assertCanvas(246, 239, 225, "Cream")
+        capture("Cream light theme list")
+        app.buttons["theme-white"].tap()
+        assertCanvas(255, 255, 255, "White")
+        app.buttons["theme-cream"].tap()
+        app.buttons["BackButton"].firstMatch.tap()
+        picker.buttons["Dark"].tap()
+        app.buttons["darkThemePicker"].tap()
+        let midnight = app.buttons["theme-midnight"]
+        XCTAssertTrue(midnight.waitForExistence(timeout: 5))
+        midnight.tap()
+        assertCanvas(14, 20, 34, "Midnight")
+        capture("Midnight dark theme list")
+        app.buttons["BackButton"].firstMatch.tap()
+        picker.buttons["Light"].tap()
+        app.buttons["Done"].tap()
+        capture("Inbox in Cream")
+        app.terminate()
+        launch(reset: false)
+        if !app.buttons["Settings"].exists { app.buttons["showInbox"].tap() }
+        app.buttons["Settings"].tap()
+        app.buttons["lightThemePicker"].tap()
+        XCTAssertTrue(app.buttons["theme-cream"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["theme-cream"].isSelected)
+        assertCanvas(246, 239, 225, "Cream after relaunch")
+    }
+
+    /// Samples the empty canvas below the theme list.
+    private func assertCanvas(_ r: Int, _ g: Int, _ b: Int, _ label: String,
+                              file: StaticString = #filePath, line: UInt = #line) {
+        var got: (Int, Int, Int) = (-1, -1, -1)
+        for _ in 0..<10 {
+            got = canvasPixel()
+            if abs(got.0 - r) <= 3 && abs(got.1 - g) <= 3 && abs(got.2 - b) <= 3 { return }
+            Thread.sleep(forTimeInterval: 0.3)
+        }
+        XCTFail("\(label): canvas is \(got), expected (\(r), \(g), \(b))", file: file, line: line)
+    }
+
+    private func canvasPixel() -> (Int, Int, Int) {
+        let image = XCUIScreen.main.screenshot().image
+        guard let cg = image.cgImage else { return (-1, -1, -1) }
+        let x = cg.width / 2, y = Int(Double(cg.height) * 0.86)
+        var px = [UInt8](repeating: 0, count: 4)
+        let space = CGColorSpace(name: CGColorSpace.sRGB)!
+        guard let ctx = CGContext(data: &px, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4, space: space,
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return (-1, -1, -1) }
+        ctx.draw(cg, in: CGRect(x: -x, y: -(cg.height - 1 - y), width: cg.width, height: cg.height))
+        return (Int(px[0]), Int(px[1]), Int(px[2]))
+    }
+
     func testSingleTapBlankRowAreaOpensWhileReadAcknowledgementIsPending() {
         launch(["--slow-read"])
         let row = app.buttons["message-12"]

@@ -55,7 +55,7 @@ struct ChatView: View {
                 .overlay { if chat.items.isEmpty && !chat.starting && chat.error == nil && !focused { emptyState } }
                 .safeAreaInset(edge: .bottom, spacing: 0) { bottomBar(proxy) }
             }
-            .background(Color("MailCanvas"))
+            .background(Color.mailCanvas)
             .navigationTitle("Chat").navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -163,9 +163,9 @@ struct ChatView: View {
         .frame(maxWidth: .infinity)
         // The feed fades under the bar instead of showing through the composer.
         .background {
-            LinearGradient(stops: [.init(color: Color("MailCanvas").opacity(0), location: 0),
-                                   .init(color: Color("MailCanvas").opacity(0.6), location: 0.25),
-                                   .init(color: Color("MailCanvas").opacity(0.9), location: 0.5)],
+            LinearGradient(stops: [.init(color: Color.mailCanvas.opacity(0), location: 0),
+                                   .init(color: Color.mailCanvas.opacity(0.6), location: 0.25),
+                                   .init(color: Color.mailCanvas.opacity(0.9), location: 0.5)],
                            startPoint: .top, endPoint: .bottom)
                 .ignoresSafeArea(edges: .bottom).allowsHitTesting(false)
         }

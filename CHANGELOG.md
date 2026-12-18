@@ -5,6 +5,7 @@ All notable changes to CXMail are documented here.
 ## Unreleased
 
 ### Changed
+- **Themes on Mac and iPhone.** Mac Settings → Appearance now shows a theme grid: Light, Dark and System, plus Cream (warm off-white), White, Mist (cool grey-green), Graphite and Midnight. Vault still appears once Onyx shares a palette. Named themes get the same legibility checks as the vault palette. On iPhone, Settings → Appearance keeps System/Light/Dark and adds a Light theme (Paper, Cream, White, Mist) and a Dark theme (Black, Graphite, Midnight), so System switches between your two choices.
 - **Older drafts disappear after you reply.** CXMail clears earlier drafts in the same conversation from the thread, Drafts and search. Replies sent elsewhere count once Sent syncs. New drafts stay visible, and you can recover unsent alternatives through your mail provider.
 - **Switch inboxes on Mac.** Click an account or group above the message list. The arrow next to a group reveals its accounts. Choose Mail groups or Individual accounts in Settings → General → Inbox tabs.
 - **Chat across Mac, iPhone and the web.** Ask in Chat keeps the conversation inside CXMail. Open in Session hands the message to your chosen external app.

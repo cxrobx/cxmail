@@ -89,7 +89,7 @@ struct ReaderView: View {
                         }
                     }.padding(.top, 16).padding(.bottom, 8)
                 }
-                .background(Color("MailCanvas"))
+                .background(Color.mailCanvas)
                 .refreshable { await load() }
                 .safeAreaInset(edge: .bottom, spacing: 0) { actionBar(message).disabled(store.pending.contains(message.id)) }
                 .sheet(isPresented: $move) { MoveView(store: store, message: message) }
@@ -340,7 +340,7 @@ struct MessagePreview: View {
             .frame(maxWidth: .infinity, alignment: .topLeading)
         }
         .frame(width: 360, height: 520, alignment: .top)
-        .background(Color("MailCanvas"))
+        .background(Color.mailCanvas)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("messagePreview")
         .task {
