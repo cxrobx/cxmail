@@ -114,8 +114,8 @@ describe("SettingsDialog", () => {
   it("switches theme and density, and marks the active choice", () => {
     render(<SettingsDialog />);
 
-    const light = screen.getByRole("button", { name: "Light" });
-    expect(screen.getByRole("button", { name: "Dark" })).toHaveAttribute("aria-pressed", "true");
+    const light = screen.getByRole("radio", { name: "Light" });
+    expect(screen.getByRole("radio", { name: "Dark" })).toHaveAttribute("aria-checked", "true");
     fireEvent.click(light);
     expect(useUIStore.getState().theme).toBe("light");
     expect(document.documentElement.getAttribute("data-theme")).toBe("light");
@@ -127,12 +127,12 @@ describe("SettingsDialog", () => {
   it("offers System, and stores the preference rather than the resolved theme", () => {
     render(<SettingsDialog />);
 
-    fireEvent.click(screen.getByRole("button", { name: "System" }));
+    fireEvent.click(screen.getByRole("radio", { name: "System" }));
     // The store keeps the DEFERRAL. Collapsing it to the resolved value here
     // would look right for one flip and then stop following macOS entirely,
     // because nothing would be left to say "this one tracks the system".
     expect(useUIStore.getState().theme).toBe("system");
-    expect(screen.getByRole("button", { name: "System" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("radio", { name: "System" })).toHaveAttribute("aria-checked", "true");
     // …and the DOM still gets a paintable theme, never "system".
     expect(["dark", "light"]).toContain(document.documentElement.getAttribute("data-theme"));
   });
@@ -143,7 +143,7 @@ describe("SettingsDialog", () => {
     render(<SettingsDialog />);
     fireEvent.change(screen.getByLabelText("Window transparency"), { target: { value: "100" } });
     const inDark = Number(document.documentElement.style.getPropertyValue("--alpha-pane"));
-    fireEvent.click(screen.getByRole("button", { name: "Light" }));
+    fireEvent.click(screen.getByRole("radio", { name: "Light" }));
     const inLight = Number(document.documentElement.style.getPropertyValue("--alpha-pane"));
     expect(inLight).toBeGreaterThan(inDark);
   });
@@ -151,21 +151,40 @@ describe("SettingsDialog", () => {
   it("offers Vault only once a palette exists, and wears it when chosen", () => {
     const { unmount } = render(<SettingsDialog />);
     // Nobody without Onyx should see a choice that can do nothing for them.
-    expect(screen.queryByRole("button", { name: /vault/i })).toBeNull();
+    expect(screen.queryByRole("radio", { name: /vault/i })).toBeNull();
     expect(screen.getByText(/No vault palette yet/)).toBeInTheDocument();
     unmount();
 
     useUIStore.setState({ vaultLook: CREAM, vaultLookSource: "onyx" });
     render(<SettingsDialog />);
     expect(screen.getByText(/Using your vault's light palette from Onyx/)).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: /vault/i }));
+    fireEvent.click(screen.getByRole("radio", { name: /vault/i }));
     expect(useUIStore.getState().theme).toBe("vault");
-    expect(screen.getByRole("button", { name: /vault/i })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("radio", { name: /vault/i })).toHaveAttribute("aria-checked", "true");
     expect(document.documentElement.style.getPropertyValue("--bg-primary")).toBe("253 246 227");
     expect(document.documentElement.getAttribute("data-theme")).toBe("light");
 
     // Back to an explicit theme: the vault's colours come off with it.
-    fireEvent.click(screen.getByRole("button", { name: /dark/i }));
+    fireEvent.click(screen.getByRole("radio", { name: "Dark" }));
+    expect(document.documentElement.style.getPropertyValue("--bg-primary")).toBe("");
+  });
+
+  it("offers the named themes, paints one, and clears it again", () => {
+    render(<SettingsDialog />);
+    for (const name of ["Cream", "White", "Mist", "Graphite", "Midnight"]) {
+      expect(screen.getByRole("radio", { name })).toBeInTheDocument();
+    }
+    fireEvent.click(screen.getByRole("radio", { name: "Cream" }));
+    expect(useUIStore.getState().theme).toBe("cream");
+    expect(screen.getByRole("radio", { name: "Cream" })).toHaveAttribute("aria-checked", "true");
+    expect(document.documentElement.style.getPropertyValue("--bg-primary")).toBe("246 241 231");
+    expect(document.documentElement.getAttribute("data-theme")).toBe("light");
+
+    fireEvent.click(screen.getByRole("radio", { name: "Midnight" }));
+    expect(document.documentElement.getAttribute("data-theme")).toBe("dark");
+    expect(document.documentElement.style.getPropertyValue("--bg-primary")).toBe("16 22 36");
+
+    fireEvent.click(screen.getByRole("radio", { name: "Light" }));
     expect(document.documentElement.style.getPropertyValue("--bg-primary")).toBe("");
   });
 

@@ -5,7 +5,7 @@ import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { ArrowUp, Loader2, X } from "lucide-react";
 import { api } from "@/lib/tauri";
 import { useResolvedTheme } from "@/hooks/useResolvedTheme";
-import { useUIStore } from "@/stores/uiStore";
+import { paintsOwnPalette, useUIStore } from "@/stores/uiStore";
 import { cn } from "@/lib/utils";
 import {
   captureEditableSelection, feedbackPosition, HUMANIZE_INSTRUCTION, READ_ACTIONS,
@@ -168,7 +168,7 @@ export default function SelectionFeedback(props: Props) {
   const chipClass = "rounded-full border border-border-subtle bg-surface px-2.5 py-0.5 text-xs text-content-secondary hover:bg-elevated hover:text-content disabled:opacity-50";
 
   return createPortal(
-    <div ref={root} style={position} data-theme={preference === "vault" ? "vault" : theme}
+    <div ref={root} style={position} data-theme={paintsOwnPalette(preference) ? preference : theme}
       className="fixed z-[10000] max-w-[calc(100vw-16px)] text-content"
       onFocusCapture={() => props.onInteract?.()}
       onPointerDown={(event) => event.stopPropagation()}

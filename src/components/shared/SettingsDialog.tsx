@@ -4,9 +4,10 @@ import { useModalFocus } from "@/hooks/useModalFocus";
 import NeedsYouSettings from "./NeedsYouSettings";
 import WritingVoice from "./WritingVoice";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Gem, Mail, Monitor, Moon, Sun, X } from "lucide-react";
+import { Mail, Monitor, X } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { useUIStore, type DensityMode, type ThemePreference } from "@/stores/uiStore";
+import { useUIStore, type DensityMode } from "@/stores/uiStore";
+import ThemePicker from "./ThemePicker";
 import { deriveVaultTheme } from "@/lib/vaultLook";
 import { PANE_FLOOR } from "@/lib/windowAlpha";
 import TriageSection from "./TriageSection";
@@ -18,20 +19,6 @@ import NotificationsSection from "./NotificationsSection";
 import HerdrHostSection from "./HerdrHostSection";
 import SessionHarnessSection from "./SessionHarnessSection";
 import IntelligenceSection from "./IntelligenceSection";
-
-// "System" sits last rather than first: the two explicit choices are the ones
-// with muscle memory behind them, and moving them would retrain a click that
-// already works.
-const THEMES: { value: ThemePreference; label: string; icon: typeof Sun }[] = [
-  { value: "dark", label: "Dark", icon: Moon },
-  { value: "light", label: "Light", icon: Sun },
-  { value: "system", label: "System", icon: Monitor },
-];
-
-// Offered only once a palette exists (live from Onyx, or kept from last time):
-// a choice that cannot do anything for someone without Onyx is noise, and
-// CXMail is used by people who have never heard of it.
-const VAULT_THEME = { value: "vault" as const, label: "Vault", icon: Gem };
 
 const DENSITIES: { value: DensityMode; label: string }[] = [
   { value: "comfortable", label: "Comfortable" },
@@ -173,7 +160,6 @@ export default function SettingsDialog() {
   // slider that looks broken because dragging it past the window does nothing.
   const emailCapped = emailPct > pct;
 
-  const themes = vaultLook || theme === "vault" ? [...THEMES, VAULT_THEME] : THEMES;
   const vault = vaultLook ? deriveVaultTheme(vaultLook) : null;
   // Said out loud rather than done silently: a palette whose text cannot survive
   // the theme's usual glass gets a more opaque window (`deriveVaultTheme`).
@@ -238,19 +224,7 @@ export default function SettingsDialog() {
             <h3 className="mb-2 text-xs font-medium uppercase tracking-wider text-content-muted">
               Theme
             </h3>
-            <div className="flex gap-1 rounded-lg bg-surface p-1">
-              {themes.map(({ value, label, icon: Icon }) => (
-                <button
-                  key={value}
-                  onClick={() => setTheme(value)}
-                  aria-pressed={theme === value}
-                  className={segment(theme === value)}
-                >
-                  <Icon className="h-3.5 w-3.5" />
-                  {label}
-                </button>
-              ))}
-            </div>
+            <ThemePicker theme={theme} onChange={setTheme} vaultLook={vaultLook} />
             <details className="mt-2 text-[11px] text-content-secondary">
               <summary className="cursor-pointer select-none text-content-muted hover:text-content">
                 Obsidian vault colours (via Onyx)

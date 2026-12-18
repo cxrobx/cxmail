@@ -16,6 +16,7 @@ import {
   type VaultPalette,
   type VaultTheme,
 } from "@/lib/vaultLook";
+import { isNamedTheme, NAMED_THEMES, type NamedThemeId } from "@/lib/namedThemes";
 
 export { TRANSPARENCY_DEFAULT, transparencyToAlphas, type Theme };
 
@@ -31,7 +32,24 @@ export type DensityMode = "comfortable" | "compact" | "ultra-compact";
  * answer while there is no palette yet, so choosing it can never paint
  * something neither light nor dark.
  */
-export type ThemePreference = Theme | "system" | "vault";
+export type ThemePreference = Theme | "system" | "vault" | NamedThemeId;
+
+export { isNamedTheme };
+
+/** Every preference the store accepts, for validating a persisted value. */
+export function isThemePreference(value: unknown): value is ThemePreference {
+  return value === "light" || value === "dark" || value === "system" || value === "vault" || isNamedTheme(value);
+}
+
+/**
+ * True when the preference paints its own palette as inline variables
+ * (`paintVaultVars`) — the vault look and every named theme. Anything that sets
+ * `data-theme` below `<html>` must then set a value matching no CSS block, or
+ * that block re-declares the built-in tokens and hides the palette (gotcha #65).
+ */
+export function paintsOwnPalette(preference: ThemePreference): boolean {
+  return preference === "vault" || isNamedTheme(preference);
+}
 
 /** Where the vault palette in use came from: Onyx just now, the copy kept from
  * last time (Onyx not answering), or nowhere. */
@@ -62,6 +80,7 @@ function systemTheme(): Theme {
 /** Collapse a preference to the theme that actually gets painted. */
 export function resolveTheme(preference: ThemePreference): Theme {
   if (preference === "vault") return useUIStore.getState().vaultLook?.mode ?? systemTheme();
+  if (isNamedTheme(preference)) return NAMED_THEMES[preference].palette.mode;
   return preference === "system" ? systemTheme() : preference;
 }
 
@@ -395,7 +414,8 @@ export function applyTheme(
   preference: ThemePreference,
   vaultLook: VaultPalette | null = useUIStore.getState().vaultLook,
 ): void {
-  const palette = preference === "vault" ? vaultLook : null;
+  const palette =
+    preference === "vault" ? vaultLook : isNamedTheme(preference) ? NAMED_THEMES[preference].palette : null;
   const theme = palette?.mode ?? resolveTheme(preference === "vault" ? "system" : preference);
   // Palette, `data-theme` and alphas together, before anything paints: the
   // floor and the window colour below both read `activeVault`.
@@ -696,6 +716,9 @@ export const useUIStore = create<UIState>()(
           ...p,
           pendingSends: current.pendingSends,
           activeSend: current.activeSend,
+          // A theme id that this build doesn't know (hand-edited, or from a
+          // newer build) falls back to the default instead of painting nothing.
+          theme: isThemePreference(p.theme) ? p.theme : current.theme,
           vaultLook: parseVaultPalette(p.vaultLook),
           onyxUrl: typeof p.onyxUrl === "string" && p.onyxUrl.trim() ? p.onyxUrl : ONYX_URL_DEFAULT,
           // A palette read from storage is by definition not fresh from Onyx.
