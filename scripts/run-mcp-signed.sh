@@ -14,9 +14,17 @@
 # it exits non-zero instead of running an unsigned binary. launchd retries after
 # ThrottleInterval, and the reason is in ~/Library/Logs/mcp-cxmail.log.
 #
+# Per-session stdio launchers (the laptop) set CXMAIL_MCP_ON_SIGN_FAIL=run. A
+# session that can't start its MCP just has no mail tools, with nothing to say
+# why. So in that mode a failed signing logs a warning and starts the binary
+# anyway: prompts beat a silent outage. Everything here writes to stderr only,
+# so stdout stays clean for the stdio protocol.
+#
 # Usage (LaunchAgent ProgramArguments):
 #   secret run -k CXMAIL_ANTHROPIC_API_KEY --no-redact -- \
 #     <repo>/scripts/run-mcp-signed.sh --http 18704
+# Usage (stdio launcher):
+#   CXMAIL_MCP_BIN=<binary> CXMAIL_MCP_ON_SIGN_FAIL=run <repo>/scripts/run-mcp-signed.sh
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -44,6 +52,12 @@ if [ "$(team_of "$BIN")" != "$TEAM" ]; then
   # "cxmail-mcp.signing". It must stay cxmail-mcp, the same as the bundled copy
   # (gotcha #58).
   codesign --force --identifier cxmail-mcp --sign "$IDENTITY" "$tmp" 2>&1 | sed 's/^/  codesign: /' >&2 || true
+  if [ "$(team_of "$tmp")" != "$TEAM" ] && [ "${CXMAIL_MCP_ON_SIGN_FAIL:-}" = "run" ]; then
+    rm -f "$tmp"; trap - EXIT
+    log "WARNING: signing failed; starting the unsigned binary anyway"
+    log "(CXMAIL_MCP_ON_SIGN_FAIL=run). Expect Keychain prompts until it is signed (ship.md step 2b)."
+    exec "$BIN" "$@"
+  fi
   if [ "$(team_of "$tmp")" != "$TEAM" ]; then
     log "REFUSING to start: signing failed, and an unsigned cxmail-mcp would"
     log "prompt for the Keychain on every calendar/AI read. Sign it by hand"
