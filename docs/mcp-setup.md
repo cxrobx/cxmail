@@ -126,3 +126,9 @@ process per client. Register it as `{ "type": "http", "url": "http://127.0.0.1:1
   `CXMAIL_MCP_HTTP_SESSION_IDLE_SECS` (default 86400; `0` = never); the client reinitializes on
   the 404 that follows.
 - It stops cleanly on SIGTERM/SIGINT.
+- **Launch it through `scripts/run-mcp-signed.sh`** (the mini's `com.cx.mcp.cxmail` agent does:
+  `secret run -k CXMAIL_ANTHROPIC_API_KEY --no-redact -- <repo>/scripts/run-mcp-signed.sh --http 18704`).
+  Every `cargo build` leaves `target/release/cxmail-mcp` ad-hoc signed, and an ad-hoc reader gets a
+  Keychain dialog on every calendar/AI read (gotcha #31). The wrapper signs it with the Developer ID
+  (copy + rename, identifier `cxmail-mcp`) before exec, and exits non-zero instead of running it
+  unsigned; the reason lands in `~/Library/Logs/mcp-cxmail.log`.

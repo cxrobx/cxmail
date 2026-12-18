@@ -293,7 +293,9 @@ export PATH="$HOME/.nvm/versions/node/v24.11.1/bin:$PATH"
 4b. **Restart the shared HTTP MCP server, if this machine runs one.** On the Mac mini the
    `com.cx.mcp.cxmail` LaunchAgent runs `cxmail-mcp --http 18704` for every Claude session, and
    a running process keeps the old (deleted) binary until it restarts. Skip it where the agent
-   isn't loaded (the laptop):
+   isn't loaded (the laptop). The agent launches through `scripts/run-mcp-signed.sh`, which
+   re-signs an ad-hoc binary before exec and refuses to start if it can't, so a missed 2b
+   no longer means Keychain prompts. Still do 2b: the wrapper is the backstop.
    ```bash
    launchctl print gui/$(id -u)/com.cx.mcp.cxmail >/dev/null 2>&1 \
      && launchctl kickstart -k gui/$(id -u)/com.cx.mcp.cxmail
