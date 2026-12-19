@@ -161,8 +161,14 @@ const OPS_FAILURE: &[&str] = &[
     "deploy failed", "backup failed",
 ];
 
+/// Senders whose alerts never need the user, whatever they say. The NAS's
+/// "Container X stopped unexpectedly" mail fires on every redeploy and
+/// blue/green swap, and the user asked (2026-12-18) to stop seeing it here.
+/// Matched on the sender's domain or any parent of it.
+const MUTED_SENDER_DOMAINS: &[&str] = &["synologynotification.com"];
+
 const OPS_SENDER_HINTS: &[&str] = &[
-    "synologynotification", "sentry", "datadog", "pagerduty", "uptimerobot",
+    "sentry", "datadog", "pagerduty", "uptimerobot",
     "statuspage", "github", "gitlab", "vercel", "netlify", "cloudflare", "render",
     "fly.io", "railway", "stripe", "digitalocean", "hetzner", "betterstack",
     "healthchecks", "mailer-daemon",
@@ -333,6 +339,12 @@ pub fn evaluate(c: &Candidate) -> Option<Verdict> {
     let low = blob.to_lowercase();
     let sender = c.from_email.to_lowercase();
     let (local, domain) = sender.split_once('@').unwrap_or((sender.as_str(), ""));
+    if MUTED_SENDER_DOMAINS
+        .iter()
+        .any(|m| domain == *m || domain.ends_with(&format!(".{m}")))
+    {
+        return None;
+    }
 
     // --- lane A: operational alerts ---------------------------------------
     let automated = has_automation_token(local);
@@ -729,11 +741,26 @@ mod tests {
         let c = candidate(
             "Container finance_api in Container Manager stopped unexpectedly",
             "The container stopped unexpectedly.",
-            "sns@synologynotification.com",
+            "alerts@nas-monitor.example",
         );
         let v = evaluate(&c).expect("ops failures are opted in");
         assert_eq!(v.action, ActionType::Alert);
         assert_eq!(v.action.lane(), 1, "alerts rank below people");
+    }
+
+    #[test]
+    fn drops_muted_nas_alerts_even_when_they_report_a_failure() {
+        for from in ["sns@synologynotification.com", "noreply@mail.synologynotification.com"] {
+            let mut c = candidate(
+                "Container plex-agent in Container Manager stopped unexpectedly",
+                "Please select plex-agent on the Container page.",
+                from,
+            );
+            c.known_sender = true;
+            assert!(evaluate(&c).is_none(), "{from} is muted");
+        }
+        let c = candidate("Disk failed", "", "sns@notsynologynotification.com");
+        assert!(evaluate(&c).is_some(), "a lookalike domain is not muted");
     }
 
     #[test]
@@ -779,14 +806,14 @@ mod tests {
     fn collapses_repeated_alerts_and_thread_siblings() {
         let a = collapse_key(
             ActionType::Alert,
-            "sns@synologynotification.com",
+            "alerts@nas-monitor.example",
             "Container finance_api in Container Manager stopped at 12:04",
             "acct",
             None,
         );
         let b = collapse_key(
             ActionType::Alert,
-            "sns@synologynotification.com",
+            "alerts@nas-monitor.example",
             "Container finance_api in Container Manager stopped at 15:47",
             "acct",
             None,
@@ -794,7 +821,7 @@ mod tests {
         assert_eq!(a, b, "the same alert at a different time is one row");
         assert_ne!(a, collapse_key(
             ActionType::Alert,
-            "sns@synologynotification.com",
+            "alerts@nas-monitor.example",
             "Container finance_api in Container Manager stopped at 15:47",
             "other",
             None,

@@ -691,7 +691,7 @@ mod tests {
     #[test]
     fn feedback_upgrade_preserves_existing_mail_and_survives_reinitialization() {
         let mut c = setup();
-        insert_inbox(&c, 9, "sns@synologynotification.com", "Container stopped unexpectedly", "");
+        insert_inbox(&c, 9, "alerts@nas-monitor.example", "Container stopped unexpectedly", "");
         c.execute_batch("DROP TABLE needs_you_feedback_members;
             DROP TABLE needs_you_feedback;
             DROP TABLE needs_you_alert_rules;
@@ -710,7 +710,7 @@ mod tests {
     fn feedback_is_atomic_scoped_and_reversible() {
         use feedback::{decide, history, record, restore, Decision, Kind};
         let mut c = setup();
-        let sender = "sns@synologynotification.com";
+        let sender = "alerts@nas-monitor.example";
         let subject = "Container api in Container Manager stopped unexpectedly";
         let add = |c: &Connection, uid| insert_inbox(c, uid, sender, subject, "It stopped unexpectedly.");
         let rows = |c: &Connection| list(c, 100, false).unwrap();
@@ -741,7 +741,7 @@ mod tests {
         c.execute("UPDATE messages SET is_flagged=1 WHERE uid=4", []).unwrap();
         assert_eq!(rows(&c)[0].uid, 4);
         insert_inbox(&c, 5, sender, &format!("{subject} 2"), "It stopped unexpectedly.");
-        insert_inbox(&c, 6, "other@synologynotification.com", subject, "It stopped unexpectedly.");
+        insert_inbox(&c, 6, "alert@nas-monitor.example", subject, "It stopped unexpectedly.");
         record_correspondence(&c, sender, 1);
         add(&c, 8);
         c.execute("UPDATE messages SET in_reply_to='<sent-0@example.com>' WHERE uid=8", []).unwrap();
@@ -773,7 +773,7 @@ mod tests {
             insert_inbox(
                 &conn,
                 uid,
-                "sns@synologynotification.com",
+                "alerts@nas-monitor.example",
                 &format!("Container api in Container Manager stopped unexpectedly {uid}"),
                 "It stopped unexpectedly.",
             );
@@ -826,7 +826,7 @@ mod tests {
         insert_inbox_at(
             &conn,
             3,
-            "sns@synologynotification.com",
+            "alerts@nas-monitor.example",
             "Container api in Container Manager stopped unexpectedly",
             "It stopped unexpectedly.",
             "-1 hour",
@@ -850,9 +850,9 @@ mod tests {
         let conn = setup();
         record_correspondence(&conn, "client@acme.com", 2);
         let alert = "Container api in Container Manager stopped unexpectedly";
-        insert_inbox_at(&conn, 1, "sns@synologynotification.com", alert, "It stopped unexpectedly.", "-10 days");
+        insert_inbox_at(&conn, 1, "alerts@nas-monitor.example", alert, "It stopped unexpectedly.", "-10 days");
         insert_inbox_at(&conn, 2, "client@acme.com", "Re: Scope", "Can you confirm Friday?", "-1 day");
-        insert_inbox_at(&conn, 3, "sns@synologynotification.com", alert, "It stopped unexpectedly.", "-1 hour");
+        insert_inbox_at(&conn, 3, "alerts@nas-monitor.example", alert, "It stopped unexpectedly.", "-1 hour");
 
         let items = list(&conn, 50, false).unwrap();
         assert_eq!(items.len(), 2, "the two alerts collapse");
