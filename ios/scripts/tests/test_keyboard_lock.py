@@ -21,9 +21,11 @@ class KeyboardLockTests(unittest.TestCase):
         self.assertNotEqual(store["hardware"], first)
 
     def test_concurrent_restores(self):
-        matrix = (SCRIPTS/"verify.sh").read_text().split("<<'MATRIX'\n")[1].split("\nMATRIX\n")[0]
+        matrix = (SCRIPTS/"verify.sh").read_text().split("xcodegen generate\n")[1].split("/usr/bin/python3 ../remote")[0]
+        matrix = 'set -euo pipefail\nCOMPACT=a WIDE=b OUT=out\n' + matrix
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
+            (root/"scripts").symlink_to(SCRIPTS)
             for name,body in [("defaults",'if [[ $1 == read ]]; then cat pref; else echo "$5" >pref; fi'),
                               ("xcodebuild",'echo "$PPID" >>events; echo TEST SUCCEEDED')]:
                 stub=root/name
@@ -31,7 +33,7 @@ class KeyboardLockTests(unittest.TestCase):
                 stub.chmod(0o700)
             (root/"pref").write_text("true\n")
             env=dict(os.environ,HOME=folder,PATH=folder+":"+os.environ["PATH"])
-            children=[subprocess.Popen(["/usr/bin/python3","-I",SCRIPTS/"keyboard_lock.py","a","b","out"],
+            children=[subprocess.Popen(["/bin/bash"],
                 cwd=root,env=env,stdin=subprocess.PIPE,text=True) for _ in range(2)]
             for child in children:
                 child.stdin.write(matrix+"\n")

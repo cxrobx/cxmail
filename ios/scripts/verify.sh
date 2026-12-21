@@ -7,9 +7,11 @@ WIDE=${2:?Pass an iPad simulator for the exact open-Duo viewport}
 /usr/bin/python3 scripts/simulator_policy.py simulator-policy.json "compact=$COMPACT" "wide=$WIDE"
 OUT=${CXMAIL_BUILD_DIR:-/private/tmp/cxmail-ios-dd}
 xcodegen generate
-/usr/bin/python3 -I scripts/keyboard_lock.py "$COMPACT" "$WIDE" "$OUT" <<'MATRIX'
-set -o pipefail
-COMPACT=$1 WIDE=$2 OUT=$3
+# Keep the preference lock local to the simulator matrix.
+LOCK_DIR="$HOME/Library/Caches/com.cx.cxmail.simulator"
+mkdir -p -m 700 "$LOCK_DIR"
+(
+/usr/bin/python3 -I scripts/keyboard_lock.py
 RUN=$(date +%Y%m%d-%H%M%S)-$$
 mkdir -p "$OUT"
 # iPad search can retain hardware-keyboard focus with no software keyboard.
@@ -38,7 +40,7 @@ for PROFILE in compact wide; do
     }
   grep -E 'Executed .* tests|TEST SUCCEEDED' "$LOG"
 done
-MATRIX
+) 9>>"$LOCK_DIR/keyboard.lock"
 /usr/bin/python3 ../remote/test_server.py
 PREFLIGHT="$HOME/.claude/skills/ios-design/scripts/preflight.sh"
 [ ! -x "$PREFLIGHT" ] || "$PREFLIGHT" "$PWD" --scale 8,12,16 --strict
