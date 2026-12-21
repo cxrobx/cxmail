@@ -659,10 +659,10 @@ fn anthropic_json_reply(value: &serde_json::Value) -> Result<serde_json::Value, 
 /// Only the older Claude generations still take `temperature`; every current
 /// model (Sonnet 5, the 5.5 family, Fable) rejects it as deprecated.
 fn anthropic_uses_fixed_sampling(model: &str) -> bool {
-    let older = model.starts_with("claude-3")
-        || model.starts_with("claude-haiku-4")
-        || model.starts_with("claude-sonnet-4")
-        || (model.starts_with("claude-opus-4")
+    let older = model.starts_with("claude-3") // model-pin-ok: generation check
+        || model.starts_with("claude-haiku-4") // model-pin-ok: generation check
+        || model.starts_with("claude-sonnet-4") // model-pin-ok: generation check
+        || (model.starts_with("claude-opus-4") // model-pin-ok: generation check
             && !model.starts_with("claude-opus-4-7") // model-pin-ok: generation check
             && !model.starts_with("claude-opus-4-8")); // model-pin-ok: generation check
     !older
@@ -673,7 +673,7 @@ fn anthropic_uses_fixed_sampling(model: &str) -> bool {
 /// of failing every call. Anything else (custom, local, `decisions`) is kept.
 pub fn current_model_id(model: &str) -> String {
     let m = model.trim();
-    if m.starts_with("gpt-5") {
+    if m.starts_with("gpt-5") { // model-pin-ok: migration map from the retired generation
         if m.contains("mini") || m.contains("nano") || m.contains("luna") {
             return "gpt-6-luna".into();
         }
@@ -728,7 +728,7 @@ const OPENAI_REASONING_HEADROOM: u32 = 8_000;
 /// Only the gpt-4 and gpt-3.5 generations still take it.
 fn openai_uses_fixed_sampling(model: &str) -> bool {
     let m = model.trim();
-    !(m.starts_with("gpt-4") || m.starts_with("gpt-3.5"))
+    !(m.starts_with("gpt-4") || m.starts_with("gpt-3.5")) // model-pin-ok: generation check
 }
 
 /// Valid `reasoning_effort` values.
@@ -1004,12 +1004,12 @@ mod tests {
 
     #[test]
     fn openai_reasoning_models_get_no_temperature_and_older_ones_keep_it() {
-        for model in ["gpt-6-luna", "gpt-6.2-sol", "o4-mini"] {
+        for model in ["gpt-6-luna", "gpt-6.2-sol", "o4-mini"] { // model-pin-ok: test case for an older reasoning model
             let body = openai_compatible_body(ProviderKind::Openai, model, "s", "u", 100, 0.7);
             assert!(body.get("temperature").is_none(), "{model}");
             assert_eq!(body["max_completion_tokens"], 100 + OPENAI_REASONING_HEADROOM, "{model}");
         }
-        let older = openai_compatible_body(ProviderKind::Openai, "gpt-4.1", "s", "u", 100, 0.7);
+        let older = openai_compatible_body(ProviderKind::Openai, "gpt-4.1", "s", "u", 100, 0.7); // model-pin-ok: test case for an older model
         assert!((older["temperature"].as_f64().unwrap() - 0.7).abs() < 0.000_001);
         assert_eq!(older["max_completion_tokens"], 100);
         // Local servers keep sampling control whatever the model is called.
