@@ -1,0 +1,44 @@
+"""Exercise the real matrix with disposable stand-ins for defaults and Xcode."""
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+SCRIPTS = Path(__file__).resolve().parents[1]
+
+
+class KeyboardLockTests(unittest.TestCase):
+    def test_unlocked_interleaving_restores_the_wrong_value(self):
+        # Two overlapping read/set/restore sequences against the same store.
+        store = {"hardware": True}
+        first = store["hardware"]
+        store["hardware"] = False
+        second = store["hardware"]
+        store["hardware"] = False
+        store["hardware"] = first
+        store["hardware"] = second
+        self.assertNotEqual(store["hardware"], first)
+
+    def test_concurrent_restores(self):
+        matrix = (SCRIPTS/"verify.sh").read_text().split("<<'MATRIX'\n")[1].split("\nMATRIX\n")[0]
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            for name,body in [("defaults",'if [[ $1 == read ]]; then cat pref; else echo "$5" >pref; fi'),
+                              ("xcodebuild",'echo "$PPID" >>events; echo TEST SUCCEEDED')]:
+                stub=root/name
+                stub.write_text("#!/bin/bash\n"+body+"\n")
+                stub.chmod(0o700)
+            (root/"pref").write_text("true\n")
+            env=dict(os.environ,HOME=folder,PATH=folder+":"+os.environ["PATH"])
+            children=[subprocess.Popen(["/usr/bin/python3","-I",SCRIPTS/"keyboard_lock.py","a","b","out"],
+                cwd=root,env=env,stdin=subprocess.PIPE,text=True) for _ in range(2)]
+            for child in children:
+                child.stdin.write(matrix+"\n")
+                child.stdin.close()
+            for child in children:
+                self.assertEqual(child.wait(timeout=10),0)
+            a,b,c,d=(root/"events").read_text().splitlines()
+            self.assertEqual((a,c),(b,d))
+            self.assertNotEqual(a,c)
+            self.assertEqual((root/"pref").read_text().strip(),"true")
