@@ -8,6 +8,8 @@ struct RootView: View {
     @State private var pendingPlan: CampaignPlanLink?
     @State private var campaigns: CampaignsStore
     @State private var proposals: SendProposalsStore
+    /// A quick action's email, kept across the tab switch that otherwise clears the selection.
+    @State private var quickActionSelection: MessageRef?
     @Environment(\.scenePhase) private var phase
 
     init(store: MailStore) {
@@ -67,6 +69,9 @@ struct RootView: View {
                 let ref = MessageRef(account: "work", folder: "INBOX", uid: 10)
                 if args.contains("--notification-reply") { PushNotifications.shared.pendingAction = .reply(ref) }
                 if args.contains("--notification-proposed-reply") { PushNotifications.shared.pendingAction = .proposedReply(ref) }
+                // ...and for pressing and holding the app icon.
+                if args.contains("--quick-action-message") { QuickActionRouter.shared.pending = .message(ref) }
+                if args.contains("--quick-action-needs-you") { QuickActionRouter.shared.pending = .needsYou }
             }
             // Deep-link a fixture launch without the system "Open in" prompt.
             if store.api.fixture, let index = args.firstIndex(of: "--open-url"), args.indices.contains(index + 1),
@@ -80,6 +85,10 @@ struct RootView: View {
         .onChange(of: PushNotifications.shared.pendingAction, initial: true) { _, action in
             if let action { perform(action) }
         }
+        .onChange(of: QuickActionRouter.shared.pending, initial: true) { _, route in
+            if let route { performQuickAction(route) }
+        }
+        .task { await MailQuickActions.refresh(store.api) }
         .task(id: store.listKey) {
             if store.tab == .search { try? await Task.sleep(for: .milliseconds(300)); if Task.isCancelled { return } }
             await store.load()
@@ -95,10 +104,13 @@ struct RootView: View {
             }
         }
         .onChange(of: phase) { _, value in
-            if value == .active { Task { await store.load(); await PushNotifications.shared.connect(store.api); await campaigns.refreshBadge() }; if store.chatPresented || store.chatDocked { chat.resume() } }
+            if value == .active { Task { await store.load(); await PushNotifications.shared.connect(store.api); await campaigns.refreshBadge(); await MailQuickActions.refresh(store.api) }; if store.chatPresented || store.chatDocked { chat.resume() } }
             else { chat.pause(); if let draft = store.composer { store.remember(draft) } }
         }
-        .onChange(of: store.tab) { _, _ in store.selected = nil }
+        .onChange(of: store.tab) { _, _ in
+            store.selected = quickActionSelection
+            quickActionSelection = nil
+        }
         .onChange(of: store.chatPresented) { _, showing in if showing { store.chatDocked = false } }
         .sheet(item: $planLink, onDismiss: { Task { await campaigns.refreshBadge() } }) { link in
             CampaignLinkSheet(store: campaigns, id: link.campaignID)
@@ -187,6 +199,29 @@ struct RootView: View {
             Task { await store.openValidatedSessionURL(sessionURL) }
         case .reviewAgentDraft(let draftId):
             store.openDraft(id: draftId)
+        }
+    }
+
+    /// A Home Screen quick action: one Needs You email, or the whole queue, across all accounts.
+    /// Browsing sheets close so the result is visible; a composer or draft review stays open.
+    private func performQuickAction(_ route: MailQuickActions.Route) {
+        QuickActionRouter.shared.pending = nil
+        store.showNeedsSettings = false
+        settings = false
+        planLink = nil
+        store.chatPresented = false
+        if !campaigns.mutating { campaigns.presented = false }
+        if !proposals.mutating { proposals.presented = false }
+        store.account = ""
+        store.needsLane = .needsResponse
+        switch route {
+        case .message(let ref):
+            // Drafts would open the email in the draft review; read it from Needs You instead.
+            if store.tab != .needsYou { quickActionSelection = ref; store.tab = .needsYou }
+            store.selected = ref
+        case .needsYou:
+            store.tab = .needsYou
+            store.selected = nil
         }
     }
 

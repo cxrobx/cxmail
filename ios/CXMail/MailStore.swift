@@ -398,6 +398,7 @@ final class MailStore {
             var seen = Set<String>()
             rows = (more ? rows + fetched : fetched).filter { seen.insert($0.id).inserted }
             hasMore = fetched.count == 50 && (tab == .inbox || tab == .sent)
+            if tab == .needsYou && account.isEmpty && !api.fixture { MailQuickActions.publish(fetched) }
             online = true; error = nil
             snapshot.saveList(rows, key: key); persist()
         } catch {

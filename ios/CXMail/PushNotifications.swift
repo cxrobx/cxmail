@@ -292,6 +292,8 @@ final class PushNotifications: NSObject, UNUserNotificationCenterDelegate {
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
         willPresent notification: UNNotification, withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
         completionHandler([.banner, .sound, .list])
+        // New mail may have changed Needs You: keep the icon's quick actions current.
+        Task { @MainActor in if let api = self.api { await MailQuickActions.refresh(api) } }
     }
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
         didReceive response: UNNotificationResponse, withCompletionHandler completionHandler: @escaping () -> Void) {
@@ -322,6 +324,14 @@ final class PushAppDelegate: NSObject, UIApplicationDelegate {
         UNUserNotificationCenter.current().delegate = PushNotifications.shared
         PushNotifications.shared.registerCategories()
         return true
+    }
+    /// A cold launch from a Home Screen quick action arrives here; warm ones reach the scene delegate.
+    func application(_ application: UIApplication, configurationForConnecting connectingSceneSession: UISceneSession,
+                     options: UIScene.ConnectionOptions) -> UISceneConfiguration {
+        if let item = options.shortcutItem { _ = MainActor.assumeIsolated { MailQuickActions.handle(item) } }
+        let configuration = UISceneConfiguration(name: nil, sessionRole: connectingSceneSession.role)
+        configuration.delegateClass = QuickActionSceneDelegate.self
+        return configuration
     }
     func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
         Task { await PushNotifications.shared.registered(deviceToken) }

@@ -57,6 +57,8 @@ extension MailStore {
         }
         persist()
         if tab == .needsYou { await load() }
+        // The Needs You load above only republishes for all accounts; refresh the icon's list either way.
+        if tab != .needsYou || !account.isEmpty { await MailQuickActions.refresh(api) }
     }
 
     func markNeeds(_ message: MailMessage, as kind: NeedsMark) async {

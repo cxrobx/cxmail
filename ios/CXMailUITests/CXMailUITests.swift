@@ -35,6 +35,18 @@ final class CXMailUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["No rules yet."].waitForExistence(timeout: 6))
     }
 
+    func testQuickActionOpensTheNeedsYouEmailOnColdLaunch() {
+        launch(["--quick-action-message"])
+        XCTAssertTrue(app.staticTexts["readerSubject"].waitForExistence(timeout: 12))
+        XCTAssertTrue(app.webViews.staticTexts["Hi Chris,"].waitForExistence(timeout: 15))
+        capture("Quick action opened a Needs You email")
+    }
+    func testQuickActionOpensAllNeedsYou() {
+        launch(["--quick-action-needs-you"])
+        XCTAssertTrue(app.buttons["needsOptions-10"].firstMatch.waitForExistence(timeout: 12), "Needs my response lane is showing")
+        capture("Quick action opened Needs You")
+    }
+
     func openMessage() {
         let message = app.buttons["message-10"]
         XCTAssertTrue(message.waitForExistence(timeout: 10)); message.tap()
