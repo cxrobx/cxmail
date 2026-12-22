@@ -135,6 +135,11 @@ references for its account when available. The mini derives these from schema 78
 using a later sent reply in the same account and thread. A page boundary or an absent
 cache row says nothing about another draft's validity.
 
+`/api/message-link?kind=message|thread&id=<Message-ID>` finds the email a
+`cxmail://message/…` or `cxmail://thread/…` link names, with the link's optional
+`account`, `folder` and `uid` hints. It returns only account, folder and UID, and
+mirrors the Mac's resolver (`db/message_links.rs`); change both.
+
 For an open review, `/api/draft-link` accepts the exact reviewed reference alongside
 the logical ID. Unlinked drafts use `/api/draft-status` with the same reference.
 A superseded revision returns HTTP 410 with `draft_gone` so the phone can close

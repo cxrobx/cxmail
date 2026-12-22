@@ -246,6 +246,59 @@ final class CXMailTests: XCTestCase {
         XCTAssertEqual(store.composer?.id, original?.id)
         XCTAssertEqual(store.pendingDraftLink, linkID); XCTAssertNil(store.review)
     }
+    private let messageURL = URL(string: "cxmail://message/plan%2Bnotes%2F1%40mail.example.org?account=me%2Btag%40example.com&folder=%5BGmail%5D%2FAll%20Mail&uid=5")!
+    func testMessageLinkParsesTheMacsFormAndRejectsEverythingElse() throws {
+        let link = try XCTUnwrap(MessageLink.parse(messageURL))
+        XCTAssertEqual(link, MessageLink(kind: .message, messageID: "plan+notes/1@mail.example.org",
+                                         account: "me+tag@example.com", folder: "[Gmail]/All Mail", uid: 5))
+        XCTAssertEqual(link.query.map(\.name), ["kind", "id", "account", "folder", "uid"])
+        XCTAssertEqual(MessageLink.parse(URL(string: "cxmail://thread/x%40y.example")!),
+                       MessageLink(kind: .thread, messageID: "x@y.example"))
+        for uid in ["0", "99999999999", "12x"] {
+            XCTAssertEqual(MessageLink.parse(URL(string: "cxmail://message/x%40y?uid=\(uid)")!), MessageLink(kind: .message, messageID: "x@y"))
+        }
+        for bad in ["cxmail://message/", "cxmail://message/no-at-sign", "cxmail://message/a%40b/extra", "cxmail://messages/a%40b",
+                    "cxmail://message/12/\(String(repeating: "a", count: 64))", "cxmail://message/a%40b%0D%0Ax",
+                    "cxmail://message/\(String(repeating: "a", count: 1000))%40b", "https://message/a%40b",
+                    "cxmail://user@message/a%40b", "cxmail://draft/\(linkID)", "cxmail://inbox"] {
+            XCTAssertNil(MessageLink.parse(try XCTUnwrap(URL(string: bad), bad)), bad)
+        }
+    }
+    func testMessageLinkKeepsAnOpenComposerOnThisIPhoneAndOpensTheEmail() async throws {
+        let store = MailStore(api: api(), cache: cache())
+        store.newDraft()
+        store.composer?.subject = "Half written"; store.composer?.body = "Keep me"
+        let written = try XCTUnwrap(store.composer)
+        store.receiveMessageLink(try XCTUnwrap(MessageLink.parse(messageURL)))
+        await store.resolvePendingMessageLink()
+        XCTAssertNil(store.composer)
+        XCTAssertEqual(store.localDrafts.first { $0.id == written.id }?.body, "Keep me")
+        XCTAssertEqual(store.linkedMessage, MessageRef(account: "work", folder: "INBOX", uid: 10))
+        XCTAssertNil(store.pendingMessageLink); XCTAssertNil(store.review)
+    }
+    func testOfflineMessageLinkLeavesTheOpenComposerAloneAndCanBeRetried() async throws {
+        let store = MailStore(api: api(), cache: cache())
+        Fixtures.messageLinkUnavailable = true
+        defer { Fixtures.messageLinkUnavailable = false }
+        store.newDraft(); store.composer?.body = "Still writing"
+        let original = store.composer
+        store.receiveMessageLink(try XCTUnwrap(MessageLink.parse(messageURL)))
+        await store.resolvePendingMessageLink()
+        XCTAssertEqual(store.composer?.id, original?.id)
+        XCTAssertNotNil(store.messageLinkError); XCTAssertNil(store.linkedMessage)
+        Fixtures.messageLinkUnavailable = false
+        await store.resolvePendingMessageLink()
+        XCTAssertEqual(store.linkedMessage?.uid, 10); XCTAssertNil(store.pendingMessageLink)
+    }
+    func testTheLatestLinkWinsBetweenAnEmailAndADraft() async throws {
+        let store = MailStore(api: api(), cache: cache())
+        let link = try XCTUnwrap(MessageLink.parse(messageURL))
+        store.receiveMessageLink(link)
+        store.receiveDraftLink(URL(string: "cxmail://draft/\(linkID)")!)
+        XCTAssertNil(store.pendingMessageLink); XCTAssertEqual(store.pendingDraftLink, linkID)
+        store.receiveMessageLink(link)
+        XCTAssertNil(store.pendingDraftLink); XCTAssertEqual(store.pendingMessageLink, link)
+    }
     func testDraftLinkReplacesOpenChatAndAnotherReview() async {
         let store = MailStore(api: api(), cache: cache())
         store.review = MessageRef(account: "work", folder: "Drafts", uid: 99)

@@ -7,6 +7,7 @@ import UIKit
     static var draftLinkDelay: Duration = .zero
     static var draftLinkUnavailable = false
     static var draftLinkUID = 20
+    static var messageLinkUnavailable = false
     static var expireSearchCursor = false
     static var searchBusyCount = 0
     static var searchDelay: Duration = .zero
@@ -216,6 +217,9 @@ import UIKit
                 "uncited": false
             ]
         case "/api/folders": result = [["name": "Archive", "label": "Archive", "type": "archive"], ["name": "Projects", "label": "Projects", "type": "other"]]
+        case "/api/message-link":
+            if ProcessInfo.processInfo.arguments.contains("--message-link-unavailable") || messageLinkUnavailable { throw URLError(.notConnectedToInternet) }
+            result = MessageRef(account: "work", folder: "INBOX", uid: q["kind"] == "thread" ? 11 : 10).payload
         case "/api/draft-status", "/api/draft-link":
             let args = ProcessInfo.processInfo.arguments
             if let uid = Int(q["uid"] ?? "") {

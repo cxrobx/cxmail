@@ -835,6 +835,37 @@ def resolve_draft_link(conn, draft_id):
     return {"account": row["account_id"], "folder": row["folder_name"], "uid": row["current_uid"]}
 
 
+def resolve_message_link(conn, kind, message_id, account=None, folder=None, uid=None):
+    """Where a cxmail://message/... or cxmail://thread/... link points on this mini.
+
+    Mirrors db/message_links.rs, the Mac app's resolver (change both). The
+    Message-ID is the key, bound in both stored spellings so its index carries
+    the query. Account address, folder and UID only pick the copy and never
+    filter. A thread link opens the newest member, drafts last.
+    """
+    bare = message_id.strip()
+    if bare.startswith("<") and bare.endswith(">"):
+        bare = bare[1:-1]
+    if (kind not in ("message", "thread") or "@" not in bare or len(bare.encode("utf-8", "replace")) > 998
+            or any(ch in "<>" or ch.isspace() or not ch.isprintable() for ch in bare)):
+        raise ValueError("invalid message link")
+    rank = ("(SELECT COALESCE(MAX(CASE rf.folder_type WHEN 'archive' THEN 2 WHEN 'drafts' THEN 1 ELSE 0 END), 0) "
+            "FROM folders rf WHERE rf.account_id=m.account_id AND rf.name=m.folder_name)")
+    row = conn.execute(
+        "SELECT m.account_id,m.folder_name,m.uid,m.thread_root_id FROM messages m "
+        "JOIN accounts a ON a.id=m.account_id AND a.is_active=1 WHERE m.message_id IN (?,?) "
+        "ORDER BY (? IS NOT NULL AND lower(a.email)=lower(?)) DESC, COALESCE(m.folder_name=? AND m.uid=?, 0) DESC, "
+        "(m.folder_name=?) DESC, " + rank + ", datetime(m.date) DESC LIMIT 1",
+        ("<" + bare + ">", bare, account, account, folder, uid, folder)).fetchone()
+    if row and kind == "thread" and row["thread_root_id"]:
+        row = conn.execute(
+            "SELECT m.account_id,m.folder_name,m.uid FROM messages m WHERE m.account_id=? AND m.thread_root_id=? "
+            "ORDER BY EXISTS (SELECT 1 FROM folders df WHERE df.account_id=m.account_id AND df.name=m.folder_name "
+            "AND df.folder_type='drafts'), datetime(m.date) DESC, " + rank + " LIMIT 1",
+            (row["account_id"], row["thread_root_id"])).fetchone()
+    return {"account": row["account_id"], "folder": row["folder_name"], "uid": row["uid"]} if row else None
+
+
 def draft_id_of(conn, ref):
     """The draft_id whose current revision is `ref`, or None while indexing lags."""
     row = conn.execute(
@@ -2119,6 +2150,16 @@ class Handler(BaseHTTPRequestHandler):
                 if location is None:
                     # This is NOT a typed draft_gone: local indexing can lag.
                     return self._err(404, "Draft is not available here yet. Try again after CXMail syncs, or check Drafts.")
+                return self._send(200, location)
+            if url.path == "/api/message-link":
+                # Hints are optional: a malformed UID is dropped, never an error.
+                uid = q.get("uid", "")
+                uid = int(uid) if uid.isascii() and uid.isdigit() and len(uid) <= 10 else None
+                with db() as c:
+                    location = resolve_message_link(
+                        c, q.get("kind", ""), q.get("id", ""), q.get("account"), q.get("folder"), uid)
+                if location is None:
+                    return self._err(404, "This email isn’t on the mini yet, or it was deleted. Try again after CXMail syncs.")
                 return self._send(200, location)
             if url.path == "/api/drafts":
                 with db() as c:

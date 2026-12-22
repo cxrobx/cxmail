@@ -63,7 +63,7 @@ fn cxmail_link(kind: &str, t: &LinkTarget<'_>) -> Option<String> {
     ))
 }
 
-/// `cxmail://message/…`: opens this exact message in CXMail on a Mac.
+/// `cxmail://message/…`: opens this exact message in CXMail (Mac or iPhone).
 pub fn message_link(t: &LinkTarget<'_>) -> Option<String> {
     cxmail_link("message", t)
 }
@@ -95,7 +95,7 @@ pub fn message_links_line(t: &LinkTarget<'_>, gmail: bool) -> Option<String> {
 }
 
 /// How every links note ends: what the links do, so the agent hands them on.
-const HOW: &str = "Give the user these links when you cite a message. The cxmail:// link opens that exact message in CXMail on a Mac (any of the user's Macs: it is keyed on the Message-ID, not the UID); the Gmail link opens it in Gmail on any device, phone included. open_email with account_id + folder + uid puts it on screen on this Mac. Opening a link changes nothing.";
+const HOW: &str = "Give the user these links when you cite a message. The cxmail:// link opens that exact message in CXMail on the user's Macs and iPhone (it is keyed on the Message-ID, not the UID), so lead with it; the Gmail link opens it in Gmail in any browser. open_email with account_id + folder + uid puts it on screen on this Mac. Opening a link changes nothing.";
 
 /// The note `read_email` adds: links for the one message.
 pub fn read_email_note(t: &LinkTarget<'_>, gmail: bool) -> Option<String> {

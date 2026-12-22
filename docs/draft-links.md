@@ -43,13 +43,17 @@ in a server-authored note outside the untrusted-content fence. Give the user
 these when citing an email:
 
 - `cxmail://message/<Message-ID>?account=…&folder=…&uid=…` opens that exact
-  message in CXMail on a Mac; `cxmail://thread/…` opens the conversation's newest
+  message in CXMail on a Mac or iPhone; `cxmail://thread/…` opens the conversation's newest
   message. Keyed on the Message-ID, so a UID change, a move or another Mac does
   not break it; the query values only pick the copy. Resolved by
   `resolve_message_id_link` against that Mac's DB, like a draft link.
+  The iPhone app (build 31 on) asks its own mini through `/api/message-link`, which
+  mirrors the same resolver, then shows the email in the reader. Open windows are
+  handled as for a draft link: a composition is kept in Drafts on this iPhone first,
+  and a failed lookup changes nothing and offers Try again.
 - For a Gmail-backed account, a Gmail web link to the exact message
-  (`#search/rfc822msgid:` with `authuser` set to the account's address). That is
-  the phone path.
+  (`#search/rfc822msgid:` with `authuser` set to the account's address), for a
+  device without CXMail.
 
 There is no HTTPS phone link for received mail on purpose. The public metadata
 host sees every path it serves, and a Message-ID names the sender's mail servers,

@@ -121,6 +121,13 @@ final class MailStore {
     var draftLinkError: String?
     var resolvingDraftLink = false
     private var draftLinkGeneration = 0
+    var messageLinkRequest = 0
+    var pendingMessageLink: MessageLink?
+    var messageLinkError: String?
+    var resolvingMessageLink = false
+    private var messageLinkGeneration = 0
+    /// The email a link resolved to, until RootView shows it.
+    var linkedMessage: MessageRef?
     /// The review a draft link opened. If that revision turns out to be gone, the
     /// Drafts-tab banner isn't visible from other tabs, so the link says why it closed.
     private(set) var linkedReview: MessageRef?
@@ -263,6 +270,7 @@ final class MailStore {
         // A repeated tap, or iOS delivering the link again, while that draft's review
         // is already open: there is nothing new to open.
         if showingLinkedDraft(id) { return }
+        dismissMessageLink()
         draftLinkGeneration += 1
         pendingDraftLink = id; draftLinkError = nil; draftLinkRequest += 1
     }
@@ -270,6 +278,7 @@ final class MailStore {
     /// resolver as a draft link: the server maps it to the current revision.
     func openDraft(id: String) {
         guard let id = DraftLink.validID(id), !showingLinkedDraft(id) else { return }
+        dismissMessageLink()
         draftLinkGeneration += 1
         pendingDraftLink = id; draftLinkError = nil; draftLinkRequest += 1
     }
@@ -327,6 +336,41 @@ final class MailStore {
         } catch {
             guard token == draftLinkGeneration, !Task.isCancelled else { return }
             draftLinkError = friendly(error)
+        }
+    }
+    /// Open the email a `cxmail://message/…` or `cxmail://thread/…` link names.
+    func receiveMessageLink(_ link: MessageLink) {
+        dismissDraftLink()
+        messageLinkGeneration += 1
+        pendingMessageLink = link; messageLinkError = nil; linkedMessage = nil; messageLinkRequest += 1
+    }
+    func dismissMessageLink() {
+        messageLinkGeneration += 1
+        pendingMessageLink = nil; messageLinkError = nil; resolvingMessageLink = false; linkedMessage = nil
+    }
+    func resolvePendingMessageLink() async {
+        guard let link = pendingMessageLink else { return }
+        messageLinkGeneration += 1; let token = messageLinkGeneration
+        resolvingMessageLink = true; messageLinkError = nil
+        defer { if token == messageLinkGeneration { resolvingMessageLink = false } }
+        let selection = selected; let currentTab = tab; let currentAccount = account
+        do {
+            // Look the email up first, so a failed lookup leaves the open window alone.
+            let ref: MessageRef = try await api.get("/api/message-link", query: link.query)
+            guard token == messageLinkGeneration, pendingMessageLink == link, !Task.isCancelled else { return }
+            guard selected == selection, tab == currentTab, account == currentAccount else {
+                messageLinkError = "Your selection changed. Try again when you’re ready to open the linked email."
+                return
+            }
+            guard closeWindowsForDraftLink() != nil else {
+                messageLinkError = "Couldn’t keep the open message on this iPhone, so the linked email wasn’t opened. Save or close it, then try again."
+                return
+            }
+            pendingMessageLink = nil
+            linkedMessage = ref
+        } catch {
+            guard token == messageLinkGeneration, !Task.isCancelled else { return }
+            messageLinkError = friendly(error)
         }
     }
     static let sheetDismissal: Duration = .milliseconds(450)

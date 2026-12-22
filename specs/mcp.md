@@ -116,8 +116,10 @@ Message links (read_email, read_thread, search_emails):
   - The Message-ID is sender-written: it reaches the note only percent-encoded
     (every byte outside RFC 3986 unreserved). Unparseable or > 255-byte IDs get
     no link. Built in `mcp/message_links.rs`.
-  - No phone HTTPS link: the public link host would see the Message-ID. The
-    Gmail link is the phone path for Gmail accounts.
+  - On iPhone the same `cxmail://` link opens the app (iOS build 31 on), resolved
+    by Remote's `/api/message-link` (`resolve_message_link` in `remote/server.py`,
+    a mirror of `db::message_links`; change both). No HTTPS link: the public link
+    host would see the Message-ID.
 
 list_folders(account_id?: string) → Folder[]
   - Returns folder hierarchy with unread counts

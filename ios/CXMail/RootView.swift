@@ -57,6 +57,18 @@ struct RootView: View {
                     }
                 }.padding().frame(maxWidth: .infinity, alignment: .leading).background(.regularMaterial)
             }
+            if store.pendingMessageLink != nil {
+                VStack(alignment: .leading, spacing: 8) {
+                    if store.resolvingMessageLink { ProgressView("Opening linked email…") }
+                    else {
+                        Text(store.messageLinkError ?? "A linked email is ready to open.").font(.subheadline)
+                        HStack {
+                            Button("Try again") { Task { await store.resolvePendingMessageLink() } }.accessibilityIdentifier("retryMessageLink")
+                            Button("Dismiss") { store.dismissMessageLink() }.accessibilityIdentifier("dismissMessageLink")
+                        }.buttonStyle(.borderless)
+                    }
+                }.padding().frame(maxWidth: .infinity, alignment: .leading).background(.regularMaterial)
+            }
         }
         .task {
             #if DEBUG
@@ -151,6 +163,8 @@ struct RootView: View {
                 onClose: { store.chatPresented = false })
         }
         .task(id: store.draftLinkRequest) { await store.resolvePendingDraftLink() }
+        .task(id: store.messageLinkRequest) { await store.resolvePendingMessageLink() }
+        .onChange(of: store.linkedMessage) { _, ref in if let ref { showLinkedMessage(ref) } }
         .onContinueUserActivity(NSUserActivityTypeBrowsingWeb) { activity in
             if let url = activity.webpageURL, url.scheme == "https" { openURL(url) }
         }
@@ -175,7 +189,7 @@ struct RootView: View {
 
     private func openPlan(_ link: CampaignPlanLink) {
         guard store.composer == nil, store.review == nil, !store.chatPresented,
-              !settings, !proposals.presented, !campaigns.presented, !store.resolvingDraftLink,
+              !settings, !proposals.presented, !campaigns.presented, !store.resolvingDraftLink, !store.resolvingMessageLink,
               store.sessionPromptRef == nil else {
             pendingPlan = link
             return
@@ -236,6 +250,14 @@ struct RootView: View {
         }
     }
 
+    /// The email a link resolved to, in the current tab's reader. The Drafts tab
+    /// opens its selection for sending, so the email shows in the Inbox instead.
+    private func showLinkedMessage(_ ref: MessageRef) {
+        store.linkedMessage = nil
+        if store.tab == .drafts { quickActionSelection = ref; store.tab = .inbox }
+        store.selected = ref
+    }
+
     private func openURL(_ url: URL) {
         guard !campaigns.mutating else { return }
         store.showNeedsSettings = false
@@ -244,6 +266,14 @@ struct RootView: View {
             planLink = nil
             settings = false
             store.receiveDraftLink(url)
+            return
+        }
+        if let link = MessageLink.parse(url) {
+            planLink = nil
+            settings = false
+            if !proposals.mutating { proposals.presented = false }
+            campaigns.presented = false
+            store.receiveMessageLink(link)
             return
         }
         guard url.scheme == "cxmail" else { return }

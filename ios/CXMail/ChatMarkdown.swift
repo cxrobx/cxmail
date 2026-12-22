@@ -70,7 +70,9 @@ struct ChatMarkdown: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .environment(\.openURL, OpenURLAction { url in
-            ["https", "http", "mailto"].contains(url.scheme?.lowercased() ?? "") ? .systemAction : .discarded
+            // Chat cites emails with CXMail's own message links; no other custom scheme opens.
+            ["https", "http", "mailto"].contains(url.scheme?.lowercased() ?? "") || MessageLink.parse(url) != nil
+                ? .systemAction : .discarded
         })
     }
     private func inline(_ text: String) -> Text {

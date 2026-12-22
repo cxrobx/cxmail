@@ -75,6 +75,44 @@ final class DraftLinkUITests: XCTestCase {
         XCTAssertTrue(app.buttons["sendReviewedDraft"].waitForExistence(timeout: 10))
         XCTAssertFalse(app.buttons["retryDraftLink"].waitForExistence(timeout: 3))
     }
+    private let messageLink = "cxmail://message/plan%40mail.example.org?account=me%40example.com&folder=INBOX&uid=10"
+    func testColdLaunchMessageLinkOpensTheEmail() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--uitesting", "--reset", "--open-url", messageLink]
+        app.launch()
+        XCTAssertTrue(app.webViews.staticTexts["Hi Chris,"].waitForExistence(timeout: 15))
+        XCTAssertFalse(app.buttons["sendReviewedDraft"].exists, "An email opens in the reader, never in send review")
+        XCTAssertFalse(app.buttons["retryMessageLink"].exists)
+        let shot = XCTAttachment(screenshot: app.screenshot()); shot.name = "Linked email"; shot.lifetime = .keepAlways; add(shot)
+    }
+    func testOperatingSystemOpensMessageLinkOverAComposerFromTheDraftsTab() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--uitesting", "--reset"]
+        app.launch()
+        let tabs = app.buttons.matching(identifier: "Drafts")
+        XCTAssertTrue(tabs.firstMatch.waitForExistence(timeout: 10))
+        if tabs.count == 2 { tabs.firstMatch.buttons["Drafts"].tap() } else { tabs.firstMatch.tap() }
+        if !app.buttons["compose"].waitForExistence(timeout: 4), app.buttons["showInbox"].exists { app.buttons["showInbox"].tap() }
+        app.buttons["compose"].tap()
+        let body = app.textViews["composeBody"]
+        XCTAssertTrue(body.waitForExistence(timeout: 5))
+        body.tap(); body.typeText("Half written")
+        XCUIDevice.shared.system.open(URL(string: messageLink)!)
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 10))
+        XCTAssertTrue(app.webViews.staticTexts["Hi Chris,"].waitForExistence(timeout: 15))
+        XCTAssertFalse(body.exists, "The linked email replaces the composer")
+        XCTAssertFalse(app.buttons["sendReviewedDraft"].exists, "The Drafts tab must not open the email for sending")
+        let shot = XCTAttachment(screenshot: app.screenshot()); shot.name = "Linked email over composer"; shot.lifetime = .keepAlways; add(shot)
+    }
+    func testOfflineMessageLinkOffersRetryAndDismissal() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--uitesting", "--reset", "--message-link-unavailable", "--open-url", messageLink]
+        app.launch()
+        XCTAssertTrue(app.buttons["retryMessageLink"].waitForExistence(timeout: 15))
+        app.buttons["dismissMessageLink"].tap()
+        XCTAssertTrue(app.buttons["retryMessageLink"].waitForNonExistence(timeout: 5))
+    }
     func testOfflineLinkOffersRetryAndDismissal() {
         let app = XCUIApplication()
         app.launchArguments = ["--uitesting", "--reset", "--draft-link-unavailable", "--draft-link", "cxmail://draft/\(id)"]

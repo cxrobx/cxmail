@@ -20,6 +20,7 @@ import unittest
 from unittest.mock import patch
 import subprocess
 import urllib.error
+import urllib.parse
 import urllib.request
 import datetime as dt
 from concurrent.futures import ThreadPoolExecutor
@@ -491,6 +492,46 @@ class Api(unittest.TestCase):
         finally:
             with sqlite3.connect(FIXTURE) as c:
                 c.execute("DELETE FROM drafts WHERE draft_id=?", (draft_id,))
+
+    def message_link(self, **q):
+        status, _, body = self.req("/api/message-link?" + urllib.parse.urlencode(q))
+        return status, json.loads(body)
+
+    def test_message_link_finds_the_cited_copy_and_hints_never_filter(self):
+        inbox = {"account": "a1", "folder": "INBOX", "uid": 10}
+        # No hints: INBOX beats Gmail's All Mail mirror of the same message.
+        self.assertEqual(self.message_link(kind="message", id="m1@x"), (200, inbox))
+        self.assertEqual(self.message_link(kind="message", id="<m1@x>"), (200, inbox))
+        self.assertEqual(self.message_link(kind="message", id="m1@x", folder="[Gmail]/All Mail")[1]["folder"], "[Gmail]/All Mail")
+        # A stale UID, renamed folder, unknown account or junk UID still finds it.
+        for uid in ["999", "junk", "", "\u0661", "9" * 40]:
+            self.assertEqual(self.message_link(kind="message", id="m1@x", account="gone@example.com", folder="Old", uid=uid), (200, inbox))
+        # An account hidden from the combined inbox is still reachable by link.
+        self.assertEqual(self.message_link(kind="message", id="h1@x"), (200, {"account": "a2", "folder": "INBOX", "uid": 1}))
+
+    def test_thread_link_opens_the_newest_message_not_a_draft(self):
+        # From the oldest member; the thread's newest row is an unsent draft.
+        self.assertEqual(self.message_link(kind="thread", id="m0@x"), (200, {"account": "a1", "folder": "INBOX", "uid": 10}))
+        # No thread root: the message itself.
+        self.assertEqual(self.message_link(kind="thread", id="m2@x")[1]["uid"], 11)
+
+    def test_message_link_auth_validation_and_missing(self):
+        calls = len(self.calls)
+        for login in [None, "stranger@example.com"]:
+            self.assertEqual(self.req("/api/message-link?kind=message&id=m1%40x", login=login)[0], 403)
+        for q in [dict(kind="message", id=""), dict(kind="message", id="no-at-sign"), dict(kind="draft", id="m1@x"),
+                  dict(id="m1@x"), dict(kind="message", id="a@b c"), dict(kind="message", id="a@b\r\nx"),
+                  dict(kind="message", id="a" * 998 + "@x")]:
+            self.assertEqual(self.message_link(**q)[0], 400, q)
+        self.assertEqual(self.message_link(kind="message", id="nowhere@x")[0], 404)
+        with sqlite3.connect(FIXTURE) as c:
+            c.execute("UPDATE accounts SET is_active=0 WHERE id='a2'")
+        try:
+            self.assertEqual(self.message_link(kind="message", id="h1@x")[0], 404, "A removed account opens nothing")
+        finally:
+            with sqlite3.connect(FIXTURE) as c:
+                c.execute("UPDATE accounts SET is_active=1 WHERE id='a2'")
+        self.assertEqual(calls, len(self.calls), "Opening a link cannot invoke a mutation")
 
     def test_draft_link_auth_validation_and_missing_index_do_not_send_or_evict(self):
         calls = len(self.calls)
