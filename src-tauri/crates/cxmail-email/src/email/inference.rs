@@ -1,7 +1,8 @@
 use crate::error::AppError;
 use crate::keychain;
 use serde::{Deserialize, Serialize};
-use std::time::Duration;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 use url::{Host, Url};
 
 const PROVIDER_KEY: &str = "ai:provider";
@@ -13,7 +14,15 @@ const ANTHROPIC_KEY: &str = "ai:anthropic:key";
 const COMPATIBLE_KEY: &str = "ai:compatible:key";
 
 const DEFAULT_OPENAI_MODEL: &str = "gpt-6-luna";
-const DEFAULT_ANTHROPIC_MODEL: &str = "claude-sonnet-5-5";
+/// A family name, not a versioned id: `resolved_model` turns it into the newest
+/// Sonnet when a call is made, so a release needs no change here.
+const DEFAULT_ANTHROPIC_MODEL: &str = "sonnet";
+/// The Anthropic families that can be named without a version.
+const ANTHROPIC_FAMILIES: &[&str] = &["opus", "sonnet", "haiku"];
+/// How long a resolved family name is reused before the model list is read again.
+const FAMILY_TTL: Duration = Duration::from_secs(6 * 60 * 60);
+/// Earlier Anthropic default, read as "use the current default" (see `resolve_model`).
+const LEGACY_ANTHROPIC_MODEL: &str = "claude-sonnet-5-5"; // model-pin-ok: migration input
 const DEFAULT_COMPATIBLE_MODEL: &str = "qwen3.5:4b";
 /// Earlier Compatible defaults, read as "use the current default" (see `resolve_model`).
 const LEGACY_COMPATIBLE_MODELS: &[&str] = &["llama3.2", "llama3.2:latest"];
@@ -230,6 +239,51 @@ impl InferenceClient {
         })
     }
 
+    /// The model id to send. `opus`, `sonnet` and `haiku` become the newest
+    /// model of that family; everything else is sent as written.
+    ///
+    /// The Messages API takes no unversioned names, so the family is looked up
+    /// in the provider's own model list and remembered for `FAMILY_TTL`. If the
+    /// list can't be read this is an error, not a guess at a version.
+    pub async fn resolved_model(&self) -> Result<String, AppError> {
+        static RESOLVED: Mutex<Vec<(String, String, String, Instant)>> = Mutex::new(Vec::new());
+        let family = self.model.trim().to_ascii_lowercase();
+        if self.provider != ProviderKind::Anthropic || !ANTHROPIC_FAMILIES.contains(&family.as_str()) {
+            return Ok(self.model.clone());
+        }
+        let remembered = RESOLVED.lock().unwrap_or_else(|e| e.into_inner()).iter()
+            .find(|(url, f, _, at)| *url == self.base_url && *f == family && at.elapsed() < FAMILY_TTL)
+            .map(|(_, _, id, _)| id.clone());
+        if let Some(id) = remembered {
+            return Ok(id);
+        }
+        let response = self
+            .http
+            .get(format!("{}/models?limit=1000", self.base_url))
+            .header("x-api-key", self.api_key.as_deref().unwrap_or_default())
+            .header("anthropic-version", "2023-06-01")
+            .send()
+            .await
+            .map_err(|e| AppError::AiService(format!("Could not look up the newest {family} model: {e}")))?;
+        let status = response.status();
+        let value: serde_json::Value = response
+            .json()
+            .await
+            .map_err(|e| AppError::AiService(format!("Failed to parse the model list: {e}")))?;
+        if !status.is_success() {
+            return Err(provider_http_error(self.provider, status, &value));
+        }
+        let id = newest_in_family(&value, &family).ok_or_else(|| {
+            AppError::AiService(format!(
+                "The provider lists no {family} model. Enter a full model id in AI settings."
+            ))
+        })?;
+        let mut cache = RESOLVED.lock().unwrap_or_else(|e| e.into_inner());
+        cache.retain(|(url, f, _, _)| !(*url == self.base_url && *f == family));
+        cache.push((self.base_url.clone(), family, id.clone(), Instant::now()));
+        Ok(id)
+    }
+
     /// One Anthropic Messages call with NO tools whose reply is constrained to
     /// `schema` (structured outputs), returned as the parsed JSON object. A
     /// refusal or anything that does not parse is an error, never a default.
@@ -246,7 +300,8 @@ impl InferenceClient {
                 provider_label(self.provider)
             )));
         }
-        let body = anthropic_json_body(&self.model, system_prompt, user_prompt, schema, max_tokens);
+        let model = self.resolved_model().await?;
+        let body = anthropic_json_body(&model, system_prompt, user_prompt, schema, max_tokens);
         let response = self
             .http
             .post(format!("{}/messages", self.base_url))
@@ -416,7 +471,7 @@ impl InferenceClient {
                     text,
                     input_tokens: 0,
                     output_tokens: 0,
-                    model: model.to_string(),
+                    model: self.resolved_model().await?,
                 })
             }
             ProviderKind::Openai | ProviderKind::Compatible => {
@@ -537,8 +592,9 @@ impl InferenceClient {
         max_tokens: u32,
         temperature: f32,
     ) -> Result<String, AppError> {
+        let model = self.resolved_model().await?;
         let body = anthropic_body(
-            &self.model,
+            &model,
             system_prompt,
             user_prompt,
             max_tokens,
@@ -575,6 +631,22 @@ impl InferenceClient {
             .map(str::to_string)
             .ok_or_else(|| AppError::AiService("No text response from model".to_string()))
     }
+}
+
+/// The most recently released `claude-<family>-<version>` in a `/models` reply.
+/// Only plain versioned ids count, so a preview or variant is never picked.
+fn newest_in_family(list: &serde_json::Value, family: &str) -> Option<String> {
+    let prefix = format!("claude-{family}-");
+    list["data"]
+        .as_array()?
+        .iter()
+        .filter_map(|m| Some((m["created_at"].as_str()?, m["id"].as_str()?)))
+        .filter(|(_, id)| {
+            id.strip_prefix(&prefix)
+                .is_some_and(|v| !v.is_empty() && v.chars().all(|c| c.is_ascii_digit() || c == '-'))
+        })
+        .max()
+        .map(|(_, id)| id.to_string())
 }
 
 fn anthropic_body(
@@ -682,13 +754,13 @@ pub fn current_model_id(model: &str) -> String {
         }
         return "gpt-6.2-sol".into();
     }
-    for (family, current) in [
-        ("claude-haiku-", "claude-haiku-5-5"),
-        ("claude-sonnet-", "claude-sonnet-5-5"),
-        ("claude-opus-", "claude-opus-5-5"),
-    ] {
-        if m.starts_with(family) && !m.starts_with(current) && !m.starts_with(&format!("{family}5")) {
-            return current.into();
+    // Claude generations before 5 are retired: use the family's newest instead.
+    for family in ANTHROPIC_FAMILIES {
+        let major = m
+            .strip_prefix(&format!("claude-{family}-"))
+            .and_then(|v| v.split('-').next()?.parse::<u32>().ok());
+        if major.is_some_and(|n| n < 5) {
+            return (*family).into();
         }
     }
     m.to_string()
@@ -792,8 +864,11 @@ fn resolve_model(provider: ProviderKind, stored: Option<String>) -> String {
     stored
         .filter(|value| !value.trim().is_empty())
         .filter(|value| {
-            provider != ProviderKind::Compatible
-                || !LEGACY_COMPATIBLE_MODELS.contains(&value.trim())
+            match provider {
+                ProviderKind::Compatible => !LEGACY_COMPATIBLE_MODELS.contains(&value.trim()),
+                ProviderKind::Anthropic => value.trim() != LEGACY_ANTHROPIC_MODEL,
+                ProviderKind::Openai => true,
+            }
         })
         .map(|value| current_model_id(&value))
         .unwrap_or_else(|| provider.default_model().to_string())
@@ -1070,6 +1145,37 @@ mod tests {
     }
 
     #[test]
+    fn a_family_name_becomes_its_newest_plain_release() {
+        let list = serde_json::json!({"data": [
+            {"id": "claude-opus-5-6", "created_at": "2026-12-18T00:00:00Z"},
+            {"id": "claude-opus-5-10", "created_at": "2027-02-01T00:00:00Z"},
+            {"id": "claude-opus-6-preview", "created_at": "2027-03-01T00:00:00Z"},
+            {"id": "claude-sonnet-5-6", "created_at": "2026-12-18T00:00:00Z"},
+            {"id": "claude-haiku-4-5-20251001", "created_at": "2025-10-01T00:00:00Z"}
+        ]});
+        assert_eq!(newest_in_family(&list, "opus").as_deref(), Some("claude-opus-5-10"));
+        assert_eq!(newest_in_family(&list, "sonnet").as_deref(), Some("claude-sonnet-5-6"));
+        assert_eq!(newest_in_family(&list, "haiku").as_deref(), Some("claude-haiku-4-5-20251001"));
+        assert_eq!(newest_in_family(&serde_json::json!({"data": []}), "opus"), None);
+        assert_eq!(newest_in_family(&serde_json::json!({"error": "no"}), "opus"), None);
+    }
+
+    /// Reads the real model list and makes one tiny call per family:
+    /// `secret run -k CXMAIL_ANTHROPIC_API_KEY -- cargo test -p cxmail-email live_family -- --ignored --nocapture`
+    #[tokio::test]
+    #[ignore = "network and an API key"]
+    async fn live_family_names_answer() {
+        let key = std::env::var(ANTHROPIC_KEY_ENV).expect("key");
+        for family in ANTHROPIC_FAMILIES {
+            let client = InferenceClient::anthropic_with_key(key.clone(), family).unwrap();
+            let id = client.resolved_model().await.unwrap();
+            assert!(id.starts_with(&format!("claude-{family}-")), "{id}");
+            let text = client.complete("Reply with one word.", "Say ok", 200, 0.0).await.unwrap();
+            println!("{family} -> {id}: {text}");
+        }
+    }
+
+    #[test]
     fn saved_retired_models_move_to_their_current_tier() {
         let saved = |v: &str| Some(v.to_string());
         assert_eq!(resolve_model(ProviderKind::Openai, saved("gpt-5.4-mini")), "gpt-6-luna"); // model-pin-ok: migration input
@@ -1077,7 +1183,10 @@ mod tests {
         assert_eq!(resolve_model(ProviderKind::Openai, saved("gpt-5.4")), "gpt-6.2-sol"); // model-pin-ok: migration input
         assert_eq!(resolve_model(ProviderKind::Openai, saved("gpt-6.1-terra")), "gpt-6.1-terra");
         assert_eq!(resolve_model(ProviderKind::Anthropic, saved("claude-sonnet-5")), "claude-sonnet-5"); // still served; kept as chosen
-        assert_eq!(resolve_model(ProviderKind::Anthropic, saved("claude-opus-4-8")), "claude-opus-5-5"); // model-pin-ok: migration input
+        assert_eq!(resolve_model(ProviderKind::Anthropic, saved("claude-opus-4-8")), "opus"); // model-pin-ok: migration input
+        assert_eq!(resolve_model(ProviderKind::Anthropic, saved("claude-sonnet-5-5")), "sonnet"); // model-pin-ok: the old default
+        assert_eq!(resolve_model(ProviderKind::Anthropic, saved("claude-opus-5-6")), "claude-opus-5-6"); // chosen on purpose
+        assert_eq!(resolve_model(ProviderKind::Anthropic, None), "sonnet");
         assert_eq!(resolve_model(ProviderKind::Anthropic, saved("claude-haiku-5-5")), "claude-haiku-5-5");
         assert_eq!(resolve_model(ProviderKind::Anthropic, saved("claude-fable-5-2")), "claude-fable-5-2");
         assert_eq!(current_model_id("decisions"), "decisions");

@@ -118,7 +118,9 @@ pub fn head_and_tail(body: &str) -> std::borrow::Cow<'_, str> {
 /// constrained to three numbers. Its probabilities are self-reported, not
 /// calibrated like Decisions', so they share the thresholds only until a
 /// `--risk-eval` run says otherwise.
-pub const FALLBACK_MODEL: &str = "claude-haiku-5-5";
+///
+/// A family name, sent as the newest Haiku (`InferenceClient::resolved_model`).
+pub const FALLBACK_MODEL: &str = "haiku";
 
 fn fallback_system() -> String {
     let mut s = String::from(PREAMBLE);

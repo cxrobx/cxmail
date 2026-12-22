@@ -9020,18 +9020,19 @@ async fn risk_model_step(mut prep: RiskPrep) -> RiskPrep {
             Err(d) => {
                 let fallback = match InferenceClient::anthropic_from_store(risk_model::FALLBACK_MODEL) {
                     Ok(c) => match tokio::time::timeout(Duration::from_secs(20), risk_model::judge_fallback(&c, safe, &prep.context)).await {
-                        Ok(Ok(v)) => Ok(v),
+                        // The exact model that answered, already looked up by the call.
+                        Ok(Ok(v)) => Ok((v, c.resolved_model().await.unwrap_or_else(|_| risk_model::FALLBACK_MODEL.into()))),
                         Ok(Err(_)) => Err("provider unavailable or invalid response".to_string()),
                         Err(_) => Err("timed out".to_string()),
                     },
                     Err(_) => Err("provider unavailable or invalid response".to_string()),
                 };
                 match fallback {
-                    Ok(v) => ModelState::Judged(
+                    Ok((v, model)) => ModelState::Judged(
                         v.p_phishing,
                         v.p_ai_instructions,
                         v.p_impersonation,
-                        format!("anthropic:{}", risk_model::FALLBACK_MODEL),
+                        format!("anthropic:{model}"),
                     ),
                     Err(h) => ModelState::Unrated(format!("Decisions: {d}; Haiku: {h}")),
                 }
