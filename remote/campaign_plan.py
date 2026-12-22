@@ -99,6 +99,10 @@ def review(conn, query, *, changes=False):
     stored = None
     if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='campaign_experiments'").fetchone():
         stored = conn.execute("SELECT plan FROM campaign_experiments WHERE campaign_id=?", (cid,)).fetchone()
+    if changes and not stored:
+        # The phone opens the ordinary campaign screen when no plan is usable.
+        # An outdated file must not leave a campaign link with nowhere to go.
+        stale = missing
     if changes and stored:
         # A previously applied experiment belongs on its progress screen, even
         # after all deliveries finish or the source file has been removed.

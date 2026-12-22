@@ -1951,6 +1951,13 @@ class Api(unittest.TestCase):
                 write(plan)
                 os.utime(path, (1, 1))
                 self.assertEqual(self.req(url)[0], 409)
+                # A campaign edited after its plan was prepared. The link gets the
+                # exact answer that opens the ordinary screen; writes still refuse.
+                code, _, data = self.req(change_url)
+                self.assertEqual((code, json.loads(data)["error"]),
+                                 (404, "No prepared plan is available for this campaign."))
+                self.assertEqual(self.req(stage, body)[0], 409)
+                self.assertEqual(self.req(approve, reviewed)[0], 409)
                 write(plan)
                 c.execute("INSERT INTO campaign_sends VALUES (?, 7, 'sending', 1, NULL, NULL)", (cid,))
                 c.commit()
