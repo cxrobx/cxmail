@@ -102,6 +102,33 @@ read_thread(message_id: string) → MessageDetail[]
   - Each line carries Folder + UID + Message-ID (UIDs are folder-scoped, so the
     folder is required to address a message)
 
+Short IDs (`cx-7k3qf2a`, gotcha #73):
+  - `id` replaces account_id + folder + uid in: read_email, read_thread,
+    resolve_project_repo, open_email, read_email_source, preview_email_html,
+    list_attachments, read_attachment_text, download_attachment, flag_email,
+    archive_email, move_email, delete_email, set_agent_mode_thread.
+    `reply_to_id` replaces reply_to_folder + reply_to_uid in compose_draft and
+    edit_draft. `account_id` (id or address) may be added to settle a clash.
+  - search_emails, read_thread and read_email print the code of every message;
+    a code as the search query finds that message.
+  - A pasted Copy ID line works: text after the code is ignored.
+  - Missing → the running app syncs and the tool looks again (`fetch-missing`
+    over the bridge). Still missing → error saying what was checked.
+  - Clash → error listing each match by account, folder, uid and date, and
+    matches that have left this Mac. Tools that change mail, and replies, also
+    refuse when copies are in two accounts and none was named.
+  - The Message-ID is checked on the server, on the session that acts. If the
+    server can't be reached, a stored email can still be read but not changed.
+  - Found by a fetch that didn't reach every account → read, but not changed or
+    replied to until the rest were checked or `account_id` is given.
+  - edit_draft always needs `account_id`: it says which draft.
+  - `delete_email` with permanent=true expunges only that UID, or refuses on a
+    server that can't.
+  - Not accepted: open_draft, propose_scheduled_send, send_email,
+    bulk_delete_emails.
+  - `mcp/codes.rs` rewrites the arguments before the tool runs, so handlers and
+    their parameter structs only ever see account_id + folder + uid.
+
 Message links (read_email, read_thread, search_emails):
   - Each result ends with a server-authored note (`untrusted::server_note`,
     outside the fence) of links per message, keyed by Folder + UID:

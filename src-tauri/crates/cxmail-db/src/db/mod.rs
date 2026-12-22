@@ -29,6 +29,7 @@ pub mod scheduled;
 pub mod schema;
 pub mod search;
 pub mod send_proposals;
+pub mod short_ids;
 pub mod signatures;
 pub mod snoozed;
 pub mod sync_state;

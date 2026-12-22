@@ -15,10 +15,10 @@ use std::time::Duration;
 
 use tauri::{AppHandle, State};
 
-use super::claude_handoff::{herdr_host, shell_quote};
+use super::claude_handoff::{herdr_host, host_account_note, shell_quote};
 use crate::db;
 use crate::db::claude_repos::ResolvedRepo;
-use crate::db::messages::MessageRow;
+use crate::email::email_id;
 use crate::error::AppError;
 use crate::{AppState, LockExt};
 
@@ -66,14 +66,15 @@ pub(crate) async fn open_email_in_t3(
     uid: u32,
 ) -> Result<T3Handoff, AppError> {
     let host = herdr_host(&app)?;
-    let (row, account, mapped) = {
+    let (row, id, account, mapped) = {
         let conn = state.db.safe_lock();
         let row = db::messages::get_by_uid(&conn, &account_id, &folder_name, uid)?
             .ok_or_else(|| AppError::NotFound(format!("Message uid {uid} not found in {folder_name}")))?;
+        let id = email_id::load(&conn, &account_id, &folder_name, uid)?;
         let account = db::accounts::get_by_id(&conn, &account_id)?
             .ok_or_else(|| AppError::NotFound("Account not found".into()))?;
         let repo = db::claude_repos::resolve_for_message(&conn, &account_id, &folder_name, uid)?;
-        (row, account, repo)
+        (row, id, account, repo)
     };
     // Locally a stale mapping is skipped; a host's disk isn't visible from
     // here, so there T3 itself says whether the project exists.
@@ -92,14 +93,9 @@ pub(crate) async fn open_email_in_t3(
     attempts.push((None, String::new()));
 
     for (repo, project_arg) in attempts {
-        let mut prompt = t3_prompt(&account_id, &folder_name, uid, &row, repo);
+        let mut prompt = t3_prompt(&id.reference, row.has_attachments, repo);
         if let Some(h) = &host {
-            prompt.push_str(&format!(
-                "\nThis session runs on {h}, not the Mac that opened it. CXMail numbers accounts \
-per Mac, so if account_id {account_id} isn't found here, call list_accounts, find {}, and use \
-that account's id with the same folder and uid.\n",
-                account.email
-            ));
+            prompt.push_str(&host_account_note(h, &id, &account_id, &account.email));
         }
         let host_for_run = host.clone();
         let title_for_run = title.clone();
@@ -283,63 +279,46 @@ fn portable_path(path: &str, home: Option<&Path>) -> String {
 }
 
 /// The phone's prompt (`server.py::claude_prompt`), opened from the Mac.
-fn t3_prompt(account_id: &str, folder: &str, uid: u32, row: &MessageRow, repo: Option<&ResolvedRepo>) -> String {
-    let mut lines = vec![
-        "I'm in a CXMail session scoped to one specific email, opened from CXMail on \
-my Mac. Help me think through it: summarize, draft replies, whatever I ask."
-            .to_string(),
-        String::new(),
-    ];
-    match repo {
-        Some(r) => lines.push(format!(
-            "You are in {} -- the repo CXMail maps this email to ({} {}). Its CLAUDE.md and code apply.",
+/// `reference` is `email_id::load`'s. Nothing a sender wrote goes in here.
+fn t3_prompt(reference: &str, has_attachments: bool, repo: Option<&ResolvedRepo>) -> String {
+    let mut lines = vec![reference.to_string(), String::new()];
+    lines.push(match repo {
+        Some(r) => format!(
+            "You are in {}, the repo CXMail maps this email to ({} {}). Its CLAUDE.md and code apply.",
             r.repo_path,
             r.scope.as_str(),
             r.source
-        )),
-        None => lines.push(
-            "CXMail has no repo mapped for this correspondent, so this started in the home folder. \
+        ),
+        None => "CXMail has no repo mapped for this correspondent, so this started in the home folder. \
 If it belongs to a project, ask me which."
-                .into(),
-        ),
-    }
-    lines.extend([
-        String::new(),
-        "Email reference:".into(),
-        format!("  account_id: {account_id}"),
-        format!("  folder:     {folder}"),
-        format!("  uid:        {uid}"),
-        format!("  subject:    {}", row.subject.as_deref().unwrap_or("")),
-        format!(
-            "  from:       {} <{}>",
-            row.from_name.as_deref().unwrap_or(""),
-            row.from_email.as_deref().unwrap_or("")
-        ),
-        String::new(),
-        "Use the `cxmail` MCP server (tool: read_email) with those account_id / folder / uid values \
-to load the full body before responding."
             .into(),
-    ]);
-    if row.has_attachments {
-        lines.extend([
-            String::new(),
-            "This email has attachments. If I ask about them, use the cxmail MCP's \
-list_attachments / download_attachment."
-                .into(),
-        ]);
+    });
+    if has_attachments {
+        lines.push("It has attachments: list_attachments and download_attachment if I ask about them.".into());
     }
-    lines.extend([
-        String::new(),
-        "Please do NOT take write actions (send_email, delete, move, flag, archive, compose_draft) \
-unless I explicitly ask for them."
-            .into(),
-    ]);
+    lines.extend([String::new(), super::claude_handoff::SESSION_RULE.to_string()]);
     lines.join("\n")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_prompt_leads_with_the_email_and_ends_with_the_rule() {
+        let repo = ResolvedRepo {
+            repo_path: "/Users/x/Projects/kestrel".into(),
+            scope: crate::db::claude_repos::RepoScope::Contact,
+            source: "kestrel.example".into(),
+        };
+        let prompt = t3_prompt("Email: cx-7k3qf2a", true, Some(&repo));
+        assert!(prompt.starts_with("Email: cx-7k3qf2a\n"), "{prompt}");
+        assert!(prompt.contains("/Users/x/Projects/kestrel") && prompt.contains("contact kestrel.example"), "{prompt}");
+        assert!(prompt.contains("list_attachments"), "{prompt}");
+        assert!(prompt.ends_with(super::super::claude_handoff::SESSION_RULE), "{prompt}");
+        let bare = t3_prompt("Email: cx-7k3qf2a", false, None);
+        assert!(!bare.contains("attachments") && bare.contains("ask me which"), "{bare}");
+    }
 
     #[test]
     fn parses_thread_environment_and_project() {

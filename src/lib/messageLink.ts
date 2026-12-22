@@ -1,5 +1,7 @@
 import { api } from "@/lib/tauri";
 import { useMailStore } from "@/stores/mailStore";
+import { useUIStore } from "@/stores/uiStore";
+import { lookUpOrFetch, notFoundMessage } from "@/lib/fetchMissing";
 
 /**
  * What a `cxmail://message/…` or `cxmail://thread/…` link names:
@@ -60,10 +62,6 @@ export function parseMessageLink(url: string): MessageLink | null {
   return link;
 }
 
-/** Attempts × interval for a message that has not synced into this Mac's DB yet. */
-const ATTEMPTS = 3;
-const RETRY_MS = 750;
-
 /** Put a message in the reading pane: its folder in the list, it selected. */
 export function showMessage(accountId: string, folder: string, uid: number): void {
   const mail = useMailStore.getState();
@@ -71,18 +69,44 @@ export function showMessage(accountId: string, folder: string, uid: number): voi
   mail.setSelectedMessage(uid, accountId, folder);
 }
 
+/** What the reader is looking at, to tell whether they moved on meanwhile. */
+function whereTheReaderIs(): string {
+  const m = useMailStore.getState();
+  return JSON.stringify([
+    m.selectedAccountId, m.selectedAccountGroup, m.selectedFolder, m.specialView, m.searchQuery,
+    m.selectedMessageUid, m.selectedMessageAccountId, m.selectedMessageFolder,
+  ]);
+}
+
+let latestLink = 0;
+
 /**
- * Resolve a message link against this Mac's DB and show it. Resolves true
- * when it was shown, false when the message isn't known here.
+ * Show the message a link names. One this Mac doesn't have yet is fetched
+ * first, which can take a while: if a newer link was clicked by then this one
+ * gives way, and if the reader opened something else it is offered, not forced
+ * on them. Resolves to null, or to the line saying why it couldn't be shown.
  */
-export async function openMessageLink(link: MessageLink): Promise<boolean> {
-  for (let attempt = 0; attempt < ATTEMPTS; attempt++) {
-    if (attempt > 0) await new Promise((r) => setTimeout(r, RETRY_MS));
-    const loc = await api.messages.resolveMessageIdLink(link);
-    if (loc) {
-      showMessage(loc.account_id, loc.folder, loc.uid);
-      return true;
-    }
+export async function openMessageLink(link: MessageLink): Promise<string | null> {
+  const { messageId, account, folder } = link;
+  const turn = ++latestLink;
+  const before = whereTheReaderIs();
+  const got = await lookUpOrFetch(
+    () => api.messages.resolveMessageIdLink(link),
+    { messageId, account, folder },
+    "email",
+  );
+  if (got.value === null) return notFoundMessage("email", got.outcome);
+  const { account_id, folder: foundIn, uid } = got.value;
+  const show = () => showMessage(account_id, foundIn, uid);
+  if (turn === latestLink && whereTheReaderIs() === before) {
+    show();
+  } else {
+    useUIStore.getState().addToast({
+      message: "The email from that link is here now",
+      type: "info",
+      duration: 10_000,
+      action: { label: "Open", onClick: show },
+    });
   }
-  return false;
+  return null;
 }

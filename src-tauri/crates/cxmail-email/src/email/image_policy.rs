@@ -440,6 +440,7 @@ pub async fn load(
         folder.to_string(),
         uid,
         bytes,
+        None,
     )
     .await
     .map_err(|_| AppError::Parse("Message could not be checked".into()))?;

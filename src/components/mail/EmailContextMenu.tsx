@@ -1,7 +1,8 @@
 import * as ContextMenu from "@radix-ui/react-context-menu";
 import { useEffect, useRef, useState } from "react";
 import { openInSession } from "@/lib/openInSession";
-import { User, Bell, Users, Tag, Check, MailMinus, UserMinus, Clipboard, Trash2, Inbox, Archive, MessageSquare, SquareArrowOutUpRight } from "lucide-react";
+import { copyEmailId } from "@/lib/copyEmailId";
+import { User, Bell, Users, Tag, Check, Hash, MailMinus, UserMinus, Clipboard, Trash2, Inbox, Archive, MessageSquare, SquareArrowOutUpRight } from "lucide-react";
 import { writeText as clipboardWriteText } from "@tauri-apps/plugin-clipboard-manager";
 import { cn } from "@/lib/utils";
 import { api } from "@/lib/tauri";
@@ -121,11 +122,14 @@ export default function EmailContextMenu({ message, children, triggerClassName =
 
   // Offer "Move to Inbox" only when the message lives in the account's
   // archive folder ([Gmail]/All Mail, Archive).
-  const isArchiveFolder = accountId
-    ? (foldersByAccount[accountId] ?? []).some(
-        (f) => f.name === messageFolder && f.folder_type === "archive",
-      )
-    : false;
+  const inFolderOfType = (type: string) =>
+    !!accountId &&
+    (foldersByAccount[accountId] ?? []).some(
+      (f) => f.name === messageFolder && f.folder_type === type,
+    );
+  const isArchiveFolder = inFolderOfType("archive");
+  // Drafts have no short ID: every save is a new message (they have a draft link).
+  const isDraftsFolder = inFolderOfType("drafts");
 
   const handleUnsubscribe = async () => {
     if (!accountId) return;
@@ -260,6 +264,15 @@ export default function EmailContextMenu({ message, children, triggerClassName =
             <MessageSquare className="h-4 w-4 shrink-0" />
             <span className="flex-1">Ask in Chat</span>
           </ContextMenu.Item>
+          {accountId && !isDraftsFolder && (
+            <ContextMenu.Item
+              onSelect={() => void copyEmailId(accountId, folder, message.uid)}
+              className="flex w-full cursor-pointer items-center gap-2.5 rounded-md px-2 py-2 text-left text-sm text-content-secondary outline-none hover:bg-surface hover:text-content"
+            >
+              <Hash className="h-4 w-4 shrink-0" />
+              <span className="flex-1">Copy ID</span>
+            </ContextMenu.Item>
+          )}
           <ContextMenu.Separator className="my-1 h-px bg-border" />
           <ContextMenu.Label className="px-2 py-1.5 text-xs font-medium text-content-muted">
             {isMultiSelect

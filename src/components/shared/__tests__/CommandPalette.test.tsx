@@ -159,6 +159,7 @@ describe("Message group", () => {
     expect(screen.getByText("Snooze: Later Today")).toBeInTheDocument();
     expect(screen.getByText("Open in Session")).toBeInTheDocument();
     expect(screen.getByText("Ask in Chat")).toBeInTheDocument();
+    expect(screen.getByText("Copy ID")).toBeInTheDocument();
     expect(screen.getByText("Open Chat")).toBeInTheDocument();
   });
 

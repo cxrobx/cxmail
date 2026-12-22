@@ -1407,41 +1407,74 @@ def schedules():
     return SCHEDULES
 
 
+def email_id(ref):
+    """The email's cx- short ID and how to name it: {"code", "text", "reference", ...}.
+
+    Built by the signed helper (email_id.rs), never here. One place derives the
+    code, and one place decides how much of a stranger's subject is safe to put
+    in front of an agent. Raises SendError when the helper can't say.
+    """
+    out = run_send_bin("email-id", *ref)
+    if not isinstance(out, dict) or not isinstance(out.get("reference"), str) or not out["reference"]:
+        raise SendError("CXMail couldn’t name this email.")
+    return out
+
+
+def email_reference(msg):
+    """The lines that name the email in a session prompt."""
+    try:
+        return email_id((msg["account"], msg["folder"], msg["uid"]))["reference"]
+    except SendError as e:
+        # An older helper, or a database it can't read. The numbers still work
+        # on this Mac; the subject stays out, because nothing here cleaned it.
+        sys.stderr.write("email-id failed: {}\n".format(e))
+        folder = " ".join("".join(c if c.isprintable() else " " for c in msg["folder"]).split())
+        return ("Email:\n  account_id: {}\n  folder:     {}\n  uid:        {}\n"
+                "Read it first with the `cxmail` MCP server: read_email with those values."
+                ).format(msg["account"], folder, msg["uid"])
+
+
 def claude_prompt(msg, repo, prompt=""):
-    """The desktop's Open in Session prompt (claude_handoff.rs::build_prompt),
-    minus the scratch folder and pre-fetched attachments a T3 thread has no
-    use for."""
-    lines = [
-        "I'm in a CXMail session scoped to one specific email, opened "
-        "from CXMail Remote on my phone. Help me think through it: summarize, draft "
-        "replies, whatever I ask.",
-        "",
-    ]
+    """The desktop's Open in Session prompt (t3_handoff.rs::t3_prompt)."""
+    lines = [email_reference(msg), ""]
     if repo.get("path"):
-        lines += ["You are in {} -- the repo CXMail maps this email to ({}). Its CLAUDE.md "
-                  "and code apply.".format(repo["path"], repo.get("source") or "mapped"), ""]
+        lines += ["You are in {}, the repo CXMail maps this email to ({}). Its CLAUDE.md "
+                  "and code apply.".format(repo["path"], repo.get("source") or "mapped")]
     else:
         lines += ["CXMail has no repo mapped for this correspondent, so this started in the "
-                  "home folder. If it belongs to a project, ask me which.", ""]
-    lines += [
-        "Email reference:",
-        "  account_id: {}".format(msg["account"]),
-        "  folder:     {}".format(msg["folder"]),
-        "  uid:        {}".format(msg["uid"]),
-        "  subject:    {}".format(msg["subject"]),
-        "  from:       {} <{}>".format(msg.get("from_name") or "", msg.get("from_email") or ""),
-        "",
-        "Use the `cxmail` MCP server (tool: read_email) with those account_id / folder / uid "
-        "values to load the full body before responding.",
-    ]
+                  "home folder. If it belongs to a project, ask me which."]
     if msg.get("attachments"):
-        lines += ["", "This email has attachments. If I ask about them, use the cxmail MCP's "
-                  "list_attachments / download_attachment."]
-    lines += ["", "Please do NOT take write actions (send_email, delete, move, flag, archive, "
-              "compose_draft) unless I explicitly ask for them."]
+        lines += ["It has attachments: list_attachments and download_attachment if I ask about them."]
+    lines += ["", "Help me think it through: summarize, draft replies, whatever I ask. "
+              "Please do NOT take write actions (send, delete, move, flag, archive, draft) "
+              "unless I explicitly ask for them."]
     if prompt:
         lines += ["", "My request for this session:", prompt]
     return "\n".join(lines)
+
+
+def fetch_missing(noun, **wanted):
+    """A link points at mail this mini lacks: have the CXMail app sync the
+    folders that could hold it, and wait (25 seconds at most).
+
+    The app does it, not this process: it picks the accounts, shares syncs that
+    are already running and raises the new-mail alerts (fetch_missing.rs).
+    Returns the line to show if the mail still isn't here afterwards.
+    """
+    try:
+        out = run_send_bin("fetch-missing", payload={k: v for k, v in wanted.items() if v})
+    except SendError as e:
+        sys.stderr.write("fetch-missing failed: {}\n".format(e))
+        out = None
+    if not isinstance(out, dict) or not out.get("total"):
+        return None
+    away = out.get("unreachable") or []
+    if away:
+        return "Couldn’t find that {}. {} couldn’t be reached.".format(
+            noun, away[0] if len(away) == 1 else "{} accounts".format(len(away)))
+    if out.get("timed_out"):
+        return "The mini is still fetching mail. Try that {} link again in a moment.".format(noun)
+    return "Couldn’t find that {} on the mini, and its mail is up to date. It may have been moved or deleted.".format(noun)
 
 
 class RepoResolveError(Exception):
@@ -2145,22 +2178,42 @@ class Handler(BaseHTTPRequestHandler):
                     # absent local row is inconclusive and must not evict it.
                     return self._send(200, dict(account=ref[0], folder=ref[1], uid=ref[2]))
             if url.path == "/api/draft-link":
+                draft_id, why = q.get("id", ""), None
                 with db() as c:
-                    location = resolve_draft_link(c, q.get("id", ""))
+                    location = resolve_draft_link(c, draft_id)
+                # Only a tapped link asks for a fetch. The other callers check a
+                # revision while a draft is open or being sent, and must stay quick.
+                if location is None and q.get("fetch") == "1":
+                    why = fetch_missing("draft", draft_id=draft_id)
+                    with db() as c:
+                        location = resolve_draft_link(c, draft_id)
                 if location is None:
                     # This is NOT a typed draft_gone: local indexing can lag.
-                    return self._err(404, "Draft is not available here yet. Try again after CXMail syncs, or check Drafts.")
+                    return self._err(404, why or "Draft is not available here yet. Try again after CXMail syncs, or check Drafts.")
                 return self._send(200, location)
             if url.path == "/api/message-link":
                 # Hints are optional: a malformed UID is dropped, never an error.
                 uid = q.get("uid", "")
                 uid = int(uid) if uid.isascii() and uid.isdigit() and len(uid) <= 10 else None
+                link, why = (q.get("kind", ""), q.get("id", ""), q.get("account"), q.get("folder"), uid), None
                 with db() as c:
-                    location = resolve_message_link(
-                        c, q.get("kind", ""), q.get("id", ""), q.get("account"), q.get("folder"), uid)
+                    location = resolve_message_link(c, *link)
+                if location is None and q.get("fetch") == "1":
+                    why = fetch_missing("email", message_id=link[1], account=link[2], folder=link[3])
+                    with db() as c:
+                        location = resolve_message_link(c, *link)
                 if location is None:
-                    return self._err(404, "This email isn’t on the mini yet, or it was deleted. Try again after CXMail syncs.")
+                    return self._err(404, why or "This email isn’t on the mini yet, or it was deleted. Try again after CXMail syncs.")
                 return self._send(200, location)
+            if url.path == "/api/email-id":
+                try:
+                    out = email_id(self._ref(q))
+                except SendError as e:
+                    return self._err(502, str(e))
+                if not out.get("text"):  # email_id.rs has the same two lines
+                    return self._err(404, "Another email has the same ID, so it can’t name this one. Use Open in Session instead."
+                                     if out.get("clash") else "This one has no ID. Only sent and received email has one.")
+                return self._send(200, {"code": out["code"], "text": out["text"]})
             if url.path == "/api/drafts":
                 with db() as c:
                     c.execute("BEGIN")

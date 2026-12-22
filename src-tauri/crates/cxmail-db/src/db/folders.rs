@@ -1,5 +1,5 @@
 use crate::error::AppError;
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
 
 #[derive(Debug, Clone, Serialize)]
@@ -150,6 +150,24 @@ pub fn folder_rank_sql(account_id_expr: &str, folder_expr: &str) -> String {
     )
 }
 
+/// Which stored copy of ONE email a short `cx-` code means when it sits in
+/// several folders. Lower wins: INBOX, Sent, an ordinary folder or label, then
+/// Gmail's virtual views (Starred, Important), Archive / All Mail, Spam, Trash.
+///
+/// Finer than [`folder_rank_sql`], whose tie between INBOX and Gmail's Starred
+/// view is harmless for thread dedupe and wrong here: "archive cx-…" has to act
+/// on the INBOX copy. A folder the sync has not classified counts as ordinary,
+/// except INBOX, whose name IMAP fixes.
+pub fn copy_rank_sql(account_id_expr: &str, folder_expr: &str) -> String {
+    format!(
+        "(SELECT COALESCE(MIN(CASE cf.folder_type
+                    WHEN 'inbox' THEN 0 WHEN 'sent' THEN 1 WHEN 'starred' THEN 3 WHEN 'important' THEN 3
+                    WHEN 'archive' THEN 4 WHEN 'spam' THEN 5 WHEN 'trash' THEN 6 ELSE 2 END),
+                 CASE upper({folder_expr}) WHEN 'INBOX' THEN 0 ELSE 2 END)
+            FROM folders cf WHERE cf.account_id = {account_id_expr} AND cf.name = {folder_expr})"
+    )
+}
+
 /// The name to use for a special folder when the folder list has not been
 /// synced yet — a brand-new account, or an account whose folder sync failed.
 ///
@@ -189,6 +207,23 @@ pub fn folder_for_account(
 ) -> String {
     folder_of_type(conn, account_id, folder_type)
         .unwrap_or_else(|| fallback_folder_name(provider, folder_type))
+}
+
+/// Is `folder` where this account keeps its drafts? Typed as drafts on the
+/// server's list, or, before that list has been read, the provider's usual name.
+pub fn is_drafts_folder(conn: &Connection, account_id: &str, folder: &str) -> Result<bool, AppError> {
+    let typed: bool = conn.query_row(
+        &format!("SELECT {}", is_draft_sql("?1", "?2")),
+        params![account_id, folder],
+        |r| r.get(0),
+    )?;
+    if typed || drafts_folder_for_account(conn, account_id).is_some() {
+        return Ok(typed);
+    }
+    let provider: Option<String> = conn
+        .query_row("SELECT provider FROM accounts WHERE id = ?1", [account_id], |r| r.get(0))
+        .optional()?;
+    Ok(provider.is_some_and(|p| fallback_folder_name(&p, "drafts") == folder))
 }
 
 pub fn list_by_account(conn: &Connection, account_id: &str) -> Result<Vec<FolderRow>, AppError> {

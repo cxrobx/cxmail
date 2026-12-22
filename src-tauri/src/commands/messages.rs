@@ -97,6 +97,7 @@ async fn run_folder_sync_execution(
         mode,
         body_prefetch_limit,
         &mut session,
+        None,
     )
     .await;
     let _ = imap::disconnect(session, &account.email).await;
@@ -125,7 +126,18 @@ async fn run_folder_sync_on_session(
     mode: sync::SyncMode,
     body_prefetch_limit: usize,
     session: &mut imap::ImapSession,
+    answered_since: Option<tokio::time::Instant>,
 ) -> Result<FolderSyncExecution, AppError> {
+    // Before `prepare`: waiting out another sync of this folder has to come
+    // before the snapshot of what is already here, or its arrivals would count
+    // as new twice.
+    let gate = crate::fetch_missing::gate(&account.id, folder);
+    let turn = gate.enter().await;
+    // Asked again with the folder held: the sync we waited for may be the one
+    // this caller wanted.
+    if answered_since.is_some_and(|t| gate.synced_since(t)) {
+        return Ok(FolderSyncExecution { parsed_bodies: Vec::new(), new_count: 0, updated_count: 0 });
+    }
     let mut prepared = {
         let conn = state.db.safe_lock();
         sync::prepare_folder_sync(&conn, &account.id, folder)?
@@ -255,7 +267,26 @@ async fn run_folder_sync_on_session(
     }
     .await;
 
+    if sync_result.is_ok() {
+        turn.completed();
+    }
     sync_result
+}
+
+/// One folder over an open session, the light way, for `fetch_missing`.
+/// Does nothing when a sync that began after `requested` got there first.
+/// Returns the few bodies it prefetched, for `store_prefetched_bodies`.
+pub(crate) async fn sync_one_folder_limited(
+    state: &AppState,
+    app: &tauri::AppHandle,
+    account: &db::accounts::Account,
+    folder: &str,
+    session: &mut imap::ImapSession,
+    requested: tokio::time::Instant,
+) -> Result<Vec<(u32, parser::ParsedMessage)>, AppError> {
+    run_folder_sync_on_session(state, app, account, folder, sync::SyncMode::Limited, 3, session, Some(requested))
+        .await
+        .map(|e| e.parsed_bodies)
 }
 
 async fn prefetch_and_parse_bodies(
@@ -427,7 +458,7 @@ fn persist_bodies_batch(
     Ok(())
 }
 
-fn store_prefetched_bodies(
+pub(crate) fn store_prefetched_bodies(
     state: &AppState,
     account_id: &str,
     folder: &str,
@@ -1154,6 +1185,7 @@ pub async fn sync_all_inboxes_inner(
                     sync::SyncMode::Limited,
                     10,
                     &mut session,
+                    None,
                 )
                 .await;
 
@@ -1186,6 +1218,7 @@ pub async fn sync_all_inboxes_inner(
                     sync::SyncMode::Limited,
                     10,
                     &mut session,
+                    None,
                 )
                 .await
                 {
@@ -1226,6 +1259,7 @@ pub async fn sync_all_inboxes_inner(
                     sync::SyncMode::Limited,
                     5,
                     &mut session,
+                    None,
                 )
                 .await
                 {
@@ -1809,6 +1843,125 @@ pub async fn server_search(
     db::search::search(&conn, &filters, 50, 0, false)
 }
 
+/// Cache header rows for the `hits` in the SELECTed `folder` this Mac doesn't
+/// have. Returns how many were added.
+async fn ingest_unknown(
+    state: &AppState,
+    account: &db::accounts::Account,
+    folder: &str,
+    hits: Vec<u32>,
+    session: &mut imap::ImapSession,
+) -> Result<u32, AppError> {
+    let unknown: Vec<u32> = {
+        let conn = state.db.safe_lock();
+        let known = db::messages::get_uids_for_folder(&conn, &account.id, folder)
+            .unwrap_or_default()
+            .into_iter()
+            .collect::<std::collections::HashSet<u32>>();
+        hits.into_iter().filter(|u| !known.contains(u)).collect()
+    };
+    if unknown.is_empty() {
+        return Ok(0);
+    }
+
+    let headers = imap::fetch_headers_for_uids(session, &unknown).await?;
+    store_headers(&state.db.safe_lock(), &account.id, folder, &headers)?;
+    Ok(headers.len() as u32)
+}
+
+fn store_headers(
+    conn: &rusqlite::Connection,
+    account_id: &str,
+    folder: &str,
+    headers: &[imap::ImapMessageHeader],
+) -> Result<(), AppError> {
+    let rows: Vec<_> = headers
+        .iter()
+        .map(|h| {
+            (
+                h.uid,
+                h.subject.as_deref(),
+                h.from_name.as_deref(),
+                h.from_email.as_deref(),
+                h.date.as_deref().unwrap_or(""),
+                None::<&str>,
+                "[]",
+                h.message_id.as_deref(),
+                h.in_reply_to.as_deref(),
+                h.references.as_deref(),
+                h.is_read,
+                h.is_flagged,
+                false,
+                h.size as i64,
+                h.list_unsubscribe.as_deref(),
+                h.list_unsubscribe_post.as_deref(),
+                h.to_list.as_str(),
+                h.cc_list.as_str(),
+            )
+        })
+        .collect();
+    db::messages::insert_batch(conn, account_id, folder, &rows)?;
+    sync::record_delivered_to(conn, account_id, folder, headers);
+    Ok(())
+}
+
+/// Cache what the server answered for one Message-ID. Its search matches part
+/// of a header, so only headers that are that email count. A row here with
+/// another email at the same UID is from before the folder was renumbered:
+/// these folders aren't kept in sync, so nothing else would replace it.
+fn store_located(
+    conn: &rusqlite::Connection,
+    account_id: &str,
+    folder: &str,
+    message_id: &str,
+    mut headers: Vec<imap::ImapMessageHeader>,
+) -> Result<bool, AppError> {
+    headers.retain(|h| imap::same_message(h.message_id.as_deref(), message_id, folder, h.uid).is_ok());
+    let mut stale = Vec::new();
+    for h in &headers {
+        if let Some(stored) = db::messages::message_id_at(conn, account_id, folder, h.uid)? {
+            if imap::same_message(stored.as_deref(), message_id, folder, h.uid).is_err() {
+                stale.push(h.uid);
+            }
+        }
+    }
+    db::messages::delete_uids(conn, account_id, folder, &stale)?;
+    store_headers(conn, account_id, folder, &headers)?;
+    Ok(!headers.is_empty())
+}
+
+/// Find one email by Message-ID in `folders`, in order, and cache its header
+/// row from the first that has it. This is how an archived, moved or deleted
+/// email is found again: those folders are not kept in sync.
+pub(crate) async fn locate_message(
+    state: &AppState,
+    account: &db::accounts::Account,
+    folders: &[String],
+    message_id: &str,
+    session: &mut imap::ImapSession,
+) -> Result<bool, AppError> {
+    let Some(query) = crate::email::server_search::message_id_query(message_id) else {
+        return Ok(false);
+    };
+    for folder in folders {
+        // A folder can be gone or unselectable (Gmail's bare "[Gmail]").
+        if imap::select_folder(session, folder).await.is_err() {
+            continue;
+        }
+        let mut hits = imap::search_folder(session, &query).await?;
+        // Newest first: a handful of copies at most, unless the search is broken.
+        let hits = hits.split_off(hits.len().saturating_sub(20));
+        if hits.is_empty() {
+            continue;
+        }
+        let headers = imap::fetch_headers_for_uids(session, &hits).await?;
+        if store_located(&state.db.safe_lock(), &account.id, folder, message_id, headers)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Search one account's server mailbox and ingest unknown hits as header
 /// rows under their real folder. Returns the number of ingested messages.
 async fn server_search_one_account(
@@ -1872,51 +2025,7 @@ async fn server_search_one_account(
             continue;
         }
 
-        // Only fetch headers for UIDs the local DB doesn't know yet.
-        let unknown: Vec<u32> = {
-            let conn = state.db.safe_lock();
-            let known = db::messages::get_uids_for_folder(&conn, &account.id, folder)
-                .unwrap_or_default()
-                .into_iter()
-                .collect::<std::collections::HashSet<u32>>();
-            hits.into_iter().filter(|u| !known.contains(u)).collect()
-        };
-        if unknown.is_empty() {
-            continue;
-        }
-
-        let headers = imap::fetch_headers_for_uids(&mut session, &unknown).await?;
-        let rows: Vec<_> = headers
-            .iter()
-            .map(|h| {
-                (
-                    h.uid,
-                    h.subject.as_deref(),
-                    h.from_name.as_deref(),
-                    h.from_email.as_deref(),
-                    h.date.as_deref().unwrap_or(""),
-                    None::<&str>,
-                    "[]",
-                    h.message_id.as_deref(),
-                    h.in_reply_to.as_deref(),
-                    h.references.as_deref(),
-                    h.is_read,
-                    h.is_flagged,
-                    false,
-                    h.size as i64,
-                    h.list_unsubscribe.as_deref(),
-                    h.list_unsubscribe_post.as_deref(),
-                    h.to_list.as_str(),
-                    h.cc_list.as_str(),
-                )
-            })
-            .collect();
-        {
-            let conn = state.db.safe_lock();
-            db::messages::insert_batch(&conn, &account.id, folder, &rows)?;
-            sync::record_delivered_to(&conn, &account.id, folder, &headers);
-        }
-        total_ingested += headers.len() as u32;
+        total_ingested += ingest_unknown(state, account, folder, hits, &mut session).await?;
     }
     let _ = imap::disconnect(session, &account.email).await;
     Ok(total_ingested)
@@ -2535,5 +2644,59 @@ mod prefetch_tests {
         let disconnect = code.find("imap::disconnect(session").expect("session must be closed");
         let persist = code.find("persist_bodies_batch(").expect("bodies must be persisted");
         assert!(disconnect < persist, "close the session, then persist what arrived");
+    }
+}
+
+#[cfg(test)]
+mod located_tests {
+    use super::*;
+
+    fn header(uid: u32, message_id: &str) -> imap::ImapMessageHeader {
+        imap::ImapMessageHeader {
+            uid,
+            subject: Some("Hi".into()),
+            from_name: None,
+            from_email: Some("j@kestrel.example".into()),
+            to_list: "[]".into(),
+            cc_list: "[]".into(),
+            date: Some("2026-12-01T10:00:00Z".into()),
+            message_id: Some(message_id.into()),
+            in_reply_to: None,
+            references: None,
+            flags: vec![],
+            size: 1,
+            is_read: true,
+            is_flagged: false,
+            list_unsubscribe: None,
+            list_unsubscribe_post: None,
+            precedence: None,
+            draft_id: None,
+            delivered_to: None,
+        }
+    }
+
+    #[test]
+    fn only_the_email_itself_counts_as_found_and_it_replaces_a_stale_row() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        db::schema::initialize(&conn).unwrap();
+        conn.execute(
+            "INSERT INTO accounts (id, email, provider, imap_host, smtp_host) VALUES ('a', 'me@one.example', 'imap', 'h', 'h')",
+            [],
+        )
+        .unwrap();
+        let mid = "<m1@example.com>";
+        let at = |uid| db::messages::message_id_at(&conn, "a", "Archive", uid).unwrap().flatten();
+
+        // A server's header search matches part of an id.
+        assert!(!store_located(&conn, "a", "Archive", mid, vec![header(3, "<xm1@example.com>")]).unwrap());
+        assert_eq!(at(3), None, "so the next folder is searched");
+
+        // Renumbered since: UID 4 was another email when this Mac last looked.
+        store_headers(&conn, "a", "Archive", &[header(4, "<old@example.com>")]).unwrap();
+        assert!(store_located(&conn, "a", "Archive", mid, vec![header(4, "m1@example.com")]).unwrap());
+        assert_eq!(at(4).as_deref(), Some("m1@example.com"));
+        // Found again, already here.
+        assert!(store_located(&conn, "a", "Archive", mid, vec![header(4, mid)]).unwrap());
+        assert_eq!(at(4).as_deref(), Some("m1@example.com"));
     }
 }

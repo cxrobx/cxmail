@@ -797,6 +797,17 @@ export interface Archetype {
   generated_at: string;
 }
 
+/** What `fetch_missing_mail` managed. Mirrors `cxmail_core::bridge::FetchOutcome`. */
+export interface FetchOutcome {
+  found: boolean;
+  /** The 25 s limit ran out before every account was checked. */
+  timed_out: boolean;
+  checked: number;
+  total: number;
+  /** Addresses of accounts that could not be reached. */
+  unreachable: string[];
+}
+
 /** Payload of the `mcp-activity` Tauri event: a one-shot notification that the
  * standalone cxmail-mcp process mutated a draft/email. Treated as a hint to
  * re-fetch from the DB — see `src-tauri/src/mcp/bridge.rs`. */

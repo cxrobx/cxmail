@@ -64,9 +64,27 @@ CREATE TABLE messages (
     is_flagged  INTEGER NOT NULL DEFAULT 0,
     has_attachments INTEGER NOT NULL DEFAULT 0,
     size_bytes  INTEGER DEFAULT 0,
+    short_id    TEXT,                          -- v79: the `cx-` code without its prefix; '' = none, NULL = not computed yet
     created_at  TEXT NOT NULL DEFAULT (datetime('now')),
     UNIQUE(account_id, folder_name, uid)
 );
+CREATE INDEX idx_messages_short_id ON messages(short_id);
+
+-- Codes of emails that were here and left (archived, moved, deleted), so a code
+-- can still be searched for on the server by Message-ID (v79, gotcha #73).
+-- Written only by the `messages_departed` AFTER DELETE trigger; short_id ''
+-- means the row left before its code was computed (the next start fills it in).
+CREATE TABLE departed_emails (
+    short_id    TEXT NOT NULL,
+    account_id  TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    message_id  TEXT NOT NULL,
+    from_email  TEXT NOT NULL,                 -- the rest tells two emails with one Message-ID apart
+    subject     TEXT NOT NULL,
+    date        TEXT NOT NULL,
+    folder      TEXT NOT NULL,                 -- size is compared within one folder only
+    size        INTEGER NOT NULL,
+    PRIMARY KEY (short_id, account_id, message_id, from_email, subject, date, folder, size)
+) WITHOUT ROWID;
 
 -- Message bodies (stored separately — fetched on demand)
 CREATE TABLE message_bodies (

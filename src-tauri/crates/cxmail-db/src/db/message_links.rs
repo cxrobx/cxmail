@@ -40,12 +40,13 @@ pub struct LinkHints<'a> {
 
 /// Every copy of the message, best first: the hinted account, then the hinted
 /// folder + UID, then the hinted folder, then the folder that holds the
-/// canonical copy (`folder_rank_sql`), then newest. Accounts must exist here.
+/// canonical copy (`folder_rank_sql`), then newest. Accounts must be switched on
+/// here, as in the phone's copy of this query (`remote/server.py`).
 fn message_sql() -> String {
     format!(
         "SELECT m.account_id, m.folder_name, m.uid, m.thread_root_id
            FROM messages m
-           JOIN accounts a ON a.id = m.account_id
+           JOIN accounts a ON a.id = m.account_id AND a.is_active = 1
           WHERE m.message_id IN (?1, ?2)
           ORDER BY (?3 IS NOT NULL AND lower(a.email) = lower(?3)) DESC,
                    (m.folder_name = ?4 AND m.uid = ?5) DESC,

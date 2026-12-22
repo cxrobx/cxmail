@@ -9,6 +9,7 @@ pub mod glass_macos;
 pub mod delivery;
 mod delivery_cleanup;
 pub mod draft_watch;
+pub mod fetch_missing;
 pub mod idle;
 pub mod launchd;
 pub mod notify;
@@ -218,6 +219,7 @@ pub fn run() {
             commands::compose::send_email,
             commands::compose::save_draft,
             commands::compose::resolve_draft_link,
+            fetch_missing::fetch_missing_mail,
             commands::compose::edit_draft,
             draft_watch::draft_watch_start,
             draft_watch::draft_watch_stop,
@@ -414,6 +416,7 @@ pub fn run() {
             commands::agent_mode::open_agent_session_url,
             commands::claude_handoff::open_email_in_session,
             commands::claude_handoff::get_claude_prompt,
+            commands::claude_handoff::get_email_id,
             commands::claude_repos::list_claude_repos,
             commands::claude_repos::set_claude_repo,
             commands::claude_repos::clear_claude_repo,
@@ -873,6 +876,24 @@ pub fn run() {
                                     }
                                     // serde_json tolerates the trailing newline as whitespace.
                                     match serde_json::from_slice::<mcp::bridge::Envelope>(&buf) {
+                                        // A question, not a hint: sync, then answer
+                                        // on this same connection.
+                                        Ok(env) if env.kind == mcp::bridge::FETCH_MISSING => {
+                                            use tokio::io::AsyncWriteExt;
+                                            let request = env.fetch.unwrap_or_default();
+                                            let outcome =
+                                                match fetch_missing::fetch(&conn_handle, &request).await {
+                                                    Ok(outcome) => outcome,
+                                                    Err(e) => {
+                                                        log::warn!("MCP bridge: fetch refused: {e}");
+                                                        Default::default()
+                                                    }
+                                                };
+                                            let reply = serde_json::to_vec(&outcome).unwrap_or_default();
+                                            if let Err(e) = stream.write_all(&reply).await {
+                                                log::debug!("MCP bridge: fetch answer not read: {e}");
+                                            }
+                                        }
                                         Ok(env) => {
                                             log::info!(
                                                 "MCP bridge: received {} (tool={:?}, account={}, folder={}, uid={}, old_uid={:?}) → emitting mcp-activity",

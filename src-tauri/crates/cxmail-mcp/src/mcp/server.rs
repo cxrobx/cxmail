@@ -7,7 +7,7 @@ use crate::email::{
     gcal::{Conferencing, EventPatch, GcalClient, NewEvent, SendUpdates},
     imap, loose_text, parser, smtp, zoom_sync,
 };
-use crate::email::body_fetch::MailAction;
+use crate::email::body_fetch::{At, MailAction};
 use futures::StreamExt;
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
@@ -1677,7 +1677,12 @@ async fn run_quote_plan(account: &db::accounts::Account, plan: QuotePlan) -> Quo
         });
     }
 
-    let raw_body = match imap::fetch_body(&mut session, fetch.uid).await {
+    // A reply addressed by code quotes that email or fails.
+    let raw = match imap::confirm_message(&mut session, &fetch.folder, fetch.uid, super::codes::expected().as_deref()).await {
+        Ok(()) => imap::fetch_body(&mut session, fetch.uid).await,
+        Err(e) => Err(e),
+    };
+    let raw_body = match raw {
         Ok(raw) => raw,
         Err(e) => {
             let _ = imap::disconnect(session, &account.email).await;
@@ -1782,22 +1787,24 @@ fn finish_quote(
         // Best-effort: `message_bodies` has a composite FK to `messages`, and
         // the coordinates path can legitimately quote a message with no local
         // parent row. A failed cache write must never fail the tool.
-        match db::messages::upsert_body_preserving_metadata(
-            conn,
-            account_id,
-            &folder,
-            uid,
-            body.plain_text.as_deref(),
-            body.html_body.as_deref(),
-            body.sanitized_html.as_deref(),
-            true,
-        ) {
-            Ok(true) => log::info!("MCP quoted history: cached body for {folder}/{uid}"),
-            Ok(false) => log::warn!(
-                "MCP quoted history: refused to overwrite the cached body for {folder}/{uid} with a blank one"
-            ),
-            Err(e) => log::warn!("MCP quoted history: body write-back for {folder}/{uid} failed: {e}"),
-        }
+        super::codes::cache_if_same(conn, account_id, &folder, uid, |tx| {
+            match db::messages::upsert_body_preserving_metadata(
+                tx,
+                account_id,
+                &folder,
+                uid,
+                body.plain_text.as_deref(),
+                body.html_body.as_deref(),
+                body.sanitized_html.as_deref(),
+                true,
+            ) {
+                Ok(true) => log::info!("MCP quoted history: cached body for {folder}/{uid}"),
+                Ok(false) => log::warn!(
+                    "MCP quoted history: refused to overwrite the cached body for {folder}/{uid} with a blank one"
+                ),
+                Err(e) => log::warn!("MCP quoted history: body write-back for {folder}/{uid} failed: {e}"),
+            }
+        });
     }
 
     let note = if outcome.quote.is_some() {
@@ -2416,6 +2423,86 @@ pub(crate) fn draft_link(draft_id: Option<&str>, account_id: &str, uid: u32) -> 
         Some(id) => format!("cxmail://draft/{}", link_segment(id)),
         None => format!("cxmail://draft/{}/{}", link_segment(account_id), uid),
     }
+}
+
+/// The email's `cx-…` code as the first field of a listing line, or nothing
+/// for a message without one (a draft, or no Message-ID). First, because
+/// everything after the coordinates is text a sender wrote.
+fn code_field(conn: &rusqlite::Connection, account_id: &str, folder: &str, uid: u32) -> String {
+    match db::short_ids::for_message(conn, account_id, folder, uid) {
+        Ok(Some(code)) => format!("ID:{code} | "),
+        Ok(None) => String::new(),
+        Err(e) => {
+            log::warn!("listing: code lookup failed for {folder}/{uid}: {e}");
+            String::new()
+        }
+    }
+}
+
+/// `search_emails` given a `cx-…` code: every copy, best first, clash or not.
+/// It is a listing, so nothing is picked. None when nothing here has the code.
+/// The search's own rules apply: hidden accounts only when named, and dates.
+fn code_search_results(
+    conn: &rusqlite::Connection,
+    code: &str,
+    params: &SearchEmailsParams,
+    skipped_note: Option<&str>,
+) -> Result<Option<Vec<Content>>, McpError> {
+    use db::short_ids::Resolution;
+    let copies = match db::short_ids::resolve(conn, code, None)
+        .map_err(|e| McpError::internal_error(format!("{e}"), None))?
+    {
+        Resolution::Missing => return Ok(None),
+        Resolution::Found { best, others } => std::iter::once(best).chain(others).collect(),
+        Resolution::Clash { copies, .. } => copies,
+    };
+    let named = params.account_ids.as_deref().filter(|ids| !ids.is_empty());
+    let wanted_sql = format!(
+        "SELECT (?1 OR {})
+            AND (?3 IS NULL OR datetime(?5) >= datetime(?3))
+            AND (?4 IS NULL OR datetime(?5) < datetime(?4))",
+        db::accounts::visible_in_aggregates_sql("?2")
+    );
+    let mut rows = Vec::with_capacity(copies.len());
+    for c in copies {
+        if named.is_some_and(|ids| !ids.contains(&c.account_id)) {
+            continue;
+        }
+        let wanted: Option<bool> = conn
+            .query_row(&wanted_sql, rusqlite::params![named.is_some(), c.account_id, params.since, params.until, c.date], |r| r.get(0))
+            .map_err(|e| McpError::internal_error(format!("DB error: {e}"), None))?;
+        if wanted == Some(true) {
+            rows.push(c);
+        }
+    }
+    let copies = rows;
+    if copies.is_empty() {
+        return Ok(None);
+    }
+    let lines: Vec<String> = copies
+        .iter()
+        .map(|c| {
+            let m = db::messages::get_by_uid(conn, &c.account_id, &c.folder, c.uid).ok().flatten();
+            let (subject, name, snippet) =
+                m.map(|m| (m.subject, m.from_name, m.snippet)).unwrap_or_default();
+            format!(
+                "ID:cx-{code} | Account:{} | Folder:{} | UID:{} | {} | From: {} <{}> | {} | {}",
+                c.account_id,
+                c.folder,
+                c.uid,
+                subject.unwrap_or_default(),
+                name.unwrap_or_default(),
+                c.from_email,
+                c.date,
+                snippet.unwrap_or_default(),
+            )
+        })
+        .collect();
+    let rows: Vec<_> = copies.iter().map(|c| (c.account_id.clone(), c.folder.clone(), c.uid)).collect();
+    let note = skipped_note.map(|n| format!("\n{n}")).unwrap_or_default();
+    let mut content = vec![Content::text(format!("{}{note}", lines.join("\n")))];
+    content.extend(search_links_note(conn, &rows));
+    Ok(Some(content))
 }
 
 /// The server-authored links note `search_emails` adds after its listing.
@@ -3323,12 +3410,17 @@ impl CxMailMcp {
 
         let fetch_account = account.clone();
         let folder = folder.to_string();
+        let expect = super::codes::expected();
         let fetch = tokio::time::timeout(Duration::from_secs(60), async move {
             let mut session = imap::connect_for_account(&fetch_account).await?;
-            let _ = imap::select_folder(&mut session, &folder).await?;
-            let raw = imap::fetch_body(&mut session, uid).await?;
+            let raw = async {
+                imap::select_folder(&mut session, &folder).await?;
+                imap::confirm_message(&mut session, &folder, uid, expect.as_deref()).await?;
+                imap::fetch_body(&mut session, uid).await
+            }
+            .await;
             let _ = imap::disconnect(session, &fetch_account.email).await;
-            Ok::<Vec<u8>, crate::error::AppError>(raw)
+            raw
         })
         .await
         .map_err(|_| McpError::internal_error("Timed out fetching message body after 60s", None))?
@@ -3387,6 +3479,11 @@ impl CxMailMcp {
             log::warn!("MCP open_db: PRAGMA foreign_keys = ON failed: {e}");
         }
         Ok(conn)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn tools_for_test(&self) -> Vec<rmcp::model::Tool> {
+        self.tool_router.list_all()
     }
 
     /// Clone the shared "claimed by a client" flag for the orphan watchdog.
@@ -3558,6 +3655,9 @@ impl CxMailMcp {
             let conn = self.open_db()?;
             let (irt, refs) = resolve_threading(&conn, account_id, &target);
             let plan = want_quote.then(|| plan_quote(&conn, account_id, &target));
+            if let ReplyTarget::Coordinates { folder, uid } = &target {
+                super::codes::confirm_row(&conn, account_id, folder, *uid)?;
+            }
             (irt, refs, plan)
         }; // conn dropped here — nothing borrows it across the await below.
 
@@ -3596,8 +3696,10 @@ impl CxMailMcp {
 #[tool_router]
 impl CxMailMcp {
     pub fn new(db_path: String) -> Self {
+        let mut tool_router = Self::tool_router();
+        super::codes::accept_codes(tool_router.map.values_mut().map(|route| &mut route.attr));
         Self {
-            tool_router: Self::tool_router(),
+            tool_router,
             db_path,
             claimed: Arc::new(AtomicBool::new(false)),
             relative_paths_from_cwd: true,
@@ -3622,7 +3724,7 @@ impl CxMailMcp {
 
     #[tool(
         name = "search_emails",
-        description = "Search emails by query across subject, sender, recipients, snippet, and body. Optional filters: account_ids (call list_accounts first to get IDs), since (ISO 8601, inclusive), until (ISO 8601, exclusive). Without account_ids, accounts hidden from aggregated views are skipped and the result says which; pass their IDs to search them."
+        description = "Search emails by query across subject, sender, recipients, snippet, and body. A cx- code as the query lists every copy of that email. Optional filters: account_ids (call list_accounts first to get IDs), since (ISO 8601, inclusive), until (ISO 8601, exclusive). Without account_ids, accounts hidden from aggregated views are skipped and the result says which; pass their IDs to search them."
     )]
     async fn search_emails(
         &self,
@@ -3655,6 +3757,14 @@ impl CxMailMcp {
             return Ok(CallToolResult::success(vec![Content::text(
                 "No results found. (empty search query)".to_string(),
             )]));
+        }
+
+        // A code names one email. When nothing here has it, search the text: a
+        // part number can look like a code.
+        if let Some(code) = cxmail_core::mail::short_id::parse(query) {
+            if let Some(content) = code_search_results(&conn, &code, &params, skipped_note.as_deref())? {
+                return Ok(CallToolResult::success(content));
+            }
         }
 
         // Preferred path: the shared FTS5 engine (same ranking/AND semantics
@@ -3700,7 +3810,8 @@ impl CxMailMcp {
                                     })
                                     .collect();
                                 format!(
-                                    "Account:{} | Folder:{} | UID:{} | {} | From: {} <{}> | {} | {}",
+                                    "{}Account:{} | Folder:{} | UID:{} | {} | From: {} <{}> | {} | {}",
+                                    code_field(&conn, &r.account_id, &r.folder_name, r.uid),
                                     r.account_id,
                                     r.folder_name,
                                     r.uid,
@@ -3802,7 +3913,8 @@ impl CxMailMcp {
                     row.get::<_, u32>(2)?,
                 );
                 let line = format!(
-                    "Account:{} | Folder:{} | UID:{} | {} | From: {} <{}> | {} | {}",
+                    "{}Account:{} | Folder:{} | UID:{} | {} | From: {} <{}> | {} | {}",
+                    code_field(&conn, &account_id, &folder, uid),
                     account_id,
                     folder,
                     uid,
@@ -3830,7 +3942,7 @@ impl CxMailMcp {
 
     #[tool(
         name = "resolve_project_repo",
-        description = "Which project directory (code repo / client folder) a message belongs to, using the user's own mappings in CXMail’s sidebar under Chat project folders — the same resolver \"Open in Session\" uses. Pass the coordinates of a message involving the person or project (from search_emails / read_email / read_thread). Returns the path, which mapping chose it, and whether it has a CLAUDE.md; read that CLAUDE.md before anything else in the repo. \"unmapped\" means the user has not linked this correspondent to any project: say so and ask which project it is — never guess a directory. Read-only."
+        description = "Which project directory (code repo / client folder) a message belongs to, using the user's own mappings in CXMail’s sidebar under Chat project folders — the same resolver \"Open in Session\" uses. Pass the `id` (cx- code) or coordinates of a message involving the person or project (from search_emails / read_email / read_thread). Returns the path, which mapping chose it, and whether it has a CLAUDE.md; read that CLAUDE.md before anything else in the repo. \"unmapped\" means the user has not linked this correspondent to any project: say so and ask which project it is — never guess a directory. Read-only."
     )]
     async fn resolve_project_repo(
         &self,
@@ -3862,7 +3974,7 @@ impl CxMailMcp {
 
     #[tool(
         name = "read_email",
-        description = "Read the full content of an email by account_id, folder, and UID."
+        description = "Read the full content of an email: by `id` (its cx- code) or by account_id, folder, and UID."
     )]
     async fn read_email(
         &self,
@@ -3880,6 +3992,10 @@ impl CxMailMcp {
         )
         .unwrap_or((None, None, None));
 
+        let code = db::short_ids::for_message(&conn, &params.account_id, &params.folder, params.uid)
+            .unwrap_or_default();
+        let id_line = code.as_deref().map(|c| format!("ID: {c}\n")).unwrap_or_default();
+
         // Server-authored links to this message, outside the fence. Built
         // from the stored Message-ID; a parse below may supply one instead.
         let links_note = |message_id: Option<&str>| {
@@ -3891,6 +4007,7 @@ impl CxMailMcp {
                     message_id,
                 },
                 super::message_links::is_gmail_backed(&account.provider, &account.imap_host),
+                code.as_deref(),
             )
             .map(super::untrusted::server_note)
         };
@@ -3902,8 +4019,10 @@ impl CxMailMcp {
             db::messages::get_body(&conn, &params.account_id, &params.folder, params.uid),
             Ok(Some(_))
         ) {
+            let expect = super::codes::expected();
+            let at = At { folder: &params.folder, uid: params.uid, expect: expect.as_deref() };
             if let crate::email::body_fetch::Fetched::Parsed(parsed) = crate::email::body_fetch::shared()
-                .fetch(Path::new(&self.db_path), &account, &params.folder, params.uid)
+                .fetch(Path::new(&self.db_path), &account, at)
                 .await
                 .map_err(|e| McpError::internal_error(format!("Fetch failed: {}", e), None))?
             {
@@ -3940,7 +4059,7 @@ impl CxMailMcp {
             // Folder + UID are the coordinates compose_draft/edit_draft want
             // (`reply_to_folder` / `reply_to_uid`); Message-ID is normalized so
             // the ID an agent copies is bracketed regardless of cache state.
-            let coords = format!("Folder: {}\nUID: {}\n", params.folder, params.uid);
+            let coords = format!("{id_line}Folder: {}\nUID: {}\n", params.folder, params.uid);
             let mid = normalized_mid(db_message_id.as_deref());
             let header = if let Some(m) = msg {
                 format!(
@@ -3983,9 +4102,10 @@ impl CxMailMcp {
         let recipients =
             fmt_recipient_lines(&parsed.to_list, &parsed.cc_list, &parsed.bcc_list);
         let header = format!(
-            "From: {} <{}>\nFolder: {}\nUID: {}\n{}Subject: {}\nDate: {}\nMessage-ID: {}\n\n",
+            "From: {} <{}>\n{}Folder: {}\nUID: {}\n{}Subject: {}\nDate: {}\nMessage-ID: {}\n\n",
             parsed.from_name.unwrap_or_default(),
             parsed.from_email,
+            id_line,
             params.folder,
             params.uid,
             recipients,
@@ -4003,7 +4123,7 @@ impl CxMailMcp {
 
     #[tool(
         name = "read_thread",
-        description = "Read all messages in a conversation thread by message_id. Returns Folder, UID and Message-ID for each message — pass the latest message's Folder + UID to compose_draft as reply_to_folder + reply_to_uid to thread and quote a reply."
+        description = "Read all messages in a conversation thread, by `id` (the cx- code of any message in it) or by account_id + message_id. Returns each message's cx- code, Folder, UID and Message-ID — pass the latest message's code to compose_draft as reply_to_id (or its Folder + UID as reply_to_folder + reply_to_uid) to thread and quote a reply."
     )]
     async fn read_thread(
         &self,
@@ -4031,7 +4151,8 @@ impl CxMailMcp {
                 // folder-scoped — without it an agent working from read_thread
                 // can't use compose_draft's reply_to_folder/reply_to_uid path.
                 format!(
-                    "Folder:{} | UID:{} | From: {} | {} | {} | {} | Message-ID: {}",
+                    "{}Folder:{} | UID:{} | From: {} | {} | {} | {} | Message-ID: {}",
+                    code_field(&conn, &params.account_id, &m.folder_name, m.uid),
                     m.folder_name,
                     m.uid,
                     m.from_email.as_deref().unwrap_or(""),
@@ -4135,7 +4256,11 @@ impl CxMailMcp {
                         None,
                     ));
                 }
-                let fetched = imap::fetch_raw_headers(&mut session, params.uid).await;
+                let same = imap::confirm_message(&mut session, &params.folder, params.uid, super::codes::expected().as_deref()).await;
+                let fetched = match same {
+                    Ok(()) => imap::fetch_raw_headers(&mut session, params.uid).await,
+                    Err(e) => Err(e),
+                };
                 let _ = imap::disconnect(session, &account.email).await;
                 let raw = fetched.map_err(|e| {
                     McpError::internal_error(format!("Header fetch failed: {}", e), None)
@@ -4149,15 +4274,13 @@ impl CxMailMcp {
                 // Cache it so a follow-up question costs nothing. Best-effort:
                 // a write failure must not fail the read.
                 let conn = self.open_db()?;
-                if let Err(e) = db::messages::store_raw_headers(
-                    &conn,
-                    &params.account_id,
-                    &params.folder,
-                    params.uid,
-                    &block,
-                ) {
-                    log::warn!("read_email_source: failed to cache headers: {e}");
-                }
+                super::codes::cache_if_same(&conn, &params.account_id, &params.folder, params.uid, |tx| {
+                    if let Err(e) =
+                        db::messages::store_raw_headers(tx, &params.account_id, &params.folder, params.uid, &block)
+                    {
+                        log::warn!("read_email_source: failed to cache headers: {e}");
+                    }
+                });
                 (block, "fetched from IMAP")
             }
         };
@@ -4214,8 +4337,10 @@ impl CxMailMcp {
         } else {
             // Shared held session, stored on arrival (`email::body_fetch`):
             // the phone's next open of this message reads SQLite.
+            let expect = super::codes::expected();
+            let at = At { folder: &params.folder, uid: params.uid, expect: expect.as_deref() };
             match crate::email::body_fetch::shared()
-                .fetch(Path::new(&self.db_path), &account, &params.folder, params.uid)
+                .fetch(Path::new(&self.db_path), &account, at)
                 .await
                 .map_err(|e| McpError::internal_error(format!("Fetch failed: {}", e), None))?
             {
@@ -5961,7 +6086,7 @@ impl CxMailMcp {
 
     #[tool(
         name = "open_email",
-        description = "Put a received message on screen for the user: selects that exact message in CXMail's reading pane (which also shows the rest of its thread) and brings CXMail to the front. Call it when the user wants to see a message you found or cited (\"open it\", \"show me that email\"). Address it by account_id + folder + uid from read_email / read_thread / search_emails. If CXMail is not running it is launched and opens the message once it is up. Errors when the message is not in this Mac's local cache. Sends nothing, marks nothing read and changes nothing."
+        description = "Put a received message on screen for the user: selects that exact message in CXMail's reading pane (which also shows the rest of its thread) and brings CXMail to the front. Call it when the user wants to see a message you found or cited (\"open it\", \"show me that email\"). Address it by `id` (its cx- code) or account_id + folder + uid from read_email / read_thread / search_emails. If CXMail is not running it is launched and opens the message once it is up. Errors when the message is not in this Mac's local cache. Sends nothing, marks nothing read and changes nothing."
     )]
     async fn open_email(
         &self,
@@ -6048,8 +6173,10 @@ impl CxMailMcp {
         }
 
         // On the account's held session (gotcha #69): no login per action.
+        let expect = super::codes::expected();
+        let at = At { folder: &params.from_folder, uid: params.uid, expect: expect.as_deref() };
         crate::email::body_fetch::shared()
-            .act(&account, &params.from_folder, params.uid, MailAction::Move { to: &params.to_folder })
+            .act(&account, at, MailAction::Move { to: &params.to_folder })
             .await
             .map_err(|e| McpError::internal_error(format!("Move failed: {}", e), None))?;
 
@@ -6089,8 +6216,10 @@ impl CxMailMcp {
             ));
         }
 
+        let expect = super::codes::expected();
+        let at = At { folder: &params.folder, uid: params.uid, expect: expect.as_deref() };
         crate::email::body_fetch::shared()
-            .act(&account, &params.folder, params.uid, MailAction::Move { to: archive })
+            .act(&account, at, MailAction::Move { to: archive })
             .await
             .map_err(|e| McpError::internal_error(format!("{}", e), None))?;
 
@@ -6130,8 +6259,10 @@ impl CxMailMcp {
             }
         };
 
+        let expect = super::codes::expected();
+        let at = At { folder: &params.folder, uid: params.uid, expect: expect.as_deref() };
         crate::email::body_fetch::shared()
-            .act(&account, &params.folder, params.uid, MailAction::Flag { add, flag })
+            .act(&account, at, MailAction::Flag { add, flag })
             .await
             .map_err(|e| McpError::internal_error(format!("{}", e), None))?;
 
@@ -6835,24 +6966,27 @@ impl CxMailMcp {
         let account = self.get_account(&conn, &params.account_id)?;
 
         let permanent = params.permanent.unwrap_or(false);
+        // The row to clean up afterwards: this one, not whatever a sync may
+        // have put at the same UID by then.
+        use rusqlite::OptionalExtension;
+        let row: Option<(i64, Option<String>)> = conn
+            .query_row(
+                "SELECT id, message_id FROM messages WHERE account_id = ?1 AND folder_name = ?2 AND uid = ?3",
+                rusqlite::params![params.account_id, params.folder, params.uid],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(|e| McpError::internal_error(format!("DB error: {e}"), None))?;
 
+        let expect = super::codes::expected();
+        let at = At { folder: &params.folder, uid: params.uid, expect: expect.as_deref() };
         if permanent {
-            // Its own session, logged out after: the mailbox-wide EXPUNGE is
-            // rare and destructive, and stays off the shared held session.
-            let mut session = imap::connect_for_account(&account)
+            // This one UID only: a mailbox-wide EXPUNGE would also purge what
+            // another client has marked \Deleted in the folder.
+            crate::email::body_fetch::shared()
+                .act(&account, at, MailAction::Expunge)
                 .await
-                .map_err(|e| McpError::internal_error(format!("IMAP connect failed: {}", e), None))?;
-            let _ = imap::select_folder(&mut session, &params.folder).await;
-            // Mark \Deleted and expunge
-            imap::store_flags(&mut session, params.uid, true, "\\Deleted")
-                .await
-                .map_err(|e| {
-                    McpError::internal_error(format!("Failed to mark deleted: {}", e), None)
-                })?;
-            imap::expunge(&mut session)
-                .await
-                .map_err(|e| McpError::internal_error(format!("Expunge failed: {}", e), None))?;
-            let _ = imap::disconnect(session, &account.email).await;
+                .map_err(|e| McpError::internal_error(format!("Permanent delete failed: {}", e), None))?;
         } else {
             let trash = db::folders::folder_for_account(&conn, &account.id, &account.provider, "trash");
             // Trash onto itself used to fall through to COPY + \Deleted +
@@ -6864,7 +6998,7 @@ impl CxMailMcp {
                 ));
             }
             crate::email::body_fetch::shared()
-                .act(&account, &params.folder, params.uid, MailAction::Move { to: &trash })
+                .act(&account, at, MailAction::Move { to: &trash })
                 .await
                 .map_err(|e| {
                     McpError::internal_error(format!("Move to trash failed: {}", e), None)
@@ -6872,11 +7006,10 @@ impl CxMailMcp {
         }
 
         // Remove from local DB cache
-        conn.execute(
-            "DELETE FROM messages WHERE account_id = ?1 AND folder_name = ?2 AND uid = ?3",
-            rusqlite::params![params.account_id, params.folder, params.uid],
-        )
-        .map_err(|e| McpError::internal_error(format!("DB cleanup failed: {}", e), None))?;
+        if let Some((id, message_id)) = row {
+            conn.execute("DELETE FROM messages WHERE id = ?1 AND message_id IS ?2", rusqlite::params![id, message_id])
+                .map_err(|e| McpError::internal_error(format!("DB cleanup failed: {}", e), None))?;
+        }
 
         notify(
             &Envelope::new("email-mutated", &params.account_id, &params.folder, params.uid)
@@ -7144,13 +7277,14 @@ impl CxMailMcp {
                 .open(&target_path)
                 .map_err(|e| {
                     McpError::internal_error(
-                        format!("Failed to create {}: {}", target_path.display(), e),
+                        // Unfenced, so without the sender's file name.
+                        format!("Failed to create the file in {}: {e}", target_path.parent().unwrap_or(&target_path).display()),
                         None,
                     )
                 })?;
             f.write_all(&data).map_err(|e| {
                 McpError::internal_error(
-                    format!("Failed to write {}: {}", target_path.display(), e),
+                    format!("Failed to write the file in {}: {e}", target_path.parent().unwrap_or(&target_path).display()),
                     None,
                 )
             })?;
@@ -8568,6 +8702,13 @@ impl CxMailMcp {
             .ok_or_else(|| {
                 McpError::internal_error("Cannot locate Agent Mode state directory".to_string(), None)
             })?;
+        // It works from the row here, so the row has to be the email asked for.
+        if let Some(expected) = super::codes::expected() {
+            let (found, _, _) = db::messages::get_message_headers(&conn, &params.account_id, &params.folder, params.uid)
+                .map_err(|e| McpError::internal_error(format!("DB error: {e}"), None))?;
+            imap::same_message(found.as_deref(), &expected, &params.folder, params.uid)
+                .map_err(|e| McpError::invalid_params(e.to_string(), None))?;
+        }
         agent_mode::set_thread_override(
             &conn,
             &remote_db,
@@ -9448,12 +9589,27 @@ impl ServerHandler for CxMailMcp {
 
     async fn call_tool(
         &self,
-        request: rmcp::model::CallToolRequestParams,
+        mut request: rmcp::model::CallToolRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResult, McpError> {
         let name = request.name.to_string();
+        // A `cx-…` code becomes the coordinates the tool takes, or a refusal.
+        let mut args = request.arguments.take().unwrap_or_default();
+        let named = super::codes::expand(&name, &mut args, || self.open_db(), &super::codes::Live).await?;
+        request.arguments = Some(args);
         let tcc = rmcp::handler::server::tool::ToolCallContext::new(self, request, context);
-        let result = self.tool_router.call(tcc).await?;
+        let reads = named.as_ref().and_then(|n| n.reads.clone());
+        let (note, email) = named.map(|n| (n.note, n.message_id)).unzip();
+        let mut result = super::codes::with_expected(email, async {
+            let result = self.tool_router.call(tcc).await?;
+            if let Some((account_id, folder, uid)) = &reads {
+                super::codes::confirm_row(&self.open_db()?, account_id, folder, *uid)?;
+            }
+            Ok::<_, McpError>(result)
+        })
+        .await?;
+        // Last, so nothing that reads the first block of a result moves.
+        result.content.extend(note.map(super::untrusted::server_note));
         Ok(super::untrusted::wrap_result(&name, result))
     }
 
@@ -13408,6 +13564,49 @@ mod held_session_actions {
         let _ = std::fs::remove_file(&path);
     }
 
+    /// A code as the search query obeys the search's own rules.
+    #[tokio::test]
+    async fn searching_by_code_respects_hidden_accounts_and_dates() {
+        let (mcp, path) = mcp("codesearch");
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "INSERT INTO accounts (id, email, provider, imap_host, smtp_host, hidden_from_aggregates)
+               VALUES ('quiet', 'quiet@example.net', 'offline', 'i', 's', 1);
+             INSERT INTO messages (account_id, folder_name, uid, message_id, subject, from_email, date)
+               VALUES ('quiet', 'INBOX', 4, '<m1@example.com>', 'Rates', 'j@kestrel.example', '2026-12-01T10:00:00Z');",
+        )
+        .unwrap();
+        let code = cxmail_core::mail::short_id::code_for("<m1@example.com>").unwrap();
+        let search = |account_ids: Option<Vec<String>>, since: Option<&str>, until: Option<&str>| {
+            let params = SearchEmailsParams {
+                query: format!("cx-{code}"),
+                limit: None,
+                account_ids,
+                since: since.map(Into::into),
+                until: until.map(Into::into),
+            };
+            let mcp = &mcp;
+            async move { serde_json::to_string(&mcp.search_emails(Parameters(params)).await.unwrap()).unwrap() }
+        };
+        let quiet = || Some(vec!["quiet".to_string()]);
+        let out = search(None, None, None).await;
+        assert!(!out.contains("UID:4") && out.contains("Skipped 1 account"), "{out}");
+        assert!(search(quiet(), None, None).await.contains("UID:4"));
+        assert!(search(quiet(), Some("2026-12-01"), Some("2026-12-02")).await.contains("UID:4"));
+        for (since, until) in [(Some("2026-12-02"), None), (None, Some("2026-12-01"))] {
+            assert!(!search(quiet(), since, until).await.contains("UID:4"), "{since:?} {until:?}");
+        }
+        // A visible copy is listed, and the note still says what was skipped.
+        conn.execute_batch(
+            "INSERT INTO messages (account_id, folder_name, uid, message_id, subject, from_email, date)
+               VALUES ('acct', 'INBOX', 5, '<m1@example.com>', 'Rates', 'j@kestrel.example', '2026-12-01T10:00:00Z');",
+        )
+        .unwrap();
+        let out = search(None, None, None).await;
+        assert!(out.contains("UID:5") && !out.contains("UID:4") && out.contains("Skipped 1 account"), "{out}");
+        let _ = std::fs::remove_file(&path);
+    }
+
     /// Agent Mode's pre-launch gate fails closed: no cached body (or any other
     /// reason the check cannot run) is "unavailable", never a pass, and only a
     /// stored or fresh model verdict carries probabilities.
@@ -13555,6 +13754,12 @@ mod held_session_actions {
             }))
             .await
             .unwrap();
+
+        // Asked for by code, and a sync has since put another email at that UID.
+        let thread = || SetAgentModeThreadParams { account_id: "acct".into(), folder: "INBOX".into(), uid: 12, mode: "force".into() };
+        let expecting = |id: &str| crate::mcp::codes::with_expected(Some(id.to_string()), server.set_agent_mode_thread(Parameters(thread())));
+        assert!(expecting("<other@kestrel.example>").await.unwrap_err().message.contains("no longer the email"));
+        assert!(expecting("m12@kestrel.example").await.is_ok());
 
         // Never auto or full-access.
         let broad = server

@@ -18,6 +18,22 @@ async fn remove_account(state: State<'_, AppState>, account_id: String) -> Resul
 async fn test_connection(state: State<'_, AppState>, account_id: String) -> Result<ConnectionStatus, AppError>
 ```
 
+## Links and short IDs
+
+```rust
+// fetch_missing.rs: sync the folders that could hold mail this Mac lacks, then say
+// whether it arrived. Exactly one of draft_id / message_id. At most 25 seconds.
+#[tauri::command]
+async fn fetch_missing_mail(app: AppHandle, draft_id: Option<String>, message_id: Option<String>,
+    account: Option<String>, folder: Option<String>) -> Result<FetchOutcome, AppError>
+
+// commands/claude_handoff.rs: the Copy ID line, `cx-7k3qf2a · Dana: “Subject here”`.
+// Errors for a draft or an email without a Message-ID.
+#[tauri::command]
+async fn get_email_id(state: State<'_, AppState>, account_id: String, folder_name: String, uid: u32)
+    -> Result<String, AppError>
+```
+
 ## Auth Commands (commands/auth.rs)
 
 ```rust

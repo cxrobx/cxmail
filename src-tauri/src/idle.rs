@@ -277,6 +277,9 @@ pub(crate) async fn mini_sync(
     email: &str,
     folder: &str,
 ) {
+    // One sync of a folder at a time in this process (`fetch_missing::gate`).
+    let gate = crate::fetch_missing::gate(account_id, folder);
+    let turn = gate.enter().await;
     let mut prepared = {
         let conn = state.db.safe_lock();
         match sync::prepare_folder_sync(&conn, account_id, folder) {
@@ -468,6 +471,7 @@ pub(crate) async fn mini_sync(
         }
     }
 
+    turn.completed();
     if total_new > 0 {
         log::info!(
             "IDLE mini_sync: {} new message(s) for {}",

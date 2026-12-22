@@ -1,5 +1,6 @@
 import { api } from "@/lib/tauri";
 import { openDraftForEdit } from "@/lib/draftCompose";
+import { lookUpOrFetch, notFoundMessage } from "@/lib/fetchMissing";
 
 /**
  * What a `cxmail://draft/…` link names. Two forms:
@@ -33,22 +34,19 @@ export function parseDraftLink(url: string): DraftLink | null {
   return { accountId: first, uid };
 }
 
-/** Attempts × interval for a draft that has not reached the local DB yet. */
-const ATTEMPTS = 4;
-const RETRY_MS = 750;
-
 /**
- * Resolve a draft link against this Mac's DB and open its compose window.
- * Resolves to the window id, or null when the draft isn't known here.
+ * Open a draft link's compose window. A draft this Mac doesn't know yet is
+ * fetched first (every account's Drafts folder: the link names no account).
+ * Resolves to null once the window is open, or to the line saying why it isn't.
  */
 export async function openDraftLink(link: DraftLink): Promise<string | null> {
-  for (let attempt = 0; attempt < ATTEMPTS; attempt++) {
-    if (attempt > 0) await new Promise((r) => setTimeout(r, RETRY_MS));
-    const loc =
-      "draftId" in link
-        ? await api.compose.resolveDraftLink({ draftId: link.draftId })
-        : await api.compose.resolveDraftLink({ accountId: link.accountId, uid: link.uid });
-    if (loc) return openDraftForEdit(loc.account_id, loc.folder, loc.uid);
-  }
-  return null;
+  const got = await lookUpOrFetch(
+    () => api.compose.resolveDraftLink("draftId" in link ? { draftId: link.draftId } : link),
+    "draftId" in link ? { draftId: link.draftId } : null,
+    "draft",
+  );
+  if (got.value === null) return notFoundMessage("draft", got.outcome);
+  const { account_id, folder, uid } = got.value;
+  const opened = await openDraftForEdit(account_id, folder, uid);
+  return opened ? null : "Couldn't open that draft";
 }

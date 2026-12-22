@@ -21,6 +21,7 @@ import type {
   ImagePolicy,
   ImapAccountSettings,
   DiscoveredConfig,
+  FetchOutcome,
   Folder,
   MessagePage,
   MessageDetail,
@@ -425,6 +426,14 @@ export const api = {
         account: link.account ?? null,
         folder: link.folder ?? null,
         uid: link.uid ?? null,
+      }),
+    /** Sync the folders that could hold mail this Mac lacks (`fetch_missing.rs`). */
+    fetchMissing: (missing: { draftId: string } | { messageId: string; account?: string; folder?: string }) =>
+      invoke<FetchOutcome>("fetch_missing_mail", {
+        draftId: "draftId" in missing ? missing.draftId : null,
+        messageId: "messageId" in missing ? missing.messageId : null,
+        account: "messageId" in missing ? (missing.account ?? null) : null,
+        folder: "messageId" in missing ? (missing.folder ?? null) : null,
       }),
     getThread: (accountId: string, messageId: string) =>
       invoke<MessagePage["messages"]>("get_thread", { accountId, messageId }),
@@ -850,6 +859,9 @@ export const api = {
       invoke<SessionHandoff>("open_email_in_session", { accountId, folderName, uid }),
     getPrompt: (accountId: string, folderName: string, uid: number) =>
       invoke<string>("get_claude_prompt", { accountId, folderName, uid }),
+    /** `cx-7k3qf2a · Dana: “Subject here”`, for Copy ID. Rejects for mail without an ID. */
+    getEmailId: (accountId: string, folderName: string, uid: number) =>
+      invoke<string>("get_email_id", { accountId, folderName, uid }),
     listRepos: () => invoke<ClaudeRepo[]>("list_claude_repos"),
     setRepo: (key: ClaudeRepoKey, repoPath: string) =>
       invoke<ClaudeRepo>("set_claude_repo", { key, repoPath }),

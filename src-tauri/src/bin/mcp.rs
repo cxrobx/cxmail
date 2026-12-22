@@ -16,6 +16,11 @@
 //!   cxmail-mcp remote chat [<account_id> <folder> <uid>] [--model <id>]
 //!                            CXMail Remote's chat: the desktop chat panel's
 //!                            launch and permission gate over JSON lines.
+//!   cxmail-mcp remote email-id <account_id> <folder> <uid>
+//!                            The email's cx- short ID and how to name it.
+//!   cxmail-mcp remote fetch-missing
+//!                            Ask the running app to sync mail this Mac lacks
+//!                            (a FetchRequest on stdin), and wait for its answer.
 //!   cxmail-mcp voice-export <out.jsonl>
 //!                            Reconcile and export the local voice dataset.
 //! Register with Claude Code via the repo-root `.mcp.json`:
@@ -319,7 +324,8 @@ async fn main() -> anyhow::Result<()> {
         args.get(2).map(String::as_str),
         // `risk-check` (Agent Mode's pre-launch gate) runs on every claimed
         // message: no startup migrations or other unrelated startup work.
-        Some("compose-identity" | "campaign-preview" | "campaign-stage" | "campaign-change-preview" | "risk-check")
+        Some("compose-identity" | "campaign-preview" | "campaign-stage" | "campaign-change-preview" | "risk-check"
+            | "email-id" | "fetch-missing")
     ) || args[2..] == ["campaign-approve", "--changes"]) {
         let (code, out) = run_remote(&db_path.to_string_lossy(), &args[2..]).await;
         println!("{out}");
@@ -679,6 +685,29 @@ async fn run_remote(db_path: &str, args: &[String]) -> (i32, String) {
             },
             None => err("uid must be a number".into()),
         },
+        // Copy ID and the session prompt's opening lines (remote/server.py). Read-only.
+        Some("email-id") if args.len() == 4 => match uid(args.get(3)).filter(|u| *u > 0) {
+            Some(u) => match cxmail_lib::open_mail_read_conn(std::path::Path::new(db_path))
+                .and_then(|conn| cxmail_lib::email::email_id::load(&conn, &args[1], &args[2], u))
+            {
+                Ok(id) => (0, serde_json::to_string(&id).unwrap_or_default()),
+                Err(e) => err(e.to_string()),
+            },
+            None => err("uid must be a number".into()),
+        },
+        // A link the mini can't resolve: ask the running app to sync, and wait.
+        // The request is JSON on stdin, because it came out of a link.
+        Some("fetch-missing") if args.len() == 1 => {
+            use std::io::Read;
+            let request = serde_json::from_reader(std::io::stdin().lock().take(16_384));
+            match request {
+                Ok(request) => match cxmail_core::bridge::request_fetch(request).await {
+                    Ok(outcome) => (0, serde_json::to_string(&outcome).unwrap_or_default()),
+                    Err(e) => err(e.to_string()),
+                },
+                Err(_) => err("Invalid fetch request".into()),
+            }
+        }
         // Agent Mode's pre-launch risk gate (remote/agent_mode.py).
         Some("risk-check") if args.len() == 4 => match uid(args.get(3)).filter(|u| *u > 0) {
             Some(u) => (0, cxmail_lib::mcp::server::agent_mode_risk_report(db_path, &args[1], &args[2], u).await.to_string()),

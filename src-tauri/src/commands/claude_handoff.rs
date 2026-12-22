@@ -9,6 +9,7 @@ use super::settings::{read_herdr_host, read_session_harness, SessionHarness};
 use super::t3_handoff::{open_email_in_t3, T3Handoff};
 use crate::db;
 use crate::db::claude_repos::ResolvedRepo;
+use crate::email::email_id::{self, EmailId};
 use crate::email::{imap, parser};
 use crate::error::AppError;
 use crate::{AppState, LockExt};
@@ -129,7 +130,7 @@ pub(crate) async fn open_email_in_terminal(
         )
     })?;
 
-    let (row, account, attachments_meta, mapped_repo) = {
+    let (row, id, account, attachments_meta, mapped_repo) = {
         let conn = state.db.safe_lock();
         let row = db::messages::get_by_uid(&conn, &account_id, &folder_name, uid)?
             .ok_or_else(|| {
@@ -142,7 +143,8 @@ pub(crate) async fn open_email_in_terminal(
         // lookups, and taking the mutex a second time during a sync is how
         // `fetchBody` ends up stuck on "Loading message…" (gotcha #11).
         let repo = db::claude_repos::resolve_for_message(&conn, &account_id, &folder_name, uid)?;
-        (row, account, atts, repo)
+        let id = email_id::load(&conn, &account_id, &folder_name, uid)?;
+        (row, id, account, atts, repo)
     };
 
     let app_dir = app
@@ -191,6 +193,7 @@ pub(crate) async fn open_email_in_terminal(
     }
 
     let email_json = serde_json::json!({
+        "id": id.code,
         "account_id": account_id,
         "folder": folder_name,
         "uid": uid,
@@ -220,17 +223,15 @@ pub(crate) async fn open_email_in_terminal(
         .unwrap_or_else(|| scratch.clone());
 
     let mut prompt = build_prompt(
-        &account_id,
-        &folder_name,
-        uid,
-        &row,
-        &saved_attachments,
+        &id.reference,
+        row.has_attachments,
+        saved_attachments.len(),
         &scratch,
         repo.as_ref(),
         missing_repo_path.as_deref(),
     );
     if let Some(host) = &herdr_host {
-        prompt.push_str(&host_account_note(host, &account_id, &account.email));
+        prompt.push_str(&host_account_note(host, &id, &account_id, &account.email));
     }
     let prompt_path = scratch.join("prompt.txt");
     fs::write(&prompt_path, &prompt)?;
@@ -439,9 +440,18 @@ fn split_for_handoff(
     }
 }
 
+/// Every handoff prompt ends with this. The MCP server's own instructions say
+/// the same, but a session can start before it connects.
+pub(crate) const SESSION_RULE: &str = "Help me think it through: summarize, draft replies, whatever I ask. \
+Please do NOT take write actions (send, delete, move, flag, archive, draft) unless I explicitly ask for them.";
+
 /// Account ids are minted per install, so this Mac's id can mean nothing to the
 /// host's `cxmail` MCP. The address and the IMAP folder and uid hold everywhere.
-fn host_account_note(host: &str, account_id: &str, email: &str) -> String {
+/// Empty when the email is named by its short ID, which is the same on every Mac.
+pub(crate) fn host_account_note(host: &str, id: &EmailId, account_id: &str, email: &str) -> String {
+    if id.code.is_some() && !id.clash {
+        return String::new();
+    }
     format!(
         "\nThis session runs on {host}, not the Mac that opened it. CXMail numbers accounts per \
 Mac, so if account_id {account_id} isn't found here, call list_accounts, find {email}, and use \
@@ -512,33 +522,42 @@ pub async fn get_claude_prompt(
     uid: u32,
 ) -> Result<String, AppError> {
     let herdr_host = herdr_host(&app)?;
-    let (row, account, attachments_meta, repo) = {
+    let (id, account, attachments_meta, repo) = {
         let conn = state.db.safe_lock();
-        let row = db::messages::get_by_uid(&conn, &account_id, &folder_name, uid)?
-            .ok_or_else(|| {
-                AppError::NotFound(format!("Message uid {} not found in {}", uid, folder_name))
-            })?;
+        let id = email_id::load(&conn, &account_id, &folder_name, uid)?;
         let account = db::accounts::get_by_id(&conn, &account_id)?
             .ok_or_else(|| AppError::NotFound("Account not found".into()))?;
         let atts = db::messages::get_attachments(&conn, &account_id, &folder_name, uid)?;
         let repo = db::claude_repos::resolve_for_message(&conn, &account_id, &folder_name, uid)?;
-        (row, account, atts, repo)
+        (id, account, atts, repo)
     };
 
     let (repo, missing_repo_path) = split_for_handoff(repo, herdr_host.as_deref());
     let mut prompt = build_copy_prompt(
-        &account_id,
-        &folder_name,
-        uid,
-        &row,
-        &attachments_meta,
+        &id.reference,
+        attachments_meta.len(),
         repo.as_ref(),
         missing_repo_path.as_deref(),
     );
     if let Some(host) = &herdr_host {
-        prompt.push_str(&host_account_note(host, &account_id, &account.email));
+        prompt.push_str(&host_account_note(host, &id, &account_id, &account.email));
     }
     Ok(prompt)
+}
+
+/// Copy ID: `cx-7k3qf2a · Dana: “Subject here”`, ready to paste into any session.
+#[tauri::command]
+pub async fn get_email_id(
+    state: State<'_, AppState>,
+    account_id: String,
+    folder_name: String,
+    uid: u32,
+) -> Result<String, AppError> {
+    let conn = state.open_read_conn()?;
+    let id = email_id::load(&conn, &account_id, &folder_name, uid)?;
+    id.text.ok_or_else(|| {
+        AppError::General(if id.clash { email_id::CLASH } else { email_id::NONE }.into())
+    })
 }
 
 /// The `command` value for a Ghostty surface configuration: the launch script,
@@ -716,7 +735,7 @@ fn sanitize_filename(name: &str) -> String {
     let cleaned: String = name
         .chars()
         .map(|c| {
-            if c == '/' || c == '\\' || c == '\0' {
+            if c == '/' || c == '\\' || c.is_control() {
                 '_'
             } else {
                 c
@@ -757,32 +776,23 @@ async fn fetch_all_attachments(
     Ok(out)
 }
 
-#[allow(clippy::too_many_arguments)]
+/// `reference` (here and below) is `email_id::load`'s. Nothing a sender wrote
+/// goes into a prompt: no subject, no name, no attachment's filename.
 fn build_prompt(
-    account_id: &str,
-    folder: &str,
-    uid: u32,
-    row: &db::messages::MessageRow,
-    saved_attachments: &[(String, u64)],
+    reference: &str,
+    has_attachments: bool,
+    saved_attachments: usize,
     scratch: &Path,
     repo: Option<&ResolvedRepo>,
     missing_repo_path: Option<&str>,
 ) -> String {
-    let subject = row.subject.as_deref().unwrap_or("(no subject)");
-    let from_name = row.from_name.as_deref().unwrap_or("");
-    let from_email = row.from_email.as_deref().unwrap_or("");
-
-    let mut s = String::new();
-    s.push_str(
-        "I'm in a CXMail session scoped to one specific email. \
-Help me think through it — summarize, draft replies, whatever I ask.\n\n",
-    );
+    let mut s = format!("{reference}\n\n");
     if let Some(repo) = repo {
         // Name the row that chose this directory. When mail lands somewhere
         // surprising, "which rule did that?" is the only question worth
         // answering, and it should not need a log.
         s.push_str(&format!(
-            "You are in {repo_path} — the repo CXMail maps this email to \
+            "You are in {repo_path}, the repo CXMail maps this email to \
 ({scope} {source}). Its CLAUDE.md and code apply.\n\n",
             repo_path = repo.repo_path,
             scope = repo.scope.as_str(),
@@ -796,72 +806,35 @@ there right now (moved, or on an unmounted volume), so this session started in \
 its scratch directory instead.\n\n"
         ));
     }
-    s.push_str("Email reference:\n");
-    s.push_str(&format!("  account_id: {account_id}\n"));
-    s.push_str(&format!("  folder:     {folder}\n"));
-    s.push_str(&format!("  uid:        {uid}\n"));
-    s.push_str(&format!("  subject:    {subject}\n"));
-    s.push_str(&format!("  from:       {from_name} <{from_email}>\n\n"));
-    s.push_str(
-        "Use the `cxmail` MCP server (tool: read_email) with those account_id / folder / uid \
-values to load the full body before responding.\n",
-    );
-    // Absolute, and reachable: once the cwd is the repo, "this directory" means
-    // the repo, and the scratch dir is only readable because the launch script
-    // passes it to --add-dir.
-    s.push_str(&format!(
-        "{email_json} has the same identifiers if you need to re-read them.\n",
-        email_json = scratch.join("email.json").display(),
-    ));
-    if saved_attachments.is_empty() {
-        if row.has_attachments {
+    if saved_attachments == 0 {
+        if has_attachments {
             s.push_str(
-                "\nThis email has attachments, but pre-fetching them failed. If I ask about them, \
-tell me so I can retry or download from CXMail directly.\n",
+                "This email has attachments, but pre-fetching them failed. If I ask about them, \
+tell me so I can retry or download from CXMail directly.\n\n",
             );
         }
     } else {
+        // Absolute, and reachable: once the cwd is the repo, "this directory"
+        // means the repo, and the scratch dir is only readable because the
+        // launch script passes it to --add-dir.
         s.push_str(&format!(
-            "\nAttachments are already downloaded to {}/:\n",
+            "Its attachments ({saved_attachments}) are already downloaded to {}/. Read them with \
+your Read tool if I ask about them.\n\n",
             scratch.join("attachments").display()
         ));
-        for (name, size) in saved_attachments {
-            s.push_str(&format!("  - {name} ({size} bytes)\n"));
-        }
-        s.push_str("Read them with your Read tool if I ask about them.\n");
     }
-    s.push_str(
-        "\nPlease do NOT take write actions (send_email, delete, move, flag, archive, \
-compose_draft) unless I explicitly ask for them.\n",
-    );
+    s.push_str(SESSION_RULE);
+    s.push('\n');
     s
 }
 
 fn build_copy_prompt(
-    account_id: &str,
-    folder: &str,
-    uid: u32,
-    row: &db::messages::MessageRow,
-    attachments: &[crate::email::parser::AttachmentMeta],
+    reference: &str,
+    attachments: usize,
     repo: Option<&ResolvedRepo>,
     missing_repo_path: Option<&str>,
 ) -> String {
-    let subject = row.subject.as_deref().unwrap_or("(no subject)");
-    let from_name = row.from_name.as_deref().unwrap_or("");
-    let from_email = row.from_email.as_deref().unwrap_or("");
-
-    let mut s = String::new();
-    s.push_str(
-        "I want help thinking through a specific email from my CXMail inbox — \
-summarize, draft replies, whatever I ask.\n\n",
-    );
-    s.push_str("Email reference:\n");
-    s.push_str(&format!("  account_id: {account_id}\n"));
-    s.push_str(&format!("  folder:     {folder}\n"));
-    s.push_str(&format!("  uid:        {uid}\n"));
-    s.push_str(&format!("  subject:    {subject}\n"));
-    s.push_str(&format!("  from:       {from_name} <{from_email}>\n"));
-    s.push_str(&format!("  date:       {}\n", row.date));
+    let mut s = format!("{reference}\n");
     // This prompt is pasted into a session someone else started, in whatever
     // directory that session happens to be in — so unlike the launched handoff
     // (which is already there), the repo has to arrive as an instruction. The
@@ -870,47 +843,28 @@ summarize, draft replies, whatever I ask.\n\n",
     // reads as a bad mapping rather than a bad quote.
     if let Some(repo) = repo {
         s.push_str(&format!(
-            "  repo:       {repo_path}   (mapped from {scope} {source})\n\n",
+            "\nIts project is {repo_path} (mapped from {scope} {source}). Unless you are already \
+working there, start with:\n\n  cd {cd}\n",
             repo_path = repo.repo_path,
             scope = repo.scope.as_str(),
             source = repo.source,
-        ));
-        s.push_str(&format!(
-            "That repo is the project this email is about. Unless you are already working \
-there, start with:\n\n  cd {}\n\n",
-            shell_quote(&repo.repo_path)
+            cd = shell_quote(&repo.repo_path),
         ));
     } else if let Some(missing) = missing_repo_path {
         // Deliberately no `cd`. Naming it is still worth doing — it tells the
         // user which mapping to fix — but sending a session into a directory
         // that isn't there just produces a confusing error.
         s.push_str(&format!(
-            "  repo:       {missing} — mapped, but that directory isn't there right now\n\n"
+            "\nIt is mapped to {missing}, but that directory isn't there right now.\n"
         ));
-    } else {
-        s.push('\n');
     }
-    s.push_str(
-        "If you have the `cxmail` MCP server available, call its `read_email` tool with \
-the account_id / folder / uid above to load the full body. Otherwise, ask me to paste it.\n",
-    );
-    if !attachments.is_empty() {
-        s.push_str("\nThis email has attachments:\n");
-        for a in attachments {
-            let name = a.filename.as_deref().unwrap_or("(unnamed)");
-            s.push_str(&format!(
-                "  - {} ({}, {} bytes)\n",
-                name, a.content_type, a.size_bytes
-            ));
-        }
-        s.push_str(
-            "Ask me to download any of them from CXMail (or via the cxmail MCP) if you need the contents.\n",
-        );
+    if attachments > 0 {
+        s.push_str(&format!(
+            "\nIt has {attachments} attachment{}: list_attachments and download_attachment if I ask about them.\n",
+            if attachments == 1 { "" } else { "s" }
+        ));
     }
-    s.push_str(
-        "\nPlease do NOT take write actions (send, delete, move, flag, archive, draft) \
-unless I explicitly ask for them.\n",
-    );
+    s.push_str(&format!("\n{SESSION_RULE}\n"));
     s
 }
 
@@ -963,28 +917,40 @@ mod tests {
         }
     }
 
-    fn a_row() -> db::messages::MessageRow {
-        db::messages::MessageRow {
-            uid: 7,
-            account_id: Some("acct".into()),
-            folder_name: Some("INBOX".into()),
-            subject: Some("Re: scope".into()),
-            from_name: Some("Dana".into()),
-            from_email: Some("dana@northwind.example".into()),
-            date: "2026-08-20T10:00:00Z".into(),
-            snippet: None,
-            is_read: true,
-            is_flagged: false,
-            has_attachments: false,
-            size_bytes: 0,
-            category: None,
-            is_muted: false,
-            is_pinned: false,
-            thread_count: 1,
-            thread_draft_count: 0,
-            thread_root_id: None,
-            thread_has_unread: false,
+    const REFERENCE: &str = "Email: cx-7k3qf2a\nRead it first.";
+
+    fn an_id(code: Option<&str>, clash: bool) -> EmailId {
+        EmailId {
+            code: code.map(Into::into),
+            clash,
+            label: String::new(),
+            text: None,
+            reference: REFERENCE.into(),
         }
+    }
+
+    /// A short ID is the same on every Mac, so only the long form needs telling
+    /// the other Mac how to find the account.
+    #[test]
+    fn the_other_macs_account_note_is_only_for_the_long_form() {
+        assert_eq!(host_account_note("mini", &an_id(Some("cx-7k3qf2a"), false), "acct", "me@example.com"), "");
+        for id in [an_id(None, false), an_id(Some("cx-7k3qf2a"), true)] {
+            let note = host_account_note("mini", &id, "acct", "me@example.com");
+            assert!(note.contains("list_accounts") && note.contains("me@example.com"), "{note}");
+        }
+    }
+
+    #[test]
+    fn both_prompts_lead_with_the_email_and_carry_the_rule() {
+        let copied = build_copy_prompt(REFERENCE, 2, None, None);
+        let launched = build_prompt(REFERENCE, true, 3, Path::new("/s"), None, None);
+        for prompt in [&copied, &launched] {
+            assert!(prompt.starts_with(REFERENCE), "{prompt}");
+            assert!(prompt.trim_end().ends_with(SESSION_RULE), "{prompt}");
+        }
+        assert!(copied.contains("It has 2 attachments"), "{copied}");
+        assert!(launched.contains("Its attachments (3) are already downloaded to /s/attachments/"), "{launched}");
+        assert!(build_prompt(REFERENCE, true, 0, Path::new("/s"), None, None).contains("pre-fetching them failed"));
     }
 
     fn resolved(path: &str) -> ResolvedRepo {
@@ -1001,11 +967,8 @@ mod tests {
     #[test]
     fn the_copied_prompt_carries_a_cd_into_the_mapped_repo() {
         let prompt = build_copy_prompt(
-            "acct",
-            "INBOX",
-            7,
-            &a_row(),
-            &[],
+            REFERENCE,
+            0,
             Some(&resolved("/Users/x/Projects/cxventures")),
             None,
         );
@@ -1014,8 +977,8 @@ mod tests {
             "no usable cd line:\n{prompt}"
         );
         assert!(
-            prompt.contains("repo:       /Users/x/Projects/cxventures"),
-            "the repo should also appear in the reference block:\n{prompt}"
+            prompt.contains("Its project is /Users/x/Projects/cxventures"),
+            "the repo should also be named:\n{prompt}"
         );
         assert!(prompt.contains("mapped from contact northwind.example"), "{prompt}");
     }
@@ -1024,11 +987,8 @@ mod tests {
     #[test]
     fn the_copied_cd_is_shell_quoted() {
         let prompt = build_copy_prompt(
-            "acct",
-            "INBOX",
-            7,
-            &a_row(),
-            &[],
+            REFERENCE,
+            0,
             Some(&resolved("/Users/x/Dropbox (Work)/client repo")),
             None,
         );
@@ -1056,11 +1016,8 @@ mod tests {
     #[test]
     fn a_missing_repo_is_named_but_never_cd_into() {
         let prompt = build_copy_prompt(
-            "acct",
-            "INBOX",
-            7,
-            &a_row(),
-            &[],
+            REFERENCE,
+            0,
             None,
             Some("/Users/x/clients/voltworks-moved"),
         );
@@ -1072,11 +1029,11 @@ mod tests {
     /// With nothing mapped the prompt is what it always was — no repo line, no
     /// cd, no mention of a mapping the user has not made.
     #[test]
-    fn an_unmapped_email_copies_the_prompt_it_always_did() {
-        let prompt = build_copy_prompt("acct", "INBOX", 7, &a_row(), &[], None, None);
+    fn an_unmapped_email_mentions_no_repo() {
+        let prompt = build_copy_prompt(REFERENCE, 0, None, None);
         assert!(!prompt.contains("cd "), "{prompt}");
-        assert!(!prompt.contains("repo:"), "{prompt}");
-        assert!(prompt.contains("Email reference:"), "{prompt}");
+        assert!(!prompt.contains("project") && !prompt.contains("mapped"), "{prompt}");
+        assert!(prompt.starts_with(REFERENCE), "{prompt}");
     }
 
     /// The whole point of the mapping: land in the repo, and still be able to
@@ -1306,7 +1263,7 @@ mod tests {
     /// account that doesn't depend on the id it was given.
     #[test]
     fn the_host_note_names_the_address_to_find_the_account_by() {
-        let note = host_account_note("user@host", "acct-uuid", "someone@northwind.example");
+        let note = host_account_note("user@host", &an_id(None, false), "acct-uuid", "someone@northwind.example");
         assert!(note.contains("user@host"), "{note}");
         assert!(note.contains("acct-uuid"), "{note}");
         assert!(note.contains("list_accounts"), "{note}");

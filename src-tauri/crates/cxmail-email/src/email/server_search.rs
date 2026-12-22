@@ -13,6 +13,16 @@ fn imap_quote(value: &str) -> String {
     format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
+/// SEARCH for one exact Message-ID, or None for an id that has no safe spelling
+/// in a quoted string (a sender chose it). Any provider: Gmail answers the
+/// standard `HEADER` key too. The brackets matter, since the match is a
+/// substring one: without them `a@x` also finds `ba@x`.
+pub fn message_id_query(message_id: &str) -> Option<String> {
+    let id = cxmail_core::mail::message_id::normalize_message_id(message_id)?;
+    let safe = id.len() <= 998 && id.bytes().all(|b| (0x21..0x7f).contains(&b) && !matches!(b, b'"' | b'\\'));
+    safe.then(|| format!("HEADER Message-ID \"{id}\""))
+}
+
 /// Take the date part of a bound that may carry a time suffix
 /// ("2026-06-24T23:59:59" → 2026-06-24).
 fn date_part(value: &str) -> Option<NaiveDate> {
@@ -245,5 +255,16 @@ mod tests {
         let q = build_imap_search_query(&f);
         assert!(q.contains("TEXT \"budget\""));
         assert!(!q.contains("promo"));
+    }
+
+    #[test]
+    fn a_message_id_search_is_exact_and_cannot_break_out_of_its_quotes() {
+        assert_eq!(message_id_query("a.b+c@x.example").unwrap(), "HEADER Message-ID \"<a.b+c@x.example>\"");
+        assert_eq!(message_id_query(" <a@x.example> ").unwrap(), "HEADER Message-ID \"<a@x.example>\"");
+        for bad in ["", "<a\"@x.example>", "<a\\@x.example>", "<a@x.example\r\nA1 DELETE INBOX>", "<é@x.example>"] {
+            let q = message_id_query(bad);
+            assert!(q.is_none() || !q.as_deref().unwrap().contains("DELETE"), "{bad:?} -> {q:?}");
+        }
+        assert_eq!(message_id_query("<a\"b@x.example>"), None);
     }
 }

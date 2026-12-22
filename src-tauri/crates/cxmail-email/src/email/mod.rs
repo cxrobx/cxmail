@@ -11,6 +11,7 @@ pub mod chat_agent;
 pub mod draft_local;
 pub mod draft_revisions;
 pub mod document_text;
+pub mod email_id;
 pub mod event_input;
 pub mod embeddings;
 pub mod external_writer;

@@ -108,6 +108,21 @@ pub fn get(conn: &Connection, draft_id: &str) -> Result<Option<DraftRow>, AppErr
     Ok(row)
 }
 
+/// [`get`] for a link somebody clicked: only a draft that is in the Drafts
+/// folder of an account that is switched on. A pointer to anywhere else is a
+/// copy in Trash or All Mail, not the draft. And only while the folder is still
+/// numbered as it was: after that the UID can be another draft, so the caller
+/// syncs, which finds the draft by its id. The phone's rule too (`server.py`).
+pub fn open_target(conn: &Connection, draft_id: &str) -> Result<Option<DraftRow>, AppError> {
+    let Some(row) = get(conn, draft_id)? else { return Ok(None) };
+    let active = super::accounts::get_by_id(conn, &row.account_id)?.is_some_and(|a| a.is_active);
+    let synced = super::sync_state::get(conn, &row.account_id, &row.folder_name)?.and_then(|s| s.uidvalidity);
+    Ok((active
+        && synced == Some(row.uidvalidity)
+        && super::folders::is_drafts_folder(conn, &row.account_id, &row.folder_name)?)
+    .then_some(row))
+}
+
 /// The draft whose *current* revision is `uid` — the bridge for callers that
 /// still address drafts by UID.
 pub fn find_by_uid(

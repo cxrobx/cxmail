@@ -103,8 +103,8 @@ pub fn insert_batch(
     let tx = conn.unchecked_transaction()?;
     {
         let mut stmt = tx.prepare(
-            "INSERT OR IGNORE INTO messages (account_id, folder_name, uid, subject, from_name, from_email, date, snippet, flags, message_id, in_reply_to, reference_ids, is_read, is_flagged, has_attachments, size_bytes, list_unsubscribe, list_unsubscribe_post, thread_root_id, to_list, cc_list)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)",
+            "INSERT OR IGNORE INTO messages (account_id, folder_name, uid, subject, from_name, from_email, date, snippet, flags, message_id, in_reply_to, reference_ids, is_read, is_flagged, has_attachments, size_bytes, list_unsubscribe, list_unsubscribe_post, thread_root_id, to_list, cc_list, short_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)",
         )?;
         for (
             uid,
@@ -151,6 +151,7 @@ pub fn insert_batch(
                 thread_root,
                 to_list,
                 cc_list,
+                cxmail_core::mail::short_id::stored(*message_id),
             ])?;
         }
     }
@@ -1317,29 +1318,46 @@ pub fn get_thread(
     Ok(messages)
 }
 
+/// The stored Message-ID of the row at these coordinates, as spelled; None
+/// when there is no such row, `Some(None)` when it has no Message-ID.
+pub fn message_id_at(conn: &Connection, account_id: &str, folder: &str, uid: u32) -> Result<Option<Option<String>>, AppError> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT message_id FROM messages WHERE account_id = ?1 AND folder_name = ?2 AND uid = ?3",
+    )?;
+    let mut rows = stmt.query_map(params![account_id, folder, uid], |r| r.get(0))?;
+    Ok(rows.next().transpose()?)
+}
+
 /// Get thread messages with message_id included (for MCP reply threading).
 pub fn get_thread_with_ids(
     conn: &Connection,
     account_id: &str,
     message_id: &str,
 ) -> Result<Vec<ThreadMessageRow>, AppError> {
+    // The column holds bracketed and bare spellings (gotcha #30).
+    let (bracketed, bare) = cxmail_core::mail::message_id::message_id_match_variants(message_id)
+        .unwrap_or_else(|| (message_id.to_string(), message_id.to_string()));
     let mut stmt = conn.prepare(
         "SELECT uid, folder_name, message_id, subject, from_email, date, to_list, cc_list
          FROM messages
          WHERE account_id = ?1
          AND id NOT IN (SELECT id FROM superseded_drafts)
-         AND (message_id = ?2 OR in_reply_to = ?2 OR reference_ids LIKE ?3
+         AND (message_id IN (?2, ?4) OR in_reply_to IN (?2, ?4) OR reference_ids LIKE ?3 ESCAPE '\\'
               OR message_id IN (
-                SELECT in_reply_to FROM messages WHERE account_id = ?1 AND message_id = ?2
+                SELECT '<' || trim(in_reply_to, ' <>') || '>' FROM messages WHERE account_id = ?1 AND message_id IN (?2, ?4)
+                UNION ALL
+                SELECT trim(in_reply_to, ' <>') FROM messages WHERE account_id = ?1 AND message_id IN (?2, ?4)
               )
               OR message_id IN (
-                SELECT message_id FROM messages WHERE account_id = ?1 AND (in_reply_to = ?2 OR reference_ids LIKE ?3)
+                SELECT message_id FROM messages WHERE account_id = ?1 AND (in_reply_to IN (?2, ?4) OR reference_ids LIKE ?3 ESCAPE '\\')
               ))
          ORDER BY datetime(date) ASC",
     )?;
-    let pattern = format!("%{}%", message_id);
+    // `_` is common in Message-IDs and means "any character" to LIKE.
+    let escaped = bracketed.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_");
+    let pattern = format!("%{escaped}%");
     let messages = stmt
-        .query_map(params![account_id, message_id, pattern], |row| {
+        .query_map(params![account_id, bracketed, pattern, bare], |row| {
             Ok(ThreadMessageRow {
                 uid: row.get(0)?,
                 folder_name: row.get(1)?,
@@ -2136,6 +2154,37 @@ mod recipient_integrity_tests {
         assert!(r.to_list.as_deref().unwrap().contains("a@x.com"));
         assert!(r.to_list.as_deref().unwrap().contains("b@x.com"));
         assert!(r.cc_list.as_deref().unwrap().contains("c@x.com"));
+    }
+
+    /// A draft of ours stores its id bare; the thread asked for by either
+    /// spelling is the same thread. `_` in an id is a letter, not a wildcard.
+    #[test]
+    fn a_thread_is_found_by_either_spelling_and_only_by_its_own_id() {
+        let conn = setup();
+        for (uid, id, refs) in [
+            (1, "a_b@x.example", None),
+            (2, "<reply@x.example>", Some("<a_b@x.example>")),
+            (3, "<other@x.example>", Some("<aXb@x.example>")),
+        ] {
+            conn.execute(
+                "INSERT INTO messages (account_id, folder_name, uid, message_id, reference_ids, subject, from_email, date, to_list, cc_list)
+                 VALUES ('acct','INBOX',?1,?2,?3,'Hi','s@x.example','2026-01-01T00:00:00Z','[]','[]')",
+                params![uid, id, refs],
+            )
+            .unwrap();
+        }
+        for spelling in ["a_b@x.example", "<a_b@x.example>"] {
+            let mut uids: Vec<u32> = get_thread_with_ids(&conn, "acct", spelling).unwrap().iter().map(|r| r.uid).collect();
+            uids.sort_unstable();
+            assert_eq!(uids, [1, 2], "{spelling}");
+        }
+        // The parent is found from the child, whichever way each was stored.
+        for (child, parent) in [("<a_b@x.example>", "a_b@x.example"), ("a_b@x.example", "<a_b@x.example>")] {
+            conn.execute("UPDATE messages SET message_id = ?1 WHERE uid = 1", [parent]).unwrap();
+            conn.execute("UPDATE messages SET in_reply_to = ?1, reference_ids = NULL WHERE uid = 2", [child]).unwrap();
+            let rows = get_thread_with_ids(&conn, "acct", "<reply@x.example>").unwrap();
+            assert_eq!(rows.len(), 2, "{child} -> {parent}");
+        }
     }
 }
 

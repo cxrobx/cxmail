@@ -71,7 +71,24 @@ pub fn store_fetched_body(
     uid: u32,
     parsed: &parser::ParsedMessage,
 ) -> Result<bool, AppError> {
+    store_expected_body(conn, account_id, folder, uid, parsed, None)
+}
+
+/// [`store_fetched_body`] for a fetch that named its email (`At::expect`).
+/// Stores nothing when the row here has become another email since: the folder
+/// was renumbered and synced during the download.
+pub fn store_expected_body(
+    conn: &Connection,
+    account_id: &str,
+    folder: &str,
+    uid: u32,
+    parsed: &parser::ParsedMessage,
+    expect: Option<&str>,
+) -> Result<bool, AppError> {
     let tx = conn.unchecked_transaction()?;
+    if let (Some(expected), Some(stored)) = (expect, db::messages::message_id_at(&tx, account_id, folder, uid)?) {
+        super::imap::same_message(stored.as_deref(), expected, folder, uid)?;
+    }
     let existing: Option<i32> = tx
         .query_row(
             "SELECT attachment_metadata_checked FROM message_bodies
@@ -337,5 +354,16 @@ TVqQAAMAAAAEAAAA\r\n\
         assert_eq!(attachment_names(&c), vec!["renamed.exe".to_string()]);
         let summary: String = c.query_row("SELECT summary FROM message_bodies WHERE uid=1", [], |r| r.get(0)).unwrap();
         assert_eq!(summary, "s");
+    }
+
+    #[test]
+    fn a_body_is_not_filed_under_an_email_that_took_its_place() {
+        let c = db();
+        c.execute("UPDATE messages SET message_id = '<new@example.com>' WHERE uid = 1", []).unwrap();
+        let parsed = parser::parse_message(RISKY.as_bytes());
+        assert!(store_expected_body(&c, "a", "INBOX", 1, &parsed, Some("<old@example.com>")).is_err());
+        assert!(!is_fully_cached(&c, "a", "INBOX", 1).unwrap());
+        assert!(store_expected_body(&c, "a", "INBOX", 1, &parsed, Some("new@example.com")).unwrap());
+        assert!(is_fully_cached(&c, "a", "INBOX", 1).unwrap());
     }
 }

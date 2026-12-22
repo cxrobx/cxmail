@@ -1,7 +1,7 @@
 use chrono::{DateTime, FixedOffset, Utc};
 use rusqlite::{Connection, Result};
 
-const CURRENT_VERSION: i32 = 78;
+const CURRENT_VERSION: i32 = 79;
 
 /// Initialize the database, creating tables if needed and running migrations.
 pub fn initialize(conn: &Connection) -> Result<()> {
@@ -288,8 +288,68 @@ pub fn initialize(conn: &Connection) -> Result<()> {
     if version < 78 {
         super::draft_cleanup::create_schema(conn)?;
     }
+    if version < 79 {
+        migrate_v79_short_ids(conn)?;
+    }
     set_schema_version(conn, CURRENT_VERSION)?;
+    // Every start, not just the migration: an older binary still running during
+    // an upgrade inserts rows without a code. One index probe when there are none.
+    super::short_ids::backfill(conn)?;
     Ok(())
+}
+
+/// v79: `messages.short_id`, the 7 characters of a `cx-…` email code, derived
+/// from the Message-ID (`cxmail_core::mail::short_id`). `""` means the message
+/// can have no code; NULL means not computed yet, and [`initialize`] backfills
+/// those. No unique constraint: copies of one email share a code, and so, very
+/// rarely, do two different emails. `db::short_ids` is what tells those apart.
+///
+/// The app and the MCP can both start on an old database at once, so losing the
+/// race to add the column is not an error.
+///
+/// `departed_emails` is what lets a code outlive its row. Archiving, moving or
+/// deleting a message removes the row, and the archive is not kept in sync, so
+/// the code would otherwise die with the click. A hash cannot be searched for
+/// on a mail server; the Message-ID behind it can (`fetch_missing`). Written by
+/// a trigger because five places delete from `messages`. It never holds drafts
+/// (every save mints an id nobody was given), and goes with its account: the
+/// `EXISTS` keeps the cascade from re-adding rows for one. The other columns
+/// are what tell a reused Message-ID from the same email coming back. A row that left before its code was computed is kept under `''` for the
+/// backfill. If stored dates or subjects are ever re-normalized, do these too.
+fn migrate_v79_short_ids(conn: &Connection) -> Result<()> {
+    if !table_has_column(conn, "messages", "short_id")? {
+        if let Err(e) = conn.execute_batch("ALTER TABLE messages ADD COLUMN short_id TEXT;") {
+            if !table_has_column(conn, "messages", "short_id")? {
+                return Err(e);
+            }
+        }
+    }
+    conn.execute_batch(&format!(
+        "CREATE INDEX IF NOT EXISTS idx_messages_short_id ON messages(short_id);
+         CREATE TABLE IF NOT EXISTS departed_emails (
+            short_id   TEXT NOT NULL,
+            account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+            message_id TEXT NOT NULL,
+            from_email TEXT NOT NULL,
+            subject    TEXT NOT NULL,
+            date       TEXT NOT NULL,
+            folder     TEXT NOT NULL,
+            size       INTEGER NOT NULL,
+            PRIMARY KEY (short_id, account_id, message_id, from_email, subject, date, folder, size)
+         ) WITHOUT ROWID;
+         CREATE TRIGGER IF NOT EXISTS messages_departed AFTER DELETE ON messages
+         WHEN old.short_id IS NOT ''
+              AND trim(coalesce(old.message_id, '')) <> ''
+              AND EXISTS (SELECT 1 FROM accounts WHERE id = old.account_id)
+              AND NOT {is_draft}
+         BEGIN
+            INSERT OR IGNORE INTO departed_emails (short_id, account_id, message_id, from_email, subject, date, folder, size)
+            VALUES (coalesce(old.short_id, ''), old.account_id, old.message_id,
+                    lower(trim(coalesce(old.from_email, ''))), trim(coalesce(old.subject, '')), old.date,
+                    old.folder_name, coalesce(old.size_bytes, 0));
+         END;",
+        is_draft = super::folders::is_draft_sql("old.account_id", "old.folder_name"),
+    ))
 }
 
 /// v57: the invitation-delivery ledger — which attendees we actually asked

@@ -96,17 +96,11 @@ async function handleDraftLinkUrl(url: string): Promise<void> {
   if (url === lastDraftLink.url && now - lastDraftLink.at < 1500) return;
   lastDraftLink = { url, at: now };
   await surfaceMainWindow("cxmail link");
-  const opened = await openDraftLink(link).catch((e) => {
+  const problem = await openDraftLink(link).catch((e) => {
     console.error("cxmail link: open failed", e);
-    return null;
+    return "Couldn't open that draft";
   });
-  if (!opened) {
-    useUIStore.getState().addToast({
-      message: "That draft isn't on this Mac yet",
-      type: "error",
-      duration: 4000,
-    });
-  }
+  if (problem) useUIStore.getState().addToast({ message: problem, type: "error", duration: 6000 });
 }
 
 /** `cxmail://message/…` / `cxmail://thread/…` — show that received message. */
@@ -120,17 +114,11 @@ async function handleMessageLinkUrl(url: string): Promise<void> {
   if (url === lastDraftLink.url && now - lastDraftLink.at < 1500) return;
   lastDraftLink = { url, at: now };
   await surfaceMainWindow("cxmail message link");
-  const opened = await openMessageLink(link).catch((e) => {
+  const problem = await openMessageLink(link).catch((e) => {
     console.error("cxmail link: open failed", e);
-    return false;
+    return "Couldn't open that email";
   });
-  if (!opened) {
-    useUIStore.getState().addToast({
-      message: "That email isn't on this Mac yet",
-      type: "error",
-      duration: 4000,
-    });
-  }
+  if (problem) useUIStore.getState().addToast({ message: problem, type: "error", duration: 6000 });
 }
 
 export default function AppLayout() {

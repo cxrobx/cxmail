@@ -238,3 +238,7 @@ clap = { version = "4", features = ["derive"] }
 roxmltree = "0.21.1"
 hickory-resolver = { version = "0.25.2", default-features = false, features = ["tokio", "system-config"] }
 urlencoding = "2.1.3"
+
+[dev-dependencies]
+# Paused time, for the fetch-on-a-miss limit and sharing tests.
+tokio = { version = "1", features = ["full", "test-util"] }

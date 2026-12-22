@@ -289,7 +289,11 @@ pub fn apply_header_batch(
         // the header is how the logical draft follows it through a sync.
         // `link` is forward-only within this uidvalidity, so seeing the old
         // and the new revision in either order cannot regress the pointer.
-        for h in headers {
+        // Drafts only: a stranger can put the header on a message they send,
+        // and Gmail's Trash and All Mail hold copies of drafts that carry it.
+        let drafts = headers.iter().any(|h| h.draft_id.is_some())
+            && db::folders::is_drafts_folder(conn, account_id, folder)?;
+        for h in headers.iter().filter(|_| drafts) {
             if let Some(id) = h.draft_id.as_deref() {
                 if let Err(e) = db::drafts::link(conn, id, account_id, folder, uidvalidity, h.uid) {
                     log::warn!("sync: linking draft {id} to UID {} in {folder} failed: {e}", h.uid);
@@ -651,6 +655,7 @@ mod tests {
                 list_unsubscribe_post TEXT,
                 thread_root_id TEXT,
                 delivered_to TEXT,
+                short_id TEXT,
                 created_at TEXT NOT NULL DEFAULT (datetime('now')),
                 UNIQUE(account_id, folder_name, uid)
             );
@@ -823,6 +828,7 @@ mod tests {
             [],
         )
         .unwrap();
+        conn.execute("INSERT INTO folders (account_id, name, folder_type) VALUES ('acct', 'Drafts', 'drafts')", []).unwrap();
         let mut newer = header(12, "v2");
         newer.draft_id = Some("d1".into());
         let mut older = header(10, "v1");
@@ -838,6 +844,41 @@ mod tests {
         assert!(crate::db::drafts::find_by_uid(&conn, "acct", "Drafts", 11).unwrap().is_none());
         let rows: i64 = conn.query_row("SELECT COUNT(*) FROM drafts", [], |r| r.get(0)).unwrap();
         assert_eq!(rows, 1, "a header without the id links nothing");
+    }
+
+    /// Anyone can write the header on a message they send, and Gmail keeps
+    /// copies of drafts in All Mail and Trash. Neither may move the pointer.
+    #[test]
+    fn a_draft_id_outside_the_drafts_folder_links_nothing() {
+        let conn = Connection::open_in_memory().unwrap();
+        crate::db::schema::initialize(&conn).unwrap();
+        conn.execute_batch(
+            "INSERT INTO accounts (id, email, provider, imap_host, smtp_host)
+             VALUES ('acct', 'me@example.com', 'gmail', 'imap.example', 'smtp.example');",
+        )
+        .unwrap();
+        let revision = |uid| {
+            let mut h = header(uid, "v");
+            h.draft_id = Some("d1".into());
+            h
+        };
+        let at = |conn: &Connection| db::drafts::get(conn, "d1").unwrap().map(|d| (d.folder_name, d.current_uid));
+        apply_header_batch(&conn, "acct", "INBOX", &[revision(900)], 900, 7).unwrap();
+        assert_eq!(at(&conn), None);
+        // Before the folder list has been read, the provider's name for it.
+        apply_header_batch(&conn, "acct", "[Gmail]/Drafts", &[revision(12)], 12, 7).unwrap();
+        assert_eq!(at(&conn), Some(("[Gmail]/Drafts".into(), 12)));
+        conn.execute_batch(
+            "INSERT INTO folders (account_id, name, folder_type) VALUES
+               ('acct', '[Gmail]/Drafts', 'drafts'), ('acct', '[Gmail]/Trash', 'trash'), ('acct', 'INBOX', 'inbox');",
+        )
+        .unwrap();
+        for folder in ["INBOX", "[Gmail]/Trash", "[Gmail]/All Mail"] {
+            apply_header_batch(&conn, "acct", folder, &[revision(901)], 901, 7).unwrap();
+            assert_eq!(at(&conn), Some(("[Gmail]/Drafts".into(), 12)), "{folder}");
+        }
+        apply_header_batch(&conn, "acct", "[Gmail]/Drafts", &[revision(13)], 13, 7).unwrap();
+        assert_eq!(at(&conn), Some(("[Gmail]/Drafts".into(), 13)));
     }
 
     fn header(uid: u32, subject: &str) -> imap::ImapMessageHeader {

@@ -36,6 +36,39 @@ guesses by subject, invokes an MCP mutation or switches the phone's trusted serv
 The existing signed preview helper verifies the actual current draft before review.
 A later edit still invalidates the reviewed send digest.
 
+## When the draft or email isn't here yet
+
+Background sync runs every 5 minutes, so a draft saved on one Mac is not on the
+other for a while. A link that misses now fetches first, on Mac and iPhone:
+
+1. Look in the local database.
+2. On a miss, show "Fetching draft…" and sync the folders that could hold it,
+   then look again. A draft link names no account, so every active account's
+   Drafts folder is checked, five accounts at a time. An email link starts with
+   the account it names and adds the others after 6 seconds or a miss, then
+   searches remaining folders for that Message-ID (it may have been archived).
+3. Open it, or say why not: moved or deleted, an account that couldn't be
+   reached, or still fetching.
+
+It gives up after 25 seconds; syncs already running finish in the background.
+A folder is never synced twice at once. If an email link takes a while and you
+have opened something else meanwhile, the Mac shows a notice with **Open**
+instead of switching. The app does the syncing
+(`src-tauri/src/fetch_missing.rs`): the MCP and the phone's server ask it over
+its local socket. On iPhone only a tapped link asks (`fetch=1`), and the banner
+offers Cancel. If CXMail isn't running on the mini, the link fails as it did before.
+
+## Short IDs
+
+`cx-7k3qf2a` names one received or sent email in any agent session, on either
+Mac: "cx-7k3qf2a handle this". **Copy ID** is in the message menu and command
+palette on Mac, and in the message menus on iPhone. It copies
+`cx-7k3qf2a · Dana: “Subject here”`; only the code matters. The code comes from
+the email's Message-ID, so it survives moves and archiving. Drafts have none
+(use the draft link). If a code matches more than one email, the tools list the
+matches and ask; they never choose, and Copy ID won't copy it. An email that was archived still counts as
+a match, so a code never quietly moves to another email. Details: gotcha #73.
+
 ## Links to received mail
 
 `read_email`, `read_thread` and `search_emails` end with links to each message,

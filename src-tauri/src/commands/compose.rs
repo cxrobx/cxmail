@@ -238,7 +238,7 @@ pub async fn resolve_draft_link(
     };
     let conn = state.db.safe_lock();
     let location = match (clean(draft_id), clean(account_id), uid) {
-        (Some(id), None, None) => Ok(db::drafts::get(&conn, &id)?.map(|r| DraftLocation {
+        (Some(id), None, None) => Ok(db::drafts::open_target(&conn, &id)?.map(|r| DraftLocation {
             account_id: r.account_id,
             folder: r.folder_name,
             uid: r.current_uid,

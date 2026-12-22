@@ -58,6 +58,18 @@ pub enum Fetched {
     AlreadyCached,
 }
 
+/// Which message an operation is for.
+#[derive(Debug, Clone, Copy)]
+pub struct At<'a> {
+    pub folder: &'a str,
+    pub uid: u32,
+    /// The Message-ID the caller means, when it chose the message by identity
+    /// (a `cx-` code). Checked on the session that does the work, right before
+    /// it, and again after a reconnect: a UID only names a message until the
+    /// server renumbers the folder. A mismatch refuses and touches nothing.
+    pub expect: Option<&'a str>,
+}
+
 /// A change to one message, run on the account's held session.
 #[derive(Debug, Clone, Copy)]
 pub enum MailAction<'a> {
@@ -65,16 +77,22 @@ pub enum MailAction<'a> {
     Flag { add: bool, flag: &'a str },
     /// `UID MOVE` to another folder (archive, trash and move all are this).
     Move { to: &'a str },
+    /// Delete for good: `\Deleted`, then `UID EXPUNGE` of this one message.
+    Expunge,
 }
 
 #[derive(Debug, Clone, Copy)]
 enum Op<'a> {
     Fetch,
+    /// Which message is this? Reads its Message-ID and changes nothing.
+    Identify,
     Act(MailAction<'a>),
 }
 
 enum Out {
     Raw(Vec<u8>),
+    /// None: the server has no such message.
+    MessageId(Option<String>),
     Done,
 }
 
@@ -201,9 +219,9 @@ impl BodyFetcher {
         &'static self,
         db_path: &Path,
         account: &db::accounts::Account,
-        folder: &str,
-        uid: u32,
+        at: At<'_>,
     ) -> Result<Fetched, AppError> {
+        let At { folder, uid, expect } = at;
         self.ensure_reaper();
         let slot = self.slot(&account.id);
         let mut slot = slot.lock().await;
@@ -212,13 +230,14 @@ impl BodyFetcher {
         if cached(db_path, &account.id, folder, uid) {
             return Ok(Fetched::AlreadyCached);
         }
-        let raw = match run_in_slot(&mut slot, account, folder, uid, Op::Fetch).await? {
+        let raw = match run_in_slot(&mut slot, account, at, Op::Fetch).await? {
             Out::Raw(raw) => raw,
-            Out::Done => return Err(AppError::Imap("FETCH returned nothing".into())),
+            Out::Done | Out::MessageId(_) => return Err(AppError::Imap("FETCH returned nothing".into())),
         };
         // Still holding the account: a request queued for this same message
         // must find it stored, not fetch it again.
-        let parsed = parse_and_store(db_path.to_path_buf(), account.id.clone(), folder.to_string(), uid, raw).await;
+        let expect = expect.map(str::to_string);
+        let parsed = parse_and_store(db_path.to_path_buf(), account.id.clone(), folder.to_string(), uid, raw, expect).await;
         drop(slot);
         Ok(Fetched::Parsed(Box::new(parsed?)))
     }
@@ -228,14 +247,31 @@ impl BodyFetcher {
     pub async fn act(
         &'static self,
         account: &db::accounts::Account,
-        folder: &str,
-        uid: u32,
+        at: At<'_>,
         action: MailAction<'_>,
     ) -> Result<(), AppError> {
         self.ensure_reaper();
         let slot = self.slot(&account.id);
         let mut slot = slot.lock().await;
-        run_in_slot(&mut slot, account, folder, uid, Op::Act(action)).await.map(|_| ())
+        run_in_slot(&mut slot, account, at, Op::Act(action)).await.map(|_| ())
+    }
+
+    /// The Message-ID the server has at `uid` right now, or None when nothing is
+    /// there. For finding out that a message has moved, while there is still time
+    /// to follow it; [`At::expect`] is what makes the operation itself safe.
+    pub async fn message_id_at(
+        &'static self,
+        account: &db::accounts::Account,
+        folder: &str,
+        uid: u32,
+    ) -> Result<Option<String>, AppError> {
+        self.ensure_reaper();
+        let slot = self.slot(&account.id);
+        let mut slot = slot.lock().await;
+        match run_in_slot(&mut slot, account, At { folder, uid, expect: None }, Op::Identify).await? {
+            Out::MessageId(id) => Ok(id),
+            Out::Raw(_) | Out::Done => Err(AppError::Imap("FETCH returned no header".into())),
+        }
     }
 
     /// Log out every session idle longer than `ttl` or older than
@@ -289,13 +325,12 @@ fn cached(db_path: &Path, account_id: &str, folder: &str, uid: u32) -> bool {
 async fn run_in_slot(
     slot: &mut Slot,
     account: &db::accounts::Account,
-    folder: &str,
-    uid: u32,
+    at: At<'_>,
     op: Op<'_>,
 ) -> Result<Out, AppError> {
     if let Some(mut held) = slot.held.take() {
         if held.reusable_for(account) {
-            match run_held(&mut held, folder, uid, op).await {
+            match run_held(&mut held, at, op).await {
                 Ok(out) => {
                     held.last_used = Instant::now();
                     slot.held = Some(held);
@@ -319,7 +354,7 @@ async fn run_in_slot(
     }
     let session = imap::connect_for_account(account).await?;
     let mut held = Held::new(session, account);
-    match run_held(&mut held, folder, uid, op).await {
+    match run_held(&mut held, at, op).await {
         Ok(out) => {
             held.last_used = Instant::now();
             slot.held = Some(held);
@@ -334,22 +369,21 @@ async fn run_in_slot(
     }
 }
 
-async fn run_held(held: &mut Held, folder: &str, uid: u32, op: Op<'_>) -> Result<Out, Failure> {
+async fn run_held(held: &mut Held, at: At<'_>, op: Op<'_>) -> Result<Out, Failure> {
     let Some(session) = held.session.as_mut() else {
         return Err(Failure::Broken(AppError::Imap("session closed".into())));
     };
-    run_on(session, &mut held.folder, folder, uid, op).await
+    run_on(session, &mut held.folder, at, op).await
 }
 
 /// One operation on a session whose selected mailbox is `selected`.
 async fn run_on<S: imap::ImapIo>(
     session: &mut async_imap::Session<S>,
     selected: &mut Option<String>,
-    folder: &str,
-    uid: u32,
+    at: At<'_>,
     op: Op<'_>,
 ) -> Result<Out, Failure> {
-    let result = run_op(session, selected, folder, uid, op).await;
+    let result = run_op(session, selected, at, op).await;
     // Untagged responses the library's helpers forward (EXPUNGE, EXISTS,
     // FLAGS) land in a bounded, lossy channel nobody reads; empty it so it
     // never sits full. A `* BYE` is caught by `run_to_completion` instead.
@@ -360,10 +394,10 @@ async fn run_on<S: imap::ImapIo>(
 async fn run_op<S: imap::ImapIo>(
     session: &mut async_imap::Session<S>,
     selected: &mut Option<String>,
-    folder: &str,
-    uid: u32,
+    at: At<'_>,
     op: Op<'_>,
 ) -> Result<Out, Failure> {
+    let At { folder, uid, expect } = at;
     if selected.as_deref() != Some(folder) {
         *selected = None;
         // Read through the tagged completion: the library's `select` reports
@@ -373,6 +407,12 @@ async fn run_op<S: imap::ImapIo>(
             Err(e) => return Err(classify(e, || format!("SELECT {folder}"))),
         }
     }
+    if let Some(expected) = expect {
+        match timed(imap::fetch_message_id_checked(session, uid), "FETCH").await? {
+            Ok(found) => imap::same_message(found.as_deref(), expected, folder, uid).map_err(Failure::Refused)?,
+            Err(e) => return Err(classify(e, || format!("UID FETCH {uid}"))),
+        }
+    }
     let out = match op {
         Op::Fetch => match timed(imap::fetch_body_checked(session, uid), "FETCH").await? {
             Ok(Some(raw)) => Out::Raw(raw),
@@ -380,11 +420,28 @@ async fn run_op<S: imap::ImapIo>(
             Ok(None) => return Err(Failure::Refused(AppError::NotFound(format!("Message UID {uid} not found")))),
             Err(e) => return Err(classify(e, || format!("UID FETCH {uid}"))),
         },
+        Op::Identify => match timed(imap::fetch_message_id_checked(session, uid), "FETCH").await? {
+            Ok(id) => Out::MessageId(id),
+            Err(e) => return Err(classify(e, || format!("UID FETCH {uid}"))),
+        },
         Op::Act(MailAction::Flag { add, flag }) => {
             let command = format!("UID STORE {} {}FLAGS ({})", uid, if add { "+" } else { "-" }, flag);
             match timed(imap::run_to_completion(session, &command, |_| {}), "STORE").await? {
                 Ok(()) => Out::Done,
                 Err(e) => return Err(classify(e, || command.clone())),
+            }
+        }
+        // Expunging a UID that is already gone does nothing, so a lost answer
+        // may be retried.
+        Op::Act(MailAction::Expunge) => {
+            let command = format!("UID STORE {uid} +FLAGS (\\Deleted)");
+            match timed(imap::run_to_completion(session, &command, |_| {}), "STORE").await? {
+                Ok(()) => {}
+                Err(e) => return Err(classify(e, || command.clone())),
+            }
+            match timed(imap::uid_expunge(session, uid), "EXPUNGE").await? {
+                Ok(()) => Out::Done,
+                Err(e) => return Err(Failure::Broken(e)),
             }
         }
         Op::Act(MailAction::Move { to }) => match timed(move_checked(session, uid, to), "MOVE").await? {
@@ -435,13 +492,13 @@ async fn timed<T>(op: impl std::future::Future<Output = T>, what: &str) -> Resul
 pub async fn fetch_once(account: &db::accounts::Account, folder: &str, uid: u32) -> Result<Vec<u8>, AppError> {
     let session = imap::connect_for_account(account).await?;
     let mut held = Held::new(session, account);
-    let result = run_held(&mut held, folder, uid, Op::Fetch).await;
+    let result = run_held(&mut held, At { folder, uid, expect: None }, Op::Fetch).await;
     match result {
         Ok(Out::Raw(raw)) => {
             held.close().await;
             Ok(raw)
         }
-        Ok(Out::Done) => {
+        Ok(Out::Done | Out::MessageId(_)) => {
             held.close().await;
             Err(AppError::Imap("FETCH returned nothing".into()))
         }
@@ -463,12 +520,13 @@ pub async fn parse_and_store(
     folder: String,
     uid: u32,
     raw: Vec<u8>,
+    expect: Option<String>,
 ) -> Result<parser::ParsedMessage, AppError> {
     tokio::task::spawn_blocking(move || {
         let parsed = std::panic::catch_unwind(|| parser::parse_message(&raw))
             .map_err(|_| AppError::Parse("Message could not be parsed".into()))?;
         match body_store::open_for_write(&db_path)
-            .and_then(|c| body_store::store_fetched_body(&c, &account_id, &folder, uid, &parsed))
+            .and_then(|c| body_store::store_expected_body(&c, &account_id, &folder, uid, &parsed, expect.as_deref()))
         {
             Ok(_) => {}
             Err(e) => log::warn!("body_fetch: storing {folder}/{uid} failed: {e}"),
@@ -573,7 +631,7 @@ mod tests {
         let parsed = parser::parse_message(body_store::tests::RISKY.as_bytes());
         body_store::store_fetched_body(&body_store::open_for_write(&path).unwrap(), "a", "INBOX", 1, &parsed).unwrap();
         let fetcher: &'static BodyFetcher = Box::leak(Box::default());
-        assert!(matches!(fetcher.fetch(&path, &account, "INBOX", 1).await, Ok(Fetched::AlreadyCached)));
+        assert!(matches!(fetcher.fetch(&path, &account, at(1)).await, Ok(Fetched::AlreadyCached)));
         assert_eq!(fetcher.held_count(), 0, "no session was opened");
         let _ = std::fs::remove_file(&path);
     }
@@ -586,7 +644,7 @@ mod tests {
             .execute_batch("INSERT INTO message_bodies (account_id,folder_name,uid,plain_text) VALUES ('a','INBOX',1,'Hello');")
             .unwrap();
         let fetcher: &'static BodyFetcher = Box::leak(Box::default());
-        let err = match fetcher.fetch(&path, &account, "INBOX", 1).await {
+        let err = match fetcher.fetch(&path, &account, at(1)).await {
             Err(e) => e.to_string(),
             Ok(_) => panic!("a body-only row must not count as cached"),
         };
@@ -639,7 +697,7 @@ mod tests {
         let (path, account) = file_db("act");
         let fetcher: &'static BodyFetcher = Box::leak(Box::default());
         let err = fetcher
-            .act(&account, "INBOX", 1, MailAction::Flag { add: true, flag: "\\Seen" })
+            .act(&account, at(1), MailAction::Flag { add: true, flag: "\\Seen" })
             .await
             .expect_err("the offline provider cannot log in");
         assert!(err.to_string().contains("Unsupported provider"), "{err}");
@@ -680,6 +738,11 @@ mod tests {
         (session, log)
     }
 
+    /// `uid` in the inbox, whatever it is.
+    fn at(uid: u32) -> At<'static> {
+        At { folder: "INBOX", uid, expect: None }
+    }
+
     fn selected(cmd: &str) -> Option<Vec<String>> {
         cmd.starts_with("SELECT").then(|| {
             vec!["* 3 EXISTS".into(), "* OK [UIDVALIDITY 1] ok".into(), "{tag} OK [READ-WRITE] SELECT done".into()]
@@ -714,34 +777,142 @@ mod tests {
         })
         .await;
         let mut folder = None;
-        let raw = match run_on(&mut session, &mut folder, "INBOX", 42, Op::Fetch).await {
+        let raw = match run_on(&mut session, &mut folder, at(42), Op::Fetch).await {
             Ok(Out::Raw(raw)) => raw,
-            Ok(Out::Done) => panic!("no body"),
+            Ok(Out::Done | Out::MessageId(_)) => panic!("no body"),
             Err(Failure::Refused(e) | Failure::Broken(e) | Failure::Final(e)) => panic!("fetch failed: {e}"),
         };
         assert_eq!(raw, RAW.as_bytes());
-        let flagged = run_on(&mut session, &mut folder, "INBOX", 42, Op::Act(MailAction::Flag { add: true, flag: "\\Seen" })).await;
+        let flagged = run_on(&mut session, &mut folder, at(42), Op::Act(MailAction::Flag { add: true, flag: "\\Seen" })).await;
         assert!(matches!(flagged, Ok(Out::Done)), "the next command on the same session must succeed");
         assert_eq!(sent(&log, "SELECT"), 1, "the held folder is not re-selected");
+    }
+
+    #[tokio::test]
+    async fn identify_reads_a_folded_message_id_and_tells_gone_from_broken() {
+        let header = "Message-ID:\r\n <long.id@mail.example>\r\n\r\n";
+        let (mut session, log) = wire(move |cmd| {
+            selected(cmd).unwrap_or_else(|| match cmd {
+                "UID FETCH 42 BODY.PEEK[HEADER.FIELDS (MESSAGE-ID)]" => vec![
+                    format!("* 1 FETCH (UID 42 BODY[HEADER.FIELDS (MESSAGE-ID)] {{{}}}\r\n{header})", header.len()),
+                    "{tag} OK FETCH done".into(),
+                ],
+                _ => vec!["{tag} OK FETCH done".into()],
+            })
+        })
+        .await;
+        let mut folder = None;
+        let here = run_on(&mut session, &mut folder, at(42), Op::Identify).await;
+        assert!(matches!(here, Ok(Out::MessageId(Some(id))) if id == "<long.id@mail.example>"));
+        let gone = run_on(&mut session, &mut folder, at(7), Op::Identify).await;
+        assert!(matches!(gone, Ok(Out::MessageId(None))), "OK with no FETCH means it is not there");
+        assert!(!log.lock().unwrap().iter().any(|c| c.contains("STORE") || c.contains("BODY[")), "reads only, and never marks read");
+
+        let (mut session, _log) = wire(|cmd| selected(cmd).unwrap_or_else(|| vec!["CLOSE".into()])).await;
+        let mut folder = None;
+        let broken = run_on(&mut session, &mut folder, at(42), Op::Identify).await;
+        assert!(matches!(broken, Err(Failure::Broken(_))), "a hang-up is not an answer");
+    }
+
+    /// A caller that named the email gets that email or nothing, on the session
+    /// that does the work: nothing is changed, and no other body is returned.
+    #[tokio::test]
+    async fn an_expected_message_is_confirmed_on_the_session_before_anything_happens() {
+        let ops = || {
+            [
+                Op::Fetch,
+                Op::Act(MailAction::Flag { add: true, flag: "\\Seen" }),
+                Op::Act(MailAction::Move { to: "Trash" }),
+                Op::Act(MailAction::Expunge),
+            ]
+        };
+        let server = |header: &'static str| {
+            move |cmd: &str| {
+                selected(cmd).unwrap_or_else(|| {
+                    if cmd.ends_with("(MESSAGE-ID)]") {
+                        let mut out = vec!["{tag} OK FETCH done".to_string()];
+                        if !header.is_empty() {
+                            out.insert(0, format!("* 1 FETCH (UID 42 BODY[HEADER.FIELDS (MESSAGE-ID)] {{{}}}\r\n{header})", header.len()));
+                        }
+                        out
+                    } else if cmd.starts_with("UID FETCH") {
+                        vec![format!("* 1 FETCH (UID 42 BODY[] {{{}}}\r\n{RAW})", RAW.len()), "{tag} OK FETCH done".into()]
+                    } else {
+                        vec!["{tag} OK".into()]
+                    }
+                })
+            }
+        };
+        let mine = At { expect: Some("<mine@mail.example>"), ..at(42) };
+        for header in ["Message-ID: <other@mail.example>\r\n\r\n", "\r\n", ""] {
+            for op in ops() {
+                let (mut session, log) = wire(server(header)).await;
+                let out = run_on(&mut session, &mut None, mine, op).await;
+                assert!(matches!(out, Err(Failure::Refused(AppError::NotFound(_)))), "{header:?} {op:?}");
+                let log = log.lock().unwrap();
+                assert!(!log.iter().any(|c| ["UID STORE", "UID MOVE", "UID EXPUNGE", "EXPUNGE", "UID COPY"].iter().any(|w| c.starts_with(w)) || c.ends_with("BODY.PEEK[]")), "{log:?}");
+            }
+        }
+        for op in ops() {
+            let (mut session, _log) = wire(server("Message-ID:\r\n <mine@mail.example>\r\n\r\n")).await;
+            assert!(run_on(&mut session, &mut None, mine, op).await.is_ok(), "{op:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn deleting_for_good_expunges_only_that_message() {
+        let (mut session, log) = wire(|cmd| selected(cmd).unwrap_or_else(|| vec!["{tag} OK".into()])).await;
+        let out = run_on(&mut session, &mut None, at(42), Op::Act(MailAction::Expunge)).await;
+        assert!(matches!(out, Ok(Out::Done)));
+        assert_eq!(sent(&log, "UID STORE 42 +FLAGS (\\Deleted)"), 1);
+        assert_eq!(sent(&log, "UID EXPUNGE 42"), 1);
+        assert_eq!(sent(&log, "EXPUNGE"), 0, "another client's deletions are not ours to finish");
+    }
+
+    /// A server without UIDPLUS can only expunge a whole folder.
+    #[tokio::test]
+    async fn without_uid_expunge_nothing_goes_while_other_mail_is_marked_deleted() {
+        for (marked, whole_folder, ok) in [
+            ("* SEARCH 42", 1, true),
+            ("* SEARCH 7 42", 0, false),
+            // Not even ours: it can't be told apart from a search that failed.
+            ("* SEARCH", 0, false),
+        ] {
+            for action in [MailAction::Expunge, MailAction::Move { to: "Archive" }] {
+                let (mut session, log) = wire(move |cmd| {
+                    selected(cmd).unwrap_or_else(|| match cmd {
+                        "UID SEARCH DELETED" => vec![marked.into(), "{tag} OK".into()],
+                        c if c.starts_with("UID EXPUNGE") || c.starts_with("UID MOVE") => {
+                            vec!["{tag} BAD unknown command".into()]
+                        }
+                        _ => vec!["{tag} OK".into()],
+                    })
+                })
+                .await;
+                let out = run_on(&mut session, &mut None, at(42), Op::Act(action)).await;
+                assert_eq!(out.is_ok(), ok, "{marked}: {action:?}");
+                assert_eq!(sent(&log, "EXPUNGE"), whole_folder, "{marked}: {action:?}");
+            }
+        }
     }
 
     #[tokio::test]
     async fn a_fetch_or_select_on_a_dead_connection_is_broken_never_not_found() {
         let (mut session, _log) = wire(|cmd| selected(cmd).unwrap_or_else(|| vec!["CLOSE".into()])).await;
         let mut folder = None;
-        let fetched = run_on(&mut session, &mut folder, "INBOX", 42, Op::Fetch).await;
+        let fetched = run_on(&mut session, &mut folder, at(42), Op::Fetch).await;
         assert!(matches!(fetched, Err(Failure::Broken(_))), "a hang-up mid-FETCH must drop the session and retry");
 
         let (mut session, _log) = wire(|_| vec!["CLOSE".into()]).await;
         let mut folder = None;
-        let fetched = run_on(&mut session, &mut folder, "INBOX", 42, Op::Fetch).await;
+        let fetched = run_on(&mut session, &mut folder, at(42), Op::Fetch).await;
         assert!(matches!(fetched, Err(Failure::Broken(_))), "a hang-up on SELECT is not a selected folder");
         assert_eq!(folder, None);
 
         let (mut session, _log) =
             wire(|cmd| selected(cmd).unwrap_or_else(|| vec!["* BYE going away".into(), "{tag} OK done".into()])).await;
         let mut folder = None;
-        let flagged = run_on(&mut session, &mut folder, "INBOX", 42, Op::Act(MailAction::Flag { add: true, flag: "\\Seen" })).await;
+        let flagged = run_on(&mut session, &mut folder, at(42), Op::Act(MailAction::Flag { add: true, flag: "\\Seen" })).await;
         assert!(matches!(flagged, Err(Failure::Broken(_))), "after * BYE the session is finished");
     }
 
@@ -752,14 +923,14 @@ mod tests {
         })
         .await;
         let mut folder = None;
-        match run_on(&mut session, &mut folder, "INBOX", 42, Op::Fetch).await {
+        match run_on(&mut session, &mut folder, at(42), Op::Fetch).await {
             Err(Failure::Refused(e)) => assert!(!matches!(e, AppError::NotFound(_)), "{e}"),
             _ => panic!("a NO is a refusal"),
         }
         let (mut session, _log) =
             wire(|cmd| selected(cmd).unwrap_or_else(|| vec!["{tag} OK FETCH done".into()])).await;
         let mut folder = None;
-        match run_on(&mut session, &mut folder, "INBOX", 42, Op::Fetch).await {
+        match run_on(&mut session, &mut folder, at(42), Op::Fetch).await {
             Err(Failure::Refused(AppError::NotFound(_))) => {}
             _ => panic!("OK with no body means the message is gone"),
         }
@@ -778,7 +949,7 @@ mod tests {
         })
         .await;
         let mut folder = None;
-        let flagged = run_on(&mut session, &mut folder, "INBOX", 42, Op::Act(MailAction::Flag { add: true, flag: "\\Seen" })).await;
+        let flagged = run_on(&mut session, &mut folder, at(42), Op::Act(MailAction::Flag { add: true, flag: "\\Seen" })).await;
         assert!(matches!(flagged, Ok(Out::Done)));
         assert_eq!(folder.as_deref(), Some("INBOX"));
         assert_eq!(sent(&log, "SELECT \"INBOX\""), 1);
@@ -794,7 +965,7 @@ mod tests {
         .await;
         let mut folder = None;
         let moved =
-            run_on(&mut session, &mut folder, "INBOX", 42, Op::Act(MailAction::Move { to: "Deleted Messages" })).await;
+            run_on(&mut session, &mut folder, at(42), Op::Act(MailAction::Move { to: "Deleted Messages" })).await;
         assert!(matches!(moved, Ok(Out::Done)));
         assert_eq!(sent(&log, "UID COPY 42 \"Deleted Messages\""), 1, "{:?}", log.lock().unwrap());
         assert_eq!(imap::quote_mailbox("a\"b\\c").unwrap(), "\"a\\\"b\\\\c\"");
@@ -814,7 +985,7 @@ mod tests {
         })
         .await;
         let mut folder = None;
-        let moved = run_on(&mut session, &mut folder, "INBOX", 42, Op::Act(MailAction::Move { to: "Archive" })).await;
+        let moved = run_on(&mut session, &mut folder, at(42), Op::Act(MailAction::Move { to: "Archive" })).await;
         assert!(matches!(moved, Err(Failure::Refused(_))), "a NO keeps the session and is not retried");
         assert!(imap::move_message(&mut session, 42, "Archive").await.is_err());
         assert_eq!(sent(&log, "UID COPY"), 0, "a refusal must never become COPY + delete");
@@ -833,7 +1004,7 @@ mod tests {
         })
         .await;
         let mut folder = None;
-        let moved = run_on(&mut session, &mut folder, "INBOX", 42, Op::Act(MailAction::Move { to: "Archive" })).await;
+        let moved = run_on(&mut session, &mut folder, at(42), Op::Act(MailAction::Move { to: "Archive" })).await;
         assert!(matches!(moved, Ok(Out::Done)));
         assert_eq!(sent(&log, "UID COPY 42"), 1);
         assert_eq!(sent(&log, "UID STORE 42 +FLAGS (\\Deleted)"), 1);
@@ -856,7 +1027,7 @@ mod tests {
         })
         .await;
         let mut folder = None;
-        let moved = run_on(&mut session, &mut folder, "INBOX", 42, Op::Act(MailAction::Move { to: "Archive" })).await;
+        let moved = run_on(&mut session, &mut folder, at(42), Op::Act(MailAction::Move { to: "Archive" })).await;
         assert!(matches!(moved, Err(Failure::Final(_))), "after a COPY went out, no retry");
     }
 
@@ -867,7 +1038,7 @@ mod tests {
         })
         .await;
         let mut folder = None;
-        let flagged = run_on(&mut session, &mut folder, "INBOX", 42, Op::Act(MailAction::Flag { add: true, flag: "\\Seen" })).await;
+        let flagged = run_on(&mut session, &mut folder, at(42), Op::Act(MailAction::Flag { add: true, flag: "\\Seen" })).await;
         assert!(matches!(flagged, Err(Failure::Broken(_))), "a hang-up drops the session");
 
         let (mut session, _log) = wire(|_| vec!["{tag} NO [CANNOT] expunge refused".into()]).await;

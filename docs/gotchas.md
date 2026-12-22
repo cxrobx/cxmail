@@ -1460,6 +1460,32 @@ Pattern: `crates/cxmail-email/src/email/parser.rs` (`editable_draft_html`, `repl
 
 Pinned by `expired_approval_logs_one_runner_pause_outside_the_sending_window` (cxmail-db), the campaign alert tests in `remote/test_notifications.py`, `ApnsHelperLinks`, and iOS `testLapsedApprovalAsksForApprovalNotResume` / `testExpiredCampaignAlertOpensReapproval`.
 
+### 73. A `cx-` code is a lookup key a sender can influence, so it resolves or refuses and never picks
+
+**What it is:** `cx-` + 7 characters names one received or sent email on every Mac and the phone: the top 35 bits of SHA-256 over the bare Message-ID, in Crockford base32. Stored without the prefix in `messages.short_id` (v79): `''` means "can have none" and NULL means "not computed yet".
+
+**Why it is easy to break:**
+- A sender writes their own Message-ID. They can reuse one they have seen, or search for one whose code collides. So a code that matches two emails is a **clash**, and so is one Message-ID carried by a different sender, subject or date (or a different size, when both rows are in one folder). Recipients are not compared: older versions stored the same list in other spellings, and on a real mailbox that would refuse thousands of ordinary emails.
+- Only INBOX, Sent and Drafts are kept in sync. Archiving, moving or deleting removes the local row, so a code would have died the moment its email was archived.
+- A hash can't be searched for on a mail server.
+
+**Guards:**
+- **One hash** (`cxmail_core::mail::short_id::code_for`) and one resolver (`db::short_ids::resolve`). The phone, `remote/server.py` and the web view ask for the code; never port it. `codes_are_pinned` fails if a value ever changes, because people have written codes down.
+- `Resolution::Clash` returns every candidate, including emails that have left this Mac: archiving the email a code was copied from must not leave the code naming the other one. No caller may choose. Tools that change mail also refuse when copies sit in two accounts and none was named.
+- **A UID is a guess until the server agrees.** `codes.rs` carries the expected Message-ID (`codes::expected()`) to every IMAP read or change in `server.rs`, and `body_fetch` checks it (`imap::confirm_message`) on the very session that acts, again after a reconnect. A test scans `server.rs` for a call that forgets it. A permanent delete removes that one UID, never the whole folder's `\Deleted` set: a server without `UID EXPUNGE` gets the folder-wide form only when nothing else there is marked deleted (`imap::uid_expunge`), and otherwise refuses. (Such a server has no way to close the instant between that look and the expunge; Gmail, iCloud and Outlook all have `UID EXPUNGE`.)
+- **A row is a guess too.** Tools that read stored mail call `codes::confirm_row` *after* reading, because a sync can swap a renumbered folder's rows in between, and what a tool downloaded is cached only onto the same email (`codes::cache_if_same`, `body_store::store_expected_body`). `delete_email` cleans up by row id and Message-ID.
+- **Finding one is not proof there is no second.** During a fetch, and after one that didn't reach every account, a read goes on but a change refuses, and so does the next change with that code (`codes::UNSETTLED`) until every account was checked or the user names one. A code found here with no fetch is taken as is: it can only be as complete as the last sync.
+- `forget` deletes a stale row only while it still holds that Message-ID; a sync may have replaced it.
+- `X-CXMail-Draft-Id` is believed only in a Drafts folder (`sync::apply_header_batch`, `drafts::open_target`). The header survives into sent and trashed copies, and anyone can put it in mail they send. `open_target` also wants the folder's current UIDVALIDITY, as the phone does.
+- Every MCP tool that takes a message is listed in `codes::TOOLS` or `NO_CODES`; a test fails on an unlisted one. Bulk delete, `send_email` and scheduled sends take no codes on purpose.
+- Error text for a clash or a miss is **not** inside the untrusted fence, so it carries addresses, folders, UIDs and dates only, never a subject or a sender's name.
+- `departed_emails` (written by the `messages_departed` delete trigger) remembers code → Message-ID, sender, subject, date, folder and size after a row leaves, so `fetch_missing` can search the server's other folders for it. An email archived before this Mac ever saw it can't be found from a bare code.
+- **The app does the fetching**, never the MCP or the phone server: the app's insert raises new-mail alerts. They ask over `ipc.sock` (`bridge::request_fetch`). One sync per folder runs at a time (`fetch_missing::gate`); a request that arrives during a sync waits for the next one, because the running one may have passed the message already, and skips it if someone else's newer sync has answered meanwhile. The account a link names gets a 6-second head start, then the rest; an account an agent names is the only one touched.
+- The label beside a code (`Dana: “Subject”`) is a stranger's text next to an agent. Only `email::email_id` builds it: one short line, no markup, no second code, dropped when it talks to an AI. Copy ID refuses on a clash: another Mac may have only the other email. Session prompts use its `reference`, which has no sender, subject or attachment name at all.
+- `/api/draft-link` and `/api/message-link` fetch only with `fetch=1`, which only a tapped link sends. The plain form is the phone's revision check before a send and has to stay quick.
+
+Pinned by `short_id::tests`, `db::short_ids::tests`, `mcp::codes::tests`, `email::email_id::tests`, `fetch_missing::tests`, `src/lib/__tests__/fetchMissing.test.ts`, the link tests in `remote/test_server.py`, and iOS `testOnlyATappedLinkAsksTheMiniToFetch`.
+
 ## Lifecycle Management
 
 - **SUPERSEDED**: When a gotcha is resolved, mark it: `## #N: [Title] ~~SUPERSEDED~~`

@@ -33,11 +33,13 @@ import {
   Bell,
   Users,
   Tag,
+  Hash,
   ShieldAlert,
   Settings,
   SquareArrowOutUpRight,
 } from "lucide-react";
 import { openInSession } from "@/lib/openInSession";
+import { copyEmailId } from "@/lib/copyEmailId";
 import { api } from "@/lib/tauri";
 import { cn } from "@/lib/utils";
 import { rankCommands } from "@/lib/commandScore";
@@ -279,6 +281,14 @@ export default function CommandPalette({ open, onClose }: CommandPaletteProps) {
         icon: Sparkles,
         action: () => { onClose(); void useChatStore.getState().askAboutEmail({ account_id: acct, folder, uid }); },
         keywords: "claude chat ai assistant ask",
+      });
+      cmds.push({
+        id: "msg-copy-id",
+        label: "Copy ID",
+        category: "Message",
+        icon: Hash,
+        action: () => { onClose(); void copyEmailId(acct, folder, uid); },
+        keywords: "copy id code cx reference short clipboard",
       });
     }
 

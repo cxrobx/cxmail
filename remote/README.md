@@ -140,6 +140,15 @@ cache row says nothing about another draft's validity.
 `account`, `folder` and `uid` hints. It returns only account, folder and UID, and
 mirrors the Mac's resolver (`db/message_links.rs`); change both.
 
+With `fetch=1`, `/api/draft-link` and `/api/message-link` ask the CXMail app on the
+mini to sync the mail in when the lookup misses, then look again (about 28 seconds
+at most). Only a tapped link sends it. The server never syncs mail itself: it runs
+`cxmail-mcp remote fetch-missing`, which asks the app over its local socket.
+
+`/api/email-id?account=&folder=&uid=` returns `{code, text}` for Copy ID, from
+`cxmail-mcp remote email-id`. The same helper writes the first lines of an Open in
+Session prompt. The code is derived and the subject is cleaned there; do neither here.
+
 For an open review, `/api/draft-link` accepts the exact reviewed reference alongside
 the logical ID. Unlinked drafts use `/api/draft-status` with the same reference.
 A superseded revision returns HTTP 410 with `draft_gone` so the phone can close

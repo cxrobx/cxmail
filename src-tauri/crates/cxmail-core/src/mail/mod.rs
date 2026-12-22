@@ -16,6 +16,7 @@ pub mod detect_events;
 pub mod gcal_dto;
 pub mod message_id;
 pub mod needs_you;
+pub mod short_id;
 pub mod text;
 pub mod triage;
 pub mod weekdays;
