@@ -33,6 +33,37 @@ export default function AccountSetup() {
   });
   const { addAccount } = useAccountStore();
 
+  // Sharing with a second Mac. The box shows only while it's on, and nothing is
+  // sent unless the box was there and ticked. The answer goes along with the
+  // sign-in: this screen may be gone before Google comes back.
+  const [sharing, setSharing] = useState(false);
+  const [shareIt, setShareIt] = useState(true);
+  const share = sharing && shareIt;
+
+  useEffect(() => {
+    let cancelled = false;
+    api.accountShare
+      .status()
+      .then((s) => { if (!cancelled) setSharing(s.state === "on"); })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, []);
+
+  const shareBox = sharing && (
+    <label className="mt-4 flex items-start gap-2 text-left text-sm text-content-secondary">
+      <input
+        type="checkbox"
+        checked={shareIt}
+        onChange={(e) => setShareIt(e.target.checked)}
+        className="mt-0.5"
+      />
+      <span>
+        Also add to my other Mac
+        <span className="block text-xs text-content-muted">Untick it for outreach accounts.</span>
+      </span>
+    </label>
+  );
+
   const preset: MailPreset | null = presetForEmail(imapEmail);
   const [discovery, setDiscovery] = useState<DiscoveredConfig | null>(null);
   const [discoveryState, setDiscoveryState] =
@@ -113,7 +144,7 @@ export default function AccountSetup() {
     setIsLoading(true);
     setError(null);
     try {
-      await api.auth.startOAuth2("gmail");
+      await api.auth.startOAuth2("gmail", share);
     } catch (e) {
       setIsLoading(false);
       // Builds without a Google OAuth client (the public release, most source
@@ -131,7 +162,7 @@ export default function AccountSetup() {
     setIsLoading(true);
     setError(null);
     try {
-      await api.auth.startOAuth2("outlook");
+      await api.auth.startOAuth2("outlook", share);
     } catch (e) {
       setError(String(e));
       setIsLoading(false);
@@ -146,7 +177,7 @@ export default function AccountSetup() {
     setIsLoading(true);
     setError(null);
     try {
-      await api.auth.addICloudAccount(icloudEmail.trim(), icloudPassword.trim());
+      await api.auth.addICloudAccount(icloudEmail.trim(), icloudPassword.trim(), share);
     } catch (e) {
       setError(String(e));
       setIsLoading(false);
@@ -186,7 +217,7 @@ export default function AccountSetup() {
           : null,
     };
     try {
-      await api.auth.addImapAccount(email, password, settings);
+      await api.auth.addImapAccount(email, password, settings, share);
       // add_imap_account emits "account-added" on success; the listener above
       // clears loading and returns to the picker.
     } catch (e) {
@@ -343,6 +374,8 @@ export default function AccountSetup() {
               )}
             </div>
 
+            {shareBox}
+
             <button
               onClick={handleConnectImap}
               disabled={isLoading || !imapEmail.trim() || !imapPassword.trim()}
@@ -430,6 +463,8 @@ export default function AccountSetup() {
               />
             </div>
 
+            {shareBox}
+
             <button
               onClick={handleConnectICloud}
               disabled={isLoading || !icloudEmail.trim() || !icloudPassword.trim()}
@@ -504,6 +539,7 @@ export default function AccountSetup() {
             Other mail account
           </button>
         </div>
+        {shareBox}
 
         {error && (
           <div className="mt-4 rounded-lg bg-red-500/10 p-3 text-sm text-red-400">

@@ -14,6 +14,7 @@
 |----------|-------------|
 | [mcp-setup.md](mcp-setup.md) | Set up the built-in `cxmail-mcp` MCP server for Claude |
 | [mail-providers.md](mail-providers.md) | Providers, generic IMAP, transport security, autodiscovery, folder classification |
+| [account-sharing.md](account-sharing.md) | Share mail sign-ins between two Macs: pairing, use, and what it will not do |
 | [needs-you-sync.md](needs-you-sync.md) | Install and check Needs You feedback sync across the two Macs and Duo |
 
 ### Rule Files (Auto-loaded by Claude Code)

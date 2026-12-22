@@ -3,6 +3,7 @@ use crate::error::AppError;
 use crate::keychain;
 use crate::secrets;
 use crate::LockExt;
+use super::account_share::{seal::Secret, Share};
 use chrono::Utc;
 use oauth2::basic::BasicClient;
 use oauth2::{
@@ -18,6 +19,9 @@ struct PendingOAuth {
     pkce_verifier: PkceCodeVerifier,
     csrf_state: CsrfToken,
     redirect_port: u16,
+    /// "Also add to my other Mac", as it was when this sign-in began. Google may
+    /// answer after that screen is gone, or while another one is open.
+    share: Share,
 }
 
 static PENDING: Mutex<Option<PendingOAuth>> = Mutex::new(None);
@@ -66,7 +70,7 @@ fn oauth_http_client() -> reqwest::Client {
 /// Start the OAuth2 flow. Returns the authorization URL to open in a browser.
 /// `ctx` is used to emit events back to the frontend when auth completes, and
 /// to reach the shared database once an account exists.
-pub fn start_gmail_oauth(ctx: AppCtx) -> Result<(String, u16), AppError> {
+pub fn start_gmail_oauth(ctx: AppCtx, share: Share) -> Result<(String, u16), AppError> {
     secrets::require_client_id("gmail")?;
     let listener = TcpListener::bind("127.0.0.1:0")
         .map_err(|e| AppError::OAuth2(format!("Failed to bind loopback server: {}", e)))?;
@@ -95,6 +99,7 @@ pub fn start_gmail_oauth(ctx: AppCtx) -> Result<(String, u16), AppError> {
         pkce_verifier,
         csrf_state,
         redirect_port: port,
+        share,
     });
 
     // Spawn a thread to wait for the callback
@@ -250,14 +255,6 @@ async fn exchange_code_and_create_account(
     // Fetch email from Google userinfo
     let email = fetch_gmail_email(&access_token).await?;
 
-    // Store tokens in Keychain
-    let key_prefix = format!("gmail:{}", email);
-    keychain::store_credential(&format!("{}:access", key_prefix), &access_token)?;
-    keychain::store_credential(&format!("{}:refresh", key_prefix), &refresh_token)?;
-    keychain::store_credential(&format!("{}:expires", key_prefix), &expires_at.to_string())?;
-
-    log::info!("OAuth2 tokens stored for {}", email);
-
     // Create account in database
     let account_id = uuid::Uuid::new_v4().to_string();
     let account = db::accounts::Account {
@@ -284,10 +281,16 @@ async fn exchange_code_and_create_account(
         campaign_sender: false,
     };
 
-    let effective_id = {
-        let conn = ctx.db().safe_lock();
-        db::accounts::upsert(&conn, &account)?
-    };
+    let effective_id = super::account_share::save_sign_in(
+        ctx.db(),
+        &account,
+        &[
+            (format!("gmail:{email}:access"), Secret::new(access_token)),
+            (format!("gmail:{email}:refresh"), Secret::new(refresh_token)),
+            (format!("gmail:{email}:expires"), Secret::new(expires_at.to_string())),
+        ],
+        pending.share,
+    )?;
 
     log::info!("Account upserted for {} (id={})", email, effective_id);
 
@@ -301,10 +304,90 @@ async fn exchange_code_and_create_account(
     Ok(())
 }
 
+pub(crate) const GOOGLE_USERINFO_URI: &str = "https://www.googleapis.com/oauth2/v2/userinfo";
+
+/// What Google said to a refresh token. [`refresh_access_token`] folds several
+/// of these into "reconnect"; account sharing must not, because a wrong "dead"
+/// would replace a sign-in that works.
+#[derive(Debug)]
+pub(crate) enum Refresh {
+    Granted { access: Secret, expires_at: i64, scopes: String },
+    /// `invalid_grant`: revoked, expired, or its account is gone.
+    Refused,
+    /// Everything else, a build with the wrong Google client included.
+    Unclear(String),
+}
+
+/// Try a refresh token without storing anything.
+pub(crate) async fn try_refresh(token_uri: &str, refresh_token: &str) -> Refresh {
+    let sent = oauth_http_client()
+        .post(token_uri)
+        .form(&[
+            ("refresh_token", refresh_token),
+            ("client_id", secrets::GOOGLE_CLIENT_ID),
+            ("client_secret", secrets::GOOGLE_CLIENT_SECRET),
+            ("grant_type", "refresh_token"),
+        ])
+        .send()
+        .await;
+    let response = match sent {
+        Ok(r) => r,
+        Err(e) => return Refresh::Unclear(format!("Google couldn't be reached: {e}")),
+    };
+    let status = response.status();
+    let Ok(body) = response.json::<serde_json::Value>().await else {
+        return Refresh::Unclear(format!("Google's answer was unreadable ({status})"));
+    };
+    if is_refusal(status.as_u16(), &body) {
+        return Refresh::Refused;
+    }
+    match body["access_token"].as_str().filter(|_| status.is_success()) {
+        Some(access) => Refresh::Granted {
+            access: Secret::new(access),
+            expires_at: Utc::now().timestamp() + body["expires_in"].as_i64().unwrap_or(3600),
+            scopes: body["scope"].as_str().unwrap_or_default().to_string(),
+        },
+        // The error's name only (`invalid_client`). The answer isn't ours to print.
+        None => Refresh::Unclear(format!(
+            "Google answered {status} ({})",
+            body["error"]
+                .as_str()
+                .filter(|e| e.len() < 40 && e.bytes().all(|b| b.is_ascii_lowercase() || b == b'_'))
+                .unwrap_or("no reason given")
+        )),
+    }
+}
+
+/// Did Google clearly refuse this grant? `invalid_client` is about our build,
+/// and 429 or a server error is about the moment, whatever the body says.
+fn is_refusal(status: u16, body: &serde_json::Value) -> bool {
+    matches!(status, 400 | 401) && body["error"] == "invalid_grant"
+}
+
+/// One text field of a Google API answer.
+pub(crate) async fn google_field(uri: &str, access: &str, field: &str) -> Result<String, AppError> {
+    let response = oauth_http_client()
+        .get(uri)
+        .bearer_auth(access)
+        .send()
+        .await
+        .map_err(|e| AppError::OAuth2(format!("Google couldn't be reached: {e}")))?;
+    let status = response.status();
+    let body: serde_json::Value = response
+        .json()
+        .await
+        .map_err(|_| AppError::OAuth2(format!("Google's answer was unreadable ({status})")))?;
+    body[field]
+        .as_str()
+        .filter(|v| status.is_success() && !v.is_empty())
+        .map(str::to_string)
+        .ok_or_else(|| AppError::OAuth2(format!("Google didn't say whose sign-in it is ({status})")))
+}
+
 async fn fetch_gmail_email(access_token: &str) -> Result<String, AppError> {
     let client = oauth_http_client();
     let resp = client
-        .get("https://www.googleapis.com/oauth2/v2/userinfo")
+        .get(GOOGLE_USERINFO_URI)
         .bearer_auth(access_token)
         .send()
         .await
@@ -342,8 +425,11 @@ pub async fn refresh_access_token(email: &str) -> Result<String, AppError> {
     log::info!("Refreshing access token for {}", email);
     google_refresh_client(secrets::GOOGLE_CLIENT_ID, secrets::GOOGLE_CLIENT_SECRET)?;
     let key_prefix = format!("gmail:{}", email);
-    let refresh_token = keychain::get_credential(&format!("{}:refresh", key_prefix))?
-        .ok_or_else(|| AppError::OAuth2("No refresh token found".to_string()))?;
+    let refresh_token = super::account_share::needed(
+        email,
+        keychain::get_credential(&format!("{}:refresh", key_prefix))?,
+        AppError::OAuth2("No refresh token found".to_string()),
+    )?;
 
     let http_client = oauth_http_client();
     let resp = http_client
@@ -364,6 +450,9 @@ pub async fn refresh_access_token(email: &str) -> Result<String, AppError> {
     if !status.is_success() {
         log::error!("Token refresh failed ({}): {}", status, body_text);
         if let Ok(err_json) = serde_json::from_str::<serde_json::Value>(&body_text) {
+            if is_refusal(status.as_u16(), &err_json) {
+                super::account_share::note_refused(email);
+            }
             if matches!(
                 err_json["error"].as_str(),
                 Some("invalid_grant") | Some("invalid_client")
@@ -399,8 +488,9 @@ pub async fn get_valid_access_token(email: &str) -> Result<String, AppError> {
     log::info!("Getting valid access token for {}", email);
     let key_prefix = format!("gmail:{}", email);
 
-    let access_token = keychain::get_credential(&format!("{}:access", key_prefix))?
-        .ok_or_else(|| AppError::OAuth2("No access token found".to_string()))?;
+    let Some(access_token) = keychain::get_credential(&format!("{}:access", key_prefix))? else {
+        return refresh_access_token(email).await;
+    };
 
     let expires_at_str = keychain::get_credential(&format!("{}:expires", key_prefix))?
         .unwrap_or_else(|| "0".to_string());
@@ -460,6 +550,7 @@ pub fn start_gcal_oauth(
             pkce_verifier,
             csrf_state,
             redirect_port: port,
+            share: Share::NO,
         },
         email,
     });
@@ -583,10 +674,17 @@ async fn exchange_gcal_code(
         )));
     }
     let prefix = format!("gmail:{}:calendar", pending.email);
-    keychain::store_credential(&format!("{prefix}:access"), access)?;
-    keychain::store_credential(&format!("{prefix}:refresh"), refresh)?;
-    keychain::store_credential(&format!("{prefix}:expires"), &expires.to_string())?;
-    keychain::store_credential(&format!("{prefix}:scopes"), scopes)?;
+    super::account_share::save_calendar(
+        ctx.db(),
+        &pending.email,
+        &[
+            (format!("{prefix}:access"), Secret::new(access)),
+            (format!("{prefix}:expires"), Secret::new(expires.to_string())),
+            (format!("{prefix}:scopes"), Secret::new(scopes)),
+            // Last, so that a save cut short leaves no sign-in without its record.
+            (format!("{prefix}:refresh"), Secret::new(refresh)),
+        ],
+    )?;
     ctx.emit_value("calendar-connected", &pending.email);
     Ok(())
 }
@@ -610,6 +708,7 @@ pub fn is_gcal_connected(email: &str) -> Result<bool, AppError> {
 /// The refresh token is deliberately left in place — the grant is not revoked,
 /// it is under-scoped, and reconnecting is what fixes it.
 pub fn invalidate_gcal_connection(email: &str) -> Result<(), AppError> {
+    super::account_share::note_refused(email);
     keychain::delete_credential(&format!("gmail:{email}:calendar:scopes"))
 }
 
@@ -634,6 +733,9 @@ pub async fn refresh_gcal_access_token(email: &str) -> Result<String, AppError> 
     let body = response.text().await.unwrap_or_default();
     if !status.is_success() {
         if body.contains("invalid_grant") || body.contains("invalid_client") {
+            if body.contains("invalid_grant") {
+                super::account_share::note_refused(email);
+            }
             return Err(AppError::ReauthRequired(email.to_string()));
         }
         return Err(AppError::OAuth2(format!(
@@ -668,7 +770,7 @@ pub async fn get_valid_gcal_access_token(email: &str) -> Result<String, AppError
 // ─── Outlook (Microsoft) OAuth2 ───────────────────────────────────────
 
 /// Start the Outlook OAuth2 flow. Same PKCE+loopback pattern as Gmail.
-pub fn start_outlook_oauth(ctx: AppCtx) -> Result<(String, u16), AppError> {
+pub fn start_outlook_oauth(ctx: AppCtx, share: Share) -> Result<(String, u16), AppError> {
     secrets::require_client_id("outlook")?;
     let listener = TcpListener::bind("127.0.0.1:0")
         .map_err(|e| AppError::OAuth2(format!("Failed to bind loopback server: {}", e)))?;
@@ -702,6 +804,7 @@ pub fn start_outlook_oauth(ctx: AppCtx) -> Result<(String, u16), AppError> {
         pkce_verifier,
         csrf_state,
         redirect_port: port,
+        share,
     });
 
     std::thread::spawn(
@@ -859,14 +962,6 @@ async fn exchange_outlook_code_and_create_account(
     // Fetch email from Microsoft Graph
     let email = fetch_outlook_email(&access_token).await?;
 
-    // Store tokens in Keychain
-    let key_prefix = format!("outlook:{}", email);
-    keychain::store_credential(&format!("{}:access", key_prefix), &access_token)?;
-    keychain::store_credential(&format!("{}:refresh", key_prefix), &refresh_token)?;
-    keychain::store_credential(&format!("{}:expires", key_prefix), &expires_at.to_string())?;
-
-    log::info!("Outlook OAuth2 tokens stored for {}", email);
-
     // Create account in database
     let account_id = uuid::Uuid::new_v4().to_string();
     let account = db::accounts::Account {
@@ -893,10 +988,16 @@ async fn exchange_outlook_code_and_create_account(
         campaign_sender: false,
     };
 
-    let effective_id = {
-        let conn = ctx.db().safe_lock();
-        db::accounts::upsert(&conn, &account)?
-    };
+    let effective_id = super::account_share::save_sign_in(
+        ctx.db(),
+        &account,
+        &[
+            (format!("outlook:{email}:access"), Secret::new(access_token)),
+            (format!("outlook:{email}:refresh"), Secret::new(refresh_token)),
+            (format!("outlook:{email}:expires"), Secret::new(expires_at.to_string())),
+        ],
+        pending.share,
+    )?;
 
     log::info!(
         "Outlook account upserted for {} (id={})",

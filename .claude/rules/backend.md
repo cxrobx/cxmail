@@ -21,7 +21,7 @@ file is in before you edit it — `crate::` means something different in each.
 | `cxmail-db` | `crates/cxmail-db/` | `db/` — migrations, message store, FTS5 | no |
 | `cxmail-email` | `crates/cxmail-email/` | `email/` — IMAP, SMTP, OAuth2, parser, autoconfig, AI. Owns `build.rs` + `resources/ispdb/` | no |
 | `cxmail-mcp` | `crates/cxmail-mcp/` | `mcp/server.rs` | no |
-| `cxmail` (app) | `src/` | `lib.rs`, `commands/` (277 IPC commands), `idle.rs`, `notify*`, `plugins/`, `tracker/`, **all four `bin/` targets** | yes |
+| `cxmail` (app) | `src/` | `lib.rs`, `commands/` (281 IPC commands), `idle.rs`, `notify*`, `plugins/`, `tracker/`, **all four `bin/` targets** | yes |
 
 Dependencies point one way: **`core <- db <- email <- mcp <- app`**. Every crate
 under `crates/` is lib-only.

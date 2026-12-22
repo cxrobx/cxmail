@@ -289,32 +289,22 @@ async fn deliver(
     Ok(msg_id.to_owned())
 }
 
-/// Open and immediately close an authenticated SMTP session.
+/// Open and immediately close an SMTP session at a generic server, with a
+/// password that isn't saved yet.
 ///
 /// `mail-send`'s `connect()` runs the full EHLO → STARTTLS → AUTH handshake and
 /// sends nothing, so this is a complete credential check rather than a probe —
 /// which is what makes it safe to run during account setup.
-pub async fn verify_transport(account: &Account) -> Result<(), AppError> {
-    let SmtpTransport {
-        host,
-        port,
-        implicit_tls,
-        auth,
-    } = get_smtp_transport(account).await?;
-
-    let builder = SmtpClientBuilder::new(host, port)
-        .implicit_tls(implicit_tls)
-        .timeout(SMTP_TIMEOUT);
-    let builder = match auth {
-        SmtpAuth::Plain { username, password } => {
-            builder.credentials(Credentials::new(username, password))
-        }
-        SmtpAuth::XOauth2 { username, token } => {
-            builder.credentials(Credentials::new_xoauth2(username, token))
-        }
+pub async fn verify_transport(account: &Account, password: &str) -> Result<(), AppError> {
+    let SmtpTransport { host, port, implicit_tls, auth } =
+        generic_transport(account, password.to_string())?;
+    let SmtpAuth::Plain { username, password } = auth else {
+        return Err(AppError::General("A password account signs in with its password.".into()));
     };
-
-    let client = builder
+    let client = SmtpClientBuilder::new(host, port)
+        .implicit_tls(implicit_tls)
+        .timeout(SMTP_TIMEOUT)
+        .credentials(Credentials::new(username, password))
         .connect()
         .await
         .map_err(|e| AppError::Imap(format!("{}", e)))?;
@@ -367,23 +357,6 @@ async fn get_smtp_transport(account: &Account) -> Result<SmtpTransport, AppError
             })
         }
         "imap" => {
-            let host = providers::validate_host(&account.smtp_host)?;
-            let port = providers::port_from_i32(account.smtp_port, "SMTP")?;
-            let security = providers::TlsMode::parse(&account.smtp_security)?;
-            // Called for its rejections (port 25 relay, POP3 ports), not its
-            // answer — a host may legitimately run implicit TLS on an odd port.
-            providers::security_for_port(port)?;
-
-            // One password serves both transports (the setup form collects
-            // one), and an SMTP login defaults to the IMAP one before the
-            // email — servers that want a non-email login almost always want
-            // the same login on both.
-            let username = account
-                .smtp_username
-                .as_deref()
-                .or(account.imap_username.as_deref())
-                .filter(|u| !u.trim().is_empty())
-                .unwrap_or(email);
             let password = keychain::get_credential(&imap::password_key("imap", email))?
                 .ok_or_else(|| {
                     AppError::AuthFailed(format!(
@@ -391,15 +364,37 @@ async fn get_smtp_transport(account: &Account) -> Result<SmtpTransport, AppError
                         email
                     ))
                 })?;
-            Ok(SmtpTransport {
-                host,
-                port,
-                implicit_tls: security.is_implicit(),
-                auth: SmtpAuth::Plain { username: username.to_string(), password },
-            })
+            generic_transport(account, password)
         }
         other => Err(AppError::General(format!("Unsupported SMTP provider: {}", other))),
     }
+}
+
+fn generic_transport(account: &Account, password: String) -> Result<SmtpTransport, AppError> {
+    let host = providers::validate_host(&account.smtp_host)?;
+    let port = providers::port_from_i32(account.smtp_port, "SMTP")?;
+    let security = providers::TlsMode::parse(&account.smtp_security)?;
+    // Called for its rejections (port 25 relay, POP3 ports), not its
+    // answer — a host may legitimately run implicit TLS on an odd port.
+    providers::security_for_port(port)?;
+
+    // One password serves both transports (the setup form collects
+    // one), and an SMTP login defaults to the IMAP one before the
+    // email — servers that want a non-email login almost always want
+    // the same login on both.
+    let username = account
+        .smtp_username
+        .as_deref()
+        .or(account.imap_username.as_deref())
+        .filter(|u| !u.trim().is_empty())
+        .unwrap_or(&account.email)
+        .to_string();
+    Ok(SmtpTransport {
+        host,
+        port,
+        implicit_tls: security.is_implicit(),
+        auth: SmtpAuth::Plain { username, password },
+    })
 }
 
 #[cfg(test)]

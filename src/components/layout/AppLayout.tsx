@@ -501,6 +501,28 @@ export default function AppLayout() {
           console.warn(`IDLE disconnected for ${idleAccountId}: ${error}`);
         }
       });
+      // Something happened between the two Macs (Settings → Accounts → Share).
+      const u16 = await listen<{ email: string; outcome: string }[]>("account-share-changed", async (event) => {
+        const said: Record<string, string> = {
+          added: "was added from your other Mac",
+          repaired: "is signed in again, thanks to your other Mac",
+          calendar_connected: "has its calendar connected from your other Mac",
+        };
+        const stayed: Record<string, string> = {
+          kept_here: "wasn't sent to your other Mac, because every other account at that domain is hidden. To send it anyway, press Send in Settings → Accounts",
+          unsupported: "can't be shared between your Macs",
+        };
+        for (const { email, outcome } of event.payload.filter((change) => stayed[change.outcome])) {
+          useUIStore.getState().addToast({ message: `${email} ${stayed[outcome]}.`, type: "info", duration: 8000 });
+        }
+        const news = event.payload.filter((change) => said[change.outcome]);
+        if (news.length === 0) return;
+        for (const { email, outcome } of news) {
+          useUIStore.getState().addToast({ message: `${email} ${said[outcome]}.`, type: "success", duration: 8000 });
+        }
+        useAccountStore.getState().setAccounts(await api.accounts.list());
+        await runBackgroundSync();
+      });
       const u8 = await listen("sync-account-done", () => {
         window.dispatchEvent(new CustomEvent("cxmail:refresh-messages"));
       });
@@ -575,7 +597,7 @@ export default function AppLayout() {
           duration: 2500,
         });
       });
-      unlisteners.push(u1, u2, u3, u4, u5, u6, u7, u8, u9, u10, u11, u12, u13, u14, u15);
+      unlisteners.push(u1, u2, u3, u4, u5, u6, u7, u8, u9, u10, u11, u12, u13, u14, u15, u16);
     };
     setup();
     return () => unlisteners.forEach((u) => u());

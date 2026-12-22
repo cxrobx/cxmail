@@ -86,6 +86,30 @@ CREATE TABLE departed_emails (
     PRIMARY KEY (short_id, account_id, message_id, from_email, subject, date, folder, size)
 ) WITHOUT ROWID;
 
+-- Account sharing between two Macs (v80, gotcha #74). No sign-ins in here.
+CREATE TABLE account_share_seen (              -- messages already acted on, so a replay does nothing
+    id          TEXT PRIMARY KEY,
+    at          INTEGER NOT NULL
+) WITHOUT ROWID;
+CREATE TABLE account_share_removed (           -- written only by the `accounts_removed` AFTER DELETE trigger
+    email       TEXT PRIMARY KEY,              -- lowercase
+    at          INTEGER NOT NULL
+) WITHOUT ROWID;
+CREATE TABLE account_share_there (             -- what the other Mac last said about having an account
+    email       TEXT PRIMARY KEY,
+    there       INTEGER NOT NULL,
+    at          INTEGER NOT NULL               -- when it wrote that, by its clock
+) WITHOUT ROWID;
+CREATE TABLE account_share_wanted (            -- sign-ins made here, still to be offered to the other Mac
+    account_id  TEXT PRIMARY KEY,              -- by account, so removing it withdraws the offer (same trigger)
+    is_new      INTEGER NOT NULL
+) WITHOUT ROWID;
+CREATE TABLE account_share_log (               -- the last event per address, for Settings
+    email       TEXT PRIMARY KEY,              -- '' is about no address: a file that didn't open
+    event       TEXT NOT NULL,
+    at          INTEGER NOT NULL
+) WITHOUT ROWID;
+
 -- Message bodies (stored separately — fetched on demand)
 CREATE TABLE message_bodies (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,

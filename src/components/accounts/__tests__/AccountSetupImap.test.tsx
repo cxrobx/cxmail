@@ -13,6 +13,7 @@ import { api } from '@/lib/tauri';
 
 vi.mock('@/lib/tauri', () => ({
   api: {
+    accountShare: { status: vi.fn() },
     auth: {
       startOAuth2: vi.fn(),
       addICloudAccount: vi.fn(),
@@ -51,6 +52,7 @@ const NETWORK_HIT = {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  vi.mocked(api.accountShare.status).mockResolvedValue({ state: 'unpaired' } as never);
   addImap.mockResolvedValue(undefined);
   discover.mockResolvedValue(null);
 });

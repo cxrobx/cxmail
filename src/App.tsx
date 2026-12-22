@@ -1,5 +1,6 @@
 import { useQuickAskSelection } from "@/hooks/useQuickAskSelection";
 import { useEffect } from "react";
+import { listen } from "@tauri-apps/api/event";
 import * as Tooltip from "@radix-ui/react-tooltip";
 import { useAccountStore } from "@/stores/accountStore";
 import { useMailStore, cacheKey, groupCacheKey } from "@/stores/mailStore";
@@ -61,6 +62,15 @@ function App() {
     };
     loadAccounts();
   }, [setAccounts, cacheMessages]);
+
+  // The first account may come from the other Mac. AppLayout listens for the rest.
+  useEffect(() => {
+    if (isSetupComplete) return;
+    const unlisten = listen("account-share-changed", () => {
+      api.accounts.list().then(setAccounts, (e) => console.error("Failed to load accounts:", e));
+    });
+    return () => { void unlisten.then((off) => off()); };
+  }, [isSetupComplete, setAccounts]);
 
   return (
     <ErrorBoundary>

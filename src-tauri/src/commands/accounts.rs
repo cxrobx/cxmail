@@ -58,6 +58,9 @@ pub(crate) fn credential_keys_for(provider: &str, email: &str) -> Vec<String> {
 /// remove. Failures are logged.
 #[tauri::command]
 pub async fn remove_account(state: State<'_, AppState>, account_id: String) -> Result<(), AppError> {
+    // Account sharing saves an account and its sign-in in one turn. Deleting in
+    // between would leave a sign-in without an account.
+    let _turn = keychain::sign_in_turn();
     // Read the identity BEFORE the delete — afterwards there is nothing left
     // to derive the key names from.
     let account = {

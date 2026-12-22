@@ -126,6 +126,14 @@ export interface ClaudeHandoff {
   missing_repo_path: string | null;
 }
 
+export interface AccountShareStatus {
+  state: "unavailable" | "unpaired" | "ready" | "on";
+  check_code: string | null;
+  heard_at: number | null;
+  accounts: { email: string; can_send: boolean }[];
+  log: { email: string; event: string; at: number }[];
+}
+
 /** Where "Open in Session" starts Claude (Settings → Open sessions in). */
 export type SessionHarness = "t3" | "herdr" | "ghostty";
 
@@ -286,11 +294,20 @@ export const api = {
     setTrackOpensEnabled: (accountId: string, enabled: boolean) =>
       invoke<void>("set_account_track_opens_enabled", { accountId, enabled }),
   },
+  /** Sharing sign-ins with a second Mac. Settings only. A new sign-in carries its own answer (`auth`). */
+  accountShare: {
+    status: () => invoke<AccountShareStatus>("account_share_status"),
+    /** `checkCode` is the one on screen, so a key delivered since can't be turned on unseen. */
+    turnOn: (checkCode: string) => invoke<void>("account_share_turn_on", { checkCode }),
+    turnOff: () => invoke<void>("account_share_turn_off"),
+    send: (email: string) => invoke<void>("account_share_send", { email }),
+  },
   auth: {
-    startOAuth2: (provider: string) =>
-      invoke<string>("start_oauth2", { provider }),
-    addICloudAccount: (email: string, password: string) =>
-      invoke<void>("add_icloud_account", { email, password }),
+    /** `share`: "Also add to my other Mac", for all three. It stays with this sign-in. */
+    startOAuth2: (provider: string, share: boolean) =>
+      invoke<string>("start_oauth2", { provider, share }),
+    addICloudAccount: (email: string, password: string, share: boolean) =>
+      invoke<void>("add_icloud_account", { email, password, share }),
     /**
      * Generic IMAP/SMTP account. Omit any `settings` field the preset should
      * fill — the backend resolves preset → explicit value → port-implied
@@ -306,7 +323,8 @@ export const api = {
       email: string,
       password: string,
       settings: ImapAccountSettings,
-    ) => invoke<void>("add_imap_account", { email, password, settings }),
+      share: boolean,
+    ) => invoke<void>("add_imap_account", { email, password, settings, share }),
   },
   folders: {
     list: (accountId: string) =>

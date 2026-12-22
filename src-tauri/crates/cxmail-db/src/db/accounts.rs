@@ -138,6 +138,14 @@ pub fn list(conn: &Connection) -> Result<Vec<Account>, AppError> {
     Ok(accounts)
 }
 
+/// The account as it is now, for a watcher that reconnects for as long as CXMail
+/// runs. After someone signs in to another server, the new password must not go
+/// to the old one.
+pub fn current(db: &std::sync::Mutex<Connection>, id: &str) -> Result<Account, AppError> {
+    get_by_id(&crate::LockExt::safe_lock(db), id)?
+        .ok_or_else(|| AppError::NotFound("This account was removed.".into()))
+}
+
 pub fn get_by_id(conn: &Connection, id: &str) -> Result<Option<Account>, AppError> {
     let mut stmt = conn.prepare(
         "SELECT id, email, display_name, provider, imap_host, imap_port, smtp_host, smtp_port, imap_security, smtp_security, imap_username, smtp_username, color, is_active, sort_order, group_name, notify_enabled, track_opens_enabled, hidden_from_aggregates, triage_enabled, campaign_sender FROM accounts WHERE id = ?1",

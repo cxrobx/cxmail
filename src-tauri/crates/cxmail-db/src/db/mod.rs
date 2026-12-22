@@ -1,3 +1,4 @@
+pub mod account_share;
 pub mod accounts;
 pub mod action_queue;
 pub mod calendar;

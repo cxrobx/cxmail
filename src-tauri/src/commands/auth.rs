@@ -1,7 +1,7 @@
 use crate::db;
+use crate::email::account_share::{save_sign_in, seal::Secret, Share};
 use crate::email::{autoconfig, imap, oauth2, providers, smtp};
 use crate::error::AppError;
-use crate::keychain;
 use crate::AppState;
 use crate::LockExt;
 use tauri::Emitter;
@@ -14,12 +14,18 @@ fn ctx(app: &tauri::AppHandle) -> Result<cxmail_core::AppCtx, AppError> {
     crate::app_ctx(app).ok_or_else(|| AppError::General("App state unavailable".to_string()))
 }
 
-/// Start the OAuth2 flow for a provider. Returns the auth URL.
+/// Start the OAuth2 flow for a provider. Returns the auth URL. `share` is the
+/// "Also add to my other Mac" box as it is now, and stays with this sign-in.
 #[tauri::command]
-pub async fn start_oauth2(app: tauri::AppHandle, provider: String) -> Result<String, AppError> {
+pub async fn start_oauth2(
+    app: tauri::AppHandle,
+    provider: String,
+    share: bool,
+) -> Result<String, AppError> {
+    let share = Share::ticked(share);
     match provider.as_str() {
         "gmail" => {
-            let (auth_url, _port) = oauth2::start_gmail_oauth(ctx(&app)?)?;
+            let (auth_url, _port) = oauth2::start_gmail_oauth(ctx(&app)?, share)?;
 
             // Open the auth URL in the default browser
             #[allow(deprecated)]
@@ -30,7 +36,7 @@ pub async fn start_oauth2(app: tauri::AppHandle, provider: String) -> Result<Str
             Ok(auth_url)
         }
         "outlook" => {
-            let (auth_url, _port) = oauth2::start_outlook_oauth(ctx(&app)?)?;
+            let (auth_url, _port) = oauth2::start_outlook_oauth(ctx(&app)?, share)?;
 
             #[allow(deprecated)]
             tauri_plugin_shell::ShellExt::shell(&app)
@@ -233,8 +239,8 @@ fn resolve_security(
 
 /// Add a generic IMAP/SMTP account using email + password.
 ///
-/// Validates **both** transports before saving, and deletes the stored
-/// credential if either fails. `add_icloud_account` checks IMAP only, which
+/// Validates **both** transports before saving anything, so a mistyped password
+/// leaves an account that works alone. `add_icloud_account` checks IMAP only, which
 /// can "verify" an account that cannot send — the two stacks do not share a
 /// trust store (IMAP is native-tls, SMTP is rustls + webpki-roots), so an IMAP
 /// success is not evidence about SMTP.
@@ -244,7 +250,9 @@ pub async fn add_imap_account(
     email: String,
     password: String,
     settings: ImapAccountSettings,
+    share: bool,
 ) -> Result<(), AppError> {
+    let share = Share::ticked(share);
     let email = email.trim().to_string();
     if !email.contains('@') {
         return Err(AppError::General(format!("{:?} is not an email address.", email)));
@@ -254,54 +262,44 @@ pub async fn add_imap_account(
     }
     log::info!("Adding generic IMAP account for {}", email);
 
-    // Build the account BEFORE storing anything: a settings error must not
-    // leave a password in the keychain for an account that was never created.
     let account = build_imap_account(&email, settings)?;
-    let key = imap::password_key("imap", &email);
+    verify_imap_account(&account, &password).await?;
+    save_password_account(&app, account, password, share)
+}
 
-    keychain::store_credential(&key, &password)?;
-
-    let verify = verify_imap_account(&account).await;
-    if let Err(e) = verify {
-        let _ = keychain::delete_credential(&key);
-        return Err(e);
-    }
-
-    let effective_id = {
-        let state = app.state::<AppState>();
-        let conn = state.db.safe_lock();
-        db::accounts::upsert(&conn, &account)?
-    };
-
-    log::info!("IMAP account upserted for {} (id={})", email, effective_id);
-
+/// Save an account whose password was just checked, and tell the window.
+fn save_password_account(
+    app: &tauri::AppHandle,
+    mut account: db::accounts::Account,
+    password: String,
+    share: Share,
+) -> Result<(), AppError> {
+    let state = app.state::<AppState>();
+    let key = imap::password_key(&account.provider, &account.email);
     // Emit with the EFFECTIVE id — see the Gmail/Outlook exchange functions
     // in email/oauth2.rs for why this matters on a re-auth.
-    let mut emitted_account = account.clone();
-    emitted_account.id = effective_id;
-    let _ = app.emit("account-added", &emitted_account);
-
+    account.id = save_sign_in(&state.db, &account, &[(key, Secret::new(password))], share)?;
+    log::info!("{} account upserted for {} (id={})", account.provider, account.email, account.id);
+    let _ = app.emit("account-added", &account);
     Ok(())
 }
 
 /// Prove the credentials work on BOTH transports before the account is saved.
-async fn verify_imap_account(account: &db::accounts::Account) -> Result<(), AppError> {
-    match imap::connect_for_account(account).await {
-        Ok(session) => {
-            let _ = imap::disconnect(session, &account.email).await;
-            log::info!("IMAP credentials verified for {}", account.email);
-        }
-        Err(e) => {
-            return Err(AppError::AuthFailed(format!(
-                "IMAP connection to {}:{} failed: {}. Check the server address, port and password.",
-                account.imap_host, account.imap_port, e
-            )));
-        }
-    }
+async fn verify_imap_account(
+    account: &db::accounts::Account,
+    password: &str,
+) -> Result<(), AppError> {
+    imap::check_password(account, password).await.map_err(|e| {
+        AppError::AuthFailed(format!(
+            "IMAP connection to {}:{} failed: {}. Check the server address, port and password.",
+            account.imap_host, account.imap_port, e
+        ))
+    })?;
+    log::info!("IMAP credentials verified for {}", account.email);
 
     // `connect()` performs EHLO + STARTTLS + AUTH and stops there — no message
     // is sent — so this is a complete credential check, not a probe.
-    smtp::verify_transport(account).await.map_err(|e| {
+    smtp::verify_transport(account, password).await.map_err(|e| {
         AppError::AuthFailed(format!(
             "SMTP connection to {}:{} failed: {}. IMAP worked, so the password is right — check the outgoing server settings.",
             account.smtp_host, account.smtp_port, e
@@ -316,32 +314,13 @@ pub async fn add_icloud_account(
     app: tauri::AppHandle,
     email: String,
     password: String,
+    share: bool,
 ) -> Result<(), AppError> {
+    let share = Share::ticked(share);
     log::info!("Adding iCloud account for {}", email);
 
-    // Store password in Keychain first so connect_icloud can find it
-    keychain::store_credential(&format!("icloud:{}:password", email), &password)?;
-
-    // Validate credentials by connecting to IMAP
-    match imap::connect_icloud(&email).await {
-        Ok(session) => {
-            let _ = imap::disconnect(session, &email).await;
-            log::info!("iCloud IMAP credentials verified for {}", email);
-        }
-        Err(e) => {
-            // Clean up the stored password on failure
-            let _ = keychain::delete_credential(&format!("icloud:{}:password", email));
-            return Err(AppError::AuthFailed(format!(
-                "iCloud authentication failed: {}. Check your email and app-specific password.",
-                e
-            )));
-        }
-    }
-
-    // Create account in database
-    let account_id = uuid::Uuid::new_v4().to_string();
     let account = db::accounts::Account {
-        id: account_id.clone(),
+        id: uuid::Uuid::new_v4().to_string(),
         email: email.clone(),
         display_name: None,
         provider: "icloud".to_string(),
@@ -364,25 +343,14 @@ pub async fn add_icloud_account(
         campaign_sender: false,
     };
 
-    let effective_id = {
-        let state = app.state::<AppState>();
-        let conn = state.db.safe_lock();
-        db::accounts::upsert(&conn, &account)?
-    };
-
-    log::info!(
-        "iCloud account upserted for {} (id={})",
-        email,
-        effective_id
-    );
-
-    // Emit with the EFFECTIVE id — see the Gmail/Outlook exchange functions
-    // in email/oauth2.rs for why this matters on a re-auth.
-    let mut emitted_account = account.clone();
-    emitted_account.id = effective_id;
-    let _ = app.emit("account-added", &emitted_account);
-
-    Ok(())
+    imap::check_password(&account, &password).await.map_err(|e| {
+        AppError::AuthFailed(format!(
+            "iCloud authentication failed: {}. Check your email and app-specific password.",
+            e
+        ))
+    })?;
+    log::info!("iCloud IMAP credentials verified for {}", email);
+    save_password_account(&app, account, password, share)
 }
 
 #[cfg(test)]

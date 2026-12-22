@@ -1,3 +1,4 @@
+pub mod account_share;
 pub mod ai;
 pub mod attachment_file;
 pub mod attachment_safety;

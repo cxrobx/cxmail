@@ -52,6 +52,16 @@ async fn main() -> anyhow::Result<()> {
 
     // Check for --sync flag (required by LaunchAgent plist)
     let args: Vec<String> = std::env::args().collect();
+    // Hand over a pairing key for account sharing. It stays unused until someone
+    // turns sharing on in Settings (docs/account-sharing.md).
+    if args.iter().any(|a| a == "--share-pair") {
+        let variable = cxmail_lib::account_share::KEY_VARIABLE;
+        let key = std::env::var(variable)
+            .map_err(|_| anyhow::anyhow!("Put the pairing key in {variable}"))?;
+        let code = cxmail_lib::account_share::accept_key(&key)?;
+        println!("Key stored. Check code {code}. Turn sharing on in CXMail → Settings → Accounts.");
+        return Ok(());
+    }
     if !args.iter().any(|a| a == "--sync") {
         eprintln!("Usage: cxmail-helper --sync");
         std::process::exit(1);
@@ -150,7 +160,7 @@ async fn idle_loop(
             return;
         }
 
-        match run_idle_session(&db, &shutdown, &account).await {
+        match run_idle_session(&db, &shutdown, &account.id).await {
             Ok(()) => return, // Clean shutdown
             Err(e) => {
                 log::warn!(
@@ -170,12 +180,14 @@ async fn idle_loop(
     }
 }
 
+/// Gets only the id, like the app's: the account is read again for every
+/// connection.
 async fn run_idle_session(
     db: &Arc<Mutex<rusqlite::Connection>>,
     shutdown: &AtomicBool,
-    account: &cxmail_lib::db::accounts::Account,
+    account_id: &str,
 ) -> Result<(), cxmail_lib::error::AppError> {
-    let account_id = account.id.as_str();
+    let account = &db::accounts::current(db, account_id)?;
     let email = account.email.as_str();
     log::info!("IDLE daemon: connecting for {}", email);
     let mut session = imap::connect_for_account(account).await?;

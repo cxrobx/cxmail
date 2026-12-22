@@ -53,5 +53,12 @@ urlencoding = "2.1.3"
 roxmltree = "0.21.1"
 pdf-extract = "0.12"
 sha2 = "0.10"
+# Seals what account sharing sends between two Macs. Already in the tree through
+# rustls, so this adds no new code to the build.
+ring = "0.17"
+libc = "0.2"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 hickory-resolver = { version = "0.25.2", default-features = false, features = ["tokio", "system-config"] }
+
+[dev-dependencies]
+dirs = { workspace = true }

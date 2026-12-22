@@ -1,4 +1,5 @@
 mod quickask;
+pub mod account_share;
 pub mod appearance_macos;
 mod commands;
 // Stays in the app crate rather than moving with `email/`: its six `crate::notify`
@@ -160,6 +161,10 @@ pub fn run() {
             commands::auth::add_icloud_account,
             commands::auth::add_imap_account,
             commands::auth::discover_mail_config,
+            commands::account_share::account_share_status,
+            commands::account_share::account_share_turn_on,
+            commands::account_share::account_share_turn_off,
+            commands::account_share::account_share_send,
             commands::accounts::list_accounts,
             commands::accounts::remove_account,
             commands::accounts::rename_account,
@@ -1033,6 +1038,8 @@ pub fn run() {
                     }
                 });
             }
+
+            tauri::async_runtime::spawn(account_share::run(app.handle().clone()));
 
             // Spawn background scheduler for snooze wake-ups and scheduled sends
             let app_handle = app.handle().clone();

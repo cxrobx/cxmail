@@ -431,32 +431,134 @@ async fn connect_xoauth2(
     email: &str,
     access_token: &str,
 ) -> Result<ImapSession, AppError> {
-    // Build the raw SASL XOAUTH2 string (NOT base64-encoded — async-imap encodes it)
-    let xoauth2_token = format!("user={}\x01auth=Bearer {}\x01\x01", email, access_token);
-
     let client = open_imap_client(host, port, TlsMode::Implicit).await?;
     log::info!("IMAP client created, authenticating with XOAUTH2...");
-
-    let auth = XOAuth2 {
-        token: xoauth2_token,
-    };
-    let session = client
-        .authenticate("XOAUTH2", auth)
-        .await
-        .map_err(|(e, _)| AppError::Imap(format!("XOAUTH2 auth failed for {}: {}", host, e)))?;
-
+    let session = xoauth2_login(client, host, email, access_token).await?;
     log::info!("XOAUTH2 authentication successful!");
     Ok(session)
 }
 
+pub(crate) async fn xoauth2_login<T>(
+    client: async_imap::Client<T>,
+    host: &str,
+    email: &str,
+    access_token: &str,
+) -> Result<async_imap::Session<T>, AppError>
+where
+    T: futures::AsyncRead + futures::AsyncWrite + Unpin + std::fmt::Debug + Send,
+{
+    // Build the raw SASL XOAUTH2 string (NOT base64-encoded — async-imap encodes it)
+    let auth = XOAuth2 {
+        token: format!("user={}\x01auth=Bearer {}\x01\x01", email, access_token),
+    };
+    client.authenticate("XOAUTH2", auth).await.map_err(|(e, _)| {
+        // Google still renews a sign-in that may not read mail, so nothing else
+        // would notice.
+        if matches!(e, async_imap::error::Error::No(_)) {
+            super::account_share::note_refused(email);
+        }
+        AppError::Imap(format!("XOAUTH2 auth failed for {}: {}", host, e))
+    })
+}
+
+/// What a server said to a password.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Login {
+    Accepted,
+    Refused,
+    Unclear(String),
+}
+
+/// Did the server clearly refuse the password? A tagged NO is also how a busy
+/// server says "not now" (`[UNAVAILABLE]`, `[INUSE]`, `[LIMIT]`, RFC 5530), and
+/// that must never count: account sharing replaces a refused sign-in.
+fn login_refused(error: &async_imap::error::Error) -> bool {
+    let async_imap::error::Error::No(text) = error else { return false };
+    // What the server wrote, out of async-imap's `code: None, info: Some("…")`.
+    let text = text.to_ascii_uppercase();
+    let Some((_, said)) = text.split_once("INFO: SOME(\"") else { return false };
+    let said = said.trim_end_matches("\")").trim();
+    if REFUSED_CODES.iter().any(|code| said.starts_with(code)) {
+        return true;
+    }
+    // Some servers give no code, only words. Then it has to be the whole answer:
+    // "Login failed: authentication backend offline" says nothing about the
+    // password.
+    REFUSED_WORDS.contains(&said.trim_end_matches(['.', '!']))
+}
+
+const REFUSED_CODES: [&str; 3] = ["[AUTHENTICATIONFAILED]", "[AUTHORIZATIONFAILED]", "[EXPIRED]"];
+const REFUSED_WORDS: [&str; 14] = [
+    "LOGIN FAILED",
+    "AUTHENTICATE FAILED",
+    "AUTHENTICATION FAILED",
+    "AUTHENTICATION FAILURE",
+    "LOGIN FAILED: AUTHENTICATION FAILURE",
+    "LOGIN INCORRECT",
+    "INVALID LOGIN",
+    "INVALID CREDENTIALS",
+    "INVALID USERNAME OR PASSWORD",
+    "INVALID USER NAME OR PASSWORD",
+    "INCORRECT USERNAME OR PASSWORD",
+    "WRONG USERNAME OR PASSWORD",
+    "BAD USERNAME OR PASSWORD",
+    "USERNAME OR PASSWORD IS INCORRECT",
+];
+
+/// A server may repeat the command it turned down, password and all, and its
+/// answer is shown and logged. IMAP puts a backslash before `"` and `\`, and
+/// async-imap's error text does that once more.
+fn without(said: &str, password: &str) -> String {
+    if password.is_empty() {
+        return said.to_string();
+    }
+    let escaped = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
+    let sent = escaped(password);
+    // The longest first, so that no stray backslash is left over.
+    [escaped(&sent), sent, password.to_string()]
+        .iter()
+        .fold(said.to_string(), |said, form| said.replace(form, "[password]"))
+}
+
+/// Try a password without storing it, then log out.
+pub(crate) async fn try_login(host: &str, port: u16, username: &str, password: &str) -> Login {
+    match open_imap_client(host, port, TlsMode::Implicit).await {
+        Ok(client) => login_and_leave(client, username, password).await,
+        Err(e) => Login::Unclear(e.to_string()),
+    }
+}
+
+async fn login_and_leave<T>(client: async_imap::Client<T>, user: &str, password: &str) -> Login
+where
+    T: futures::AsyncRead + futures::AsyncWrite + Unpin + std::fmt::Debug + Send,
+{
+    match client.login(user, password).await {
+        Ok(mut session) => {
+            // iCloud allows few connections, so give this one back at once.
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(5), session.logout()).await;
+            Login::Accepted
+        }
+        Err((e, _)) if login_refused(&e) => Login::Refused,
+        // Never the server's own words, which can repeat the command, password
+        // and all.
+        Err((async_imap::error::Error::No(_), _)) => Login::Unclear("the server said not now".into()),
+        Err((async_imap::error::Error::Bad(_), _)) => {
+            Login::Unclear("the server didn't understand us".into())
+        }
+        Err(_) => Login::Unclear("the connection broke".into()),
+    }
+}
+
 /// Authenticate with IMAP LOGIN — the single password-auth path, shared by
-/// iCloud and every generic host.
+/// iCloud and every generic host. `owner` is the account's address, which is
+/// not always the login name.
 async fn connect_login(
     host: &str,
     port: u16,
     security: TlsMode,
     username: &str,
     password: &str,
+    owner: &str,
 ) -> Result<ImapSession, AppError> {
     let client = open_imap_client(host, port, security).await?;
     log::info!("IMAP client created, authenticating with LOGIN as {}...", username);
@@ -464,7 +566,12 @@ async fn connect_login(
     let session = client
         .login(username, password)
         .await
-        .map_err(|(e, _)| AppError::Imap(format!("LOGIN auth failed: {}", e)))?;
+        .map_err(|(e, _)| {
+            if login_refused(&e) {
+                super::account_share::note_refused(owner);
+            }
+            AppError::Imap(format!("LOGIN auth failed: {}", without(&e.to_string(), password)))
+        })?;
 
     log::info!("LOGIN authentication successful!");
     Ok(session)
@@ -529,20 +636,28 @@ pub async fn list_folders(
     Ok(folders)
 }
 
-/// Connect to iCloud IMAP with LOGIN auth and return a session.
-pub async fn connect_icloud(email: &str) -> Result<ImapSession, AppError> {
-    log::info!("Connecting to iCloud IMAP for {}", email);
-    let password = crate::keychain::get_credential(&password_key("icloud", email))?.ok_or_else(
-        || AppError::AuthFailed("No iCloud app-specific password found in Keychain".to_string()),
+/// Connect to iCloud or a generic server with the password we have stored.
+async fn connect_password(account: &Account) -> Result<ImapSession, AppError> {
+    let password = super::account_share::needed(
+        &account.email,
+        crate::keychain::get_credential(&password_key(&account.provider, &account.email))?,
+        AppError::AuthFailed(format!(
+            "No stored password for {} — reconnect the account.",
+            account.email
+        )),
     )?;
-    connect_login(
-        "imap.mail.me.com",
-        993,
-        TlsMode::Implicit,
-        email,
-        &password,
-    )
-    .await
+    connect_with(account, &password).await
+}
+
+/// Try a password a person just typed, before anything is saved. The stored one
+/// stays as it is, so a typo can't cost them a sign-in that works.
+pub async fn check_password(account: &Account, password: &str) -> Result<(), AppError> {
+    let mut session = tokio::time::timeout(CONNECT_TIMEOUT, connect_with(account, password))
+        .await
+        .map_err(|_| AppError::Imap("the server took too long to answer".into()))??;
+    // iCloud allows few connections, so give this one back at once.
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(5), session.logout()).await;
+    Ok(())
 }
 
 /// Connect to Outlook IMAP with XOAUTH2 and return a session.
@@ -553,12 +668,20 @@ pub async fn connect_outlook(email: &str) -> Result<ImapSession, AppError> {
     connect_xoauth2("outlook.office365.com", 993, email, &access_token).await
 }
 
-/// Connect to an arbitrary IMAP server using the settings on the account row.
+/// Sign in to iCloud, or to an arbitrary IMAP server using the settings on the
+/// account row.
 ///
-/// This is the only connect path that reads host/port/security/username from
-/// the DB — the three OAuth-era providers keep their literals, so a corrupted
-/// row cannot redirect an existing Gmail account at an attacker's host.
-pub async fn connect_generic(account: &Account) -> Result<ImapSession, AppError> {
+/// The generic provider is the only connect path that reads
+/// host/port/security/username from the DB — the other three keep their
+/// literals, so a corrupted row cannot redirect an existing Gmail account at an
+/// attacker's host.
+async fn connect_with(account: &Account, password: &str) -> Result<ImapSession, AppError> {
+    let email = account.email.as_str();
+    if account.provider == "icloud" {
+        log::info!("Connecting to iCloud IMAP for {}", email);
+        return connect_login("imap.mail.me.com", 993, TlsMode::Implicit, email, password, email)
+            .await;
+    }
     let host = providers::validate_host(&account.imap_host)?;
     let port = providers::port_from_i32(account.imap_port, "IMAP")?;
     let security = TlsMode::parse(&account.imap_security)?;
@@ -571,17 +694,9 @@ pub async fn connect_generic(account: &Account) -> Result<ImapSession, AppError>
         .imap_username
         .as_deref()
         .filter(|u| !u.trim().is_empty())
-        .unwrap_or(&account.email);
-    let password = crate::keychain::get_credential(&password_key("imap", &account.email))?
-        .ok_or_else(|| {
-            AppError::AuthFailed(format!(
-                "No stored password for {} — reconnect the account.",
-                account.email
-            ))
-        })?;
-
-    log::info!("Connecting to {}:{} for {}", host, port, account.email);
-    connect_login(&host, port, security, username, &password).await
+        .unwrap_or(email);
+    log::info!("Connecting to {}:{} for {}", host, port, email);
+    connect_login(&host, port, security, username, password, email).await
 }
 
 /// Connection timeout for IMAP connect + auth.
@@ -601,9 +716,8 @@ pub async fn connect_for_account(account: &Account) -> Result<ImapSession, AppEr
     let outcome = tokio::time::timeout(CONNECT_TIMEOUT, async {
         match account.provider.as_str() {
             "gmail" => connect_gmail(&account.email).await,
-            "icloud" => connect_icloud(&account.email).await,
+            "icloud" | "imap" => connect_password(account).await,
             "outlook" => connect_outlook(&account.email).await,
-            "imap" => connect_generic(account).await,
             other => Err(AppError::Imap(format!("Unsupported provider: {}", other))),
         }
     })
@@ -2020,5 +2134,89 @@ mod tests {
         // With no attributes it falls through to the name.
         assert_eq!(classify_generic_folder("Papierkorb", None, &[]), "other");
         assert_eq!(classify_generic_folder("Trash", None, &[]), "trash");
+    }
+}
+
+#[cfg(test)]
+mod login_tests {
+    use super::{login_and_leave, Login};
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    use tokio_util::compat::TokioAsyncReadCompatExt;
+
+    /// A real login over a pretend connection, answered with `reply`.
+    async fn login(reply: &'static str) -> Login {
+        let (here, there) = tokio::io::duplex(4096);
+        tokio::spawn(async move {
+            let (read, mut write) = tokio::io::split(there);
+            let mut lines = BufReader::new(read).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                let tag = line.split(' ').next().unwrap_or_default().to_string();
+                let answer = if line.contains("LOGOUT") {
+                    format!("* BYE\r\n{tag} OK bye\r\n")
+                } else if reply.is_empty() {
+                    return;
+                } else {
+                    format!("{tag} {reply}\r\n")
+                };
+                let _ = write.write_all(answer.as_bytes()).await;
+            }
+        });
+        login_and_leave(async_imap::Client::new(here.compat()), "dana", "pw").await
+    }
+
+    /// Account sharing replaces a refused password, so "not now" must never
+    /// read as "no" (gotcha #74, rule 7).
+    #[tokio::test]
+    async fn only_a_clear_no_is_a_refused_password() {
+        assert_eq!(login("OK [CAPABILITY IMAP4rev1] welcome").await, Login::Accepted);
+        for reply in [
+            "NO [AUTHENTICATIONFAILED] Authentication Failed",
+            "NO [AUTHENTICATIONFAILED] Invalid credentials (Failure)",
+            "NO [EXPIRED] That password is too old",
+            "NO LOGIN failed.",
+            "NO Authentication failed",
+            "NO Login failed: authentication failure",
+        ] {
+            assert_eq!(login(reply).await, Login::Refused, "{reply}");
+        }
+        for reply in [
+            "NO [UNAVAILABLE] Temporary authentication failure",
+            "NO [UNAVAILABLE] Authentication failed, try later",
+            "NO [INUSE] Too many simultaneous connections",
+            "NO [LIMIT] Login failed: rate limited",
+            "NO [ALERT] Please log in via your web browser",
+            "NO Service temporarily unavailable",
+            "NO Login failed: temporarily unavailable",
+            "NO Authentication failed, too many attempts",
+            "NO Login failed. Please try again later.",
+            "NO Login failed: authentication backend offline",
+            "NO Authentication failed: internal server error",
+            "NO Your [AUTHENTICATIONFAILED] count is too high",
+            "BAD Command unrecognized",
+            "",
+        ] {
+            assert!(matches!(login(reply).await, Login::Unclear(_)), "{reply}");
+        }
+    }
+
+    #[test]
+    fn an_error_never_repeats_the_password() {
+        let said = super::without("BAD LOGIN dana hunter2: hunter2?", "hunter2");
+        assert_eq!(said, "BAD LOGIN dana [password]: [password]?");
+        assert_eq!(super::without("NO", ""), "NO");
+        // As typed, as IMAP quotes it, and as the error text quotes that.
+        let error = format!("{:?}", r#"LOGIN "dana" "a\"b\\c" a"b\c"#);
+        let said = super::without(&error, r#"a"b\c"#);
+        assert_eq!(said.matches("[password]").count(), 2, "{said}");
+        assert!(!said.contains('b') && !said.contains('c'), "{said}");
+    }
+
+    /// Rule 3. The reason is logged, and a server may repeat what it was sent.
+    #[tokio::test]
+    async fn a_reason_never_repeats_what_the_server_said() {
+        for reply in ["BAD LOGIN dana hunter2", "NO [ALERT] LOGIN dana hunter2"] {
+            let Login::Unclear(why) = login(reply).await else { panic!("{reply}") };
+            assert!(!why.contains("hunter2") && !why.contains("dana"), "{why}");
+        }
     }
 }

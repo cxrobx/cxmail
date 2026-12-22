@@ -221,7 +221,7 @@ async fn watch_loop(app: AppHandle, account: db::accounts::Account, stop: Arc<St
     let mut generation: Option<u32> = None;
     while !stop.is_stopped() {
         let started = std::time::Instant::now();
-        match run_session(&app, &account, &stop, &mut baseline, &mut generation).await {
+        match run_session(&app, &account.id, &stop, &mut baseline, &mut generation).await {
             Ok(()) => break,
             Err(e) => {
                 let ran_for = started.elapsed();
@@ -249,13 +249,16 @@ async fn watch_loop(app: AppHandle, account: db::accounts::Account, stop: Arc<St
     log::info!("draft watch: stopped for {}", account.email);
 }
 
+/// Gets only the id, like the INBOX watcher's: the account is read again for every
+/// connection.
 async fn run_session(
     app: &AppHandle,
-    account: &db::accounts::Account,
+    account_id: &str,
     stop: &StopSignal,
     baseline: &mut HashMap<String, u32>,
     generation: &mut Option<u32>,
 ) -> Result<(), AppError> {
+    let account = &db::accounts::current(&app.state::<AppState>().db, account_id)?;
     let email = account.email.as_str();
     let folder = {
         let state = app.state::<AppState>();

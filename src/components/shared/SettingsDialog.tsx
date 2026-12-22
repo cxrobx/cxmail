@@ -12,6 +12,7 @@ import { deriveVaultTheme } from "@/lib/vaultLook";
 import { PANE_FLOOR } from "@/lib/windowAlpha";
 import TriageSection from "./TriageSection";
 import SendAsSection from "./SendAsSection";
+import AccountShareSection from "./AccountShareSection";
 import SignaturesSection from "./SignaturesSection";
 import CampaignsSection from "./CampaignsSection";
 import MenuBarSection from "./MenuBarSection";
@@ -48,7 +49,7 @@ const DENSITIES: { value: DensityMode; label: string }[] = [
 const sections = [
   ["Appearance", "theme density transparency glass color vault onyx reader"],
   ["General", "menu bar notifications alerts launch undo send reader delivery start inbox tabs accounts groups individual"],
-  ["Accounts", "sender alias send as signatures"],
+  ["Accounts", "sender alias send as signatures share sign-ins other mac sync pairing"],
   ["Writing voice", "learning samples exclusions profile rules"],
   ["Mail intelligence", "ai triage search suggestions replies embeddings"],
   ["Campaigns", "approvals outreach sequences"],
@@ -381,7 +382,7 @@ export default function SettingsDialog() {
               </label>
             </section>
             <MenuBarSection /><NotificationsSection /></div>
-          <div hidden={active !== 2} className="space-y-5"><SendAsSection /><SignaturesSection /></div>
+          <div hidden={active !== 2} className="space-y-5"><SendAsSection /><SignaturesSection />{active === 2 && <AccountShareSection />}</div>
           {active === 3 && <WritingVoice initialAccount={voiceAccount} />}
           <div hidden={active !== 4} className="space-y-5"><TriageSection /><IntelligenceSection /></div>
           <div hidden={active !== 5}><CampaignsSection /></div>

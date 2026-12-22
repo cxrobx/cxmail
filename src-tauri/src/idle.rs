@@ -73,10 +73,6 @@ pub fn start_idle_watchers(app_handle: AppHandle) -> Arc<AtomicBool> {
 }
 
 /// Persistent IDLE loop for a single account.
-///
-/// Holds the `Account` row for the life of the process, so server settings
-/// edited via re-auth do not reach a running watcher until the next launch —
-/// the same staleness the previous `(email, provider)` pair had.
 async fn idle_loop(app: AppHandle, account: db::accounts::Account, shutdown: Arc<AtomicBool>) {
     let account_id = account.id.as_str();
     let email = account.email.as_str();
@@ -88,7 +84,7 @@ async fn idle_loop(app: AppHandle, account: db::accounts::Account, shutdown: Arc
         }
 
         let started = std::time::Instant::now();
-        match run_idle_session(&app, &account, &shutdown).await {
+        match run_idle_session(&app, account_id, &shutdown).await {
             Ok(()) => return, // Clean shutdown
             Err(e) => {
                 let ran_for = started.elapsed();
@@ -165,13 +161,14 @@ mod tests {
     }
 }
 
-/// Run a single IDLE session.
+/// Run a single IDLE session. It gets only the id, so it can't connect with
+/// settings from before someone signed in to another server.
 async fn run_idle_session(
     app: &AppHandle,
-    account: &db::accounts::Account,
+    account_id: &str,
     shutdown: &AtomicBool,
 ) -> Result<(), AppError> {
-    let account_id = account.id.as_str();
+    let account = &db::accounts::current(&app.state::<AppState>().db, account_id)?;
     let email = account.email.as_str();
     log::info!("IDLE: Connecting for {}", email);
 

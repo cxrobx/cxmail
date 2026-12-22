@@ -23,6 +23,10 @@ All notable changes to CXMail are documented here.
 - **Paper-toned light mode on iPhone.** The inbox, reader, chat and composer use a warm paper canvas (#F4F1EC) with lighter cards (#FAF8F4) instead of a near-white.
 
 ### Fixed
+- **A mistyped password no longer signs you out.** Adding an iCloud or IMAP account that was already there saved the new password before testing it, and deleted it when it failed, the working one included. It's now tested first.
+- **Claude's mail tools notice a new sign-in.** They could keep using the one they had read at startup until they were restarted.
+- **Changing a mail account's server can't mix up passwords.** The account and its password are now saved together or not at all.
+- **A saved sign-in can't wipe the others.** If the credential file that CXMail's command-line tools use couldn't be read for a moment, saving one sign-in replaced the whole file.
 - **Draft and email links no longer say "isn't on this Mac yet".** A link to something this Mac hasn't synced now fetches it right then and opens it, on Mac and iPhone. If it still can't be found, the message says why. Needs iOS build 34 on the phone.
 - **Links to an email now open it on iPhone.** The `cxmail://message/…` and `cxmail://thread/…` links agents give you opened the app but not the email. They now open it in the reader, also from Chat. A message you're writing is kept in Drafts on this iPhone first. Needs iOS build 31.
 - **Expired campaigns can be approved again from iPhone.** They offered Resume, which the Mac always refuses once an approval has run out. They now open Review & re-approve. Needs iOS build 30.
@@ -37,6 +41,7 @@ All notable changes to CXMail are documented here.
 - **Wide emails cropped on the closed Duo.** Fixed-width HTML now fits the native reader, recalculates after rotation or pane resizing, and preserves the full footer. Responsive emails retain their normal size; email scripts remain disabled and image permissions are unchanged.
 
 ### Added
+- **Sign in once for two Macs.** With sharing on, an account you sign in to on one Mac appears on the other, with its Google Calendar. If a sign-in dies on one Mac, that Mac gets a working one from the other by itself. Sign-ins travel sealed with a key only your two Macs hold, are tried before they're saved, and never replace one that works. Hidden and outreach accounts are never added. Off until you pair the Macs and turn it on in Settings → Accounts ([how](docs/account-sharing.md)).
 - **Short email IDs.** Every sent and received email has an ID like `cx-7k3qf2a` that means the same email on both Macs. Copy ID (right-click a message on Mac, touch and hold on iPhone) copies it with the sender and subject, and any agent session with CXMail understands it: "cx-7k3qf2a handle this". It keeps working after the email is moved or archived. If an ID ever matches two emails, the tools ask which one.
 - **Your iPhone tells you when a campaign's approval expires.** One alert names the campaign; tap it to review and approve again. It comes once per expiry, about a minute after it, at any hour. Pausing a campaign yourself stays silent. Needs iOS build 30.
 - **Follow through on replies.** Needs You separates requests, conversations waiting for a response and promises you made. Return to the original message, set a reminder or prepare an editable reply.

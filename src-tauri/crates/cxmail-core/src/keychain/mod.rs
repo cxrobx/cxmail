@@ -132,6 +132,103 @@ pub fn store_credential(account_key: &str, value: &str) -> Result<(), AppError> 
     file_store::store_credential(account_key, value)
 }
 
+/// Store what a person just signed in with, and make sure it is what everything
+/// reads from now on: an older password left in either store would go to whatever
+/// server the account was just changed to.
+pub fn store_and_check(account_key: &str, value: &str) -> Result<(), AppError> {
+    if use_keychain() {
+        keep(
+            value,
+            || macos::store_credential(account_key, value),
+            || macos::get_credential(account_key),
+            || file_store::forget(&[account_key.to_string()]),
+            || file_store::store_credential(account_key, value),
+        )?;
+    } else {
+        file_store::store_credential(account_key, value)?;
+    }
+    check_kept(value, get_credential_strict(account_key))
+}
+
+/// The installed app's half of [`store_and_check`].
+fn keep(
+    value: &str,
+    store: impl FnOnce() -> Result<(), AppError>,
+    stored: impl FnOnce() -> Result<Option<String>, AppError>,
+    forget_file: impl FnOnce() -> Result<(), AppError>,
+    store_in_file: impl FnOnce() -> Result<(), AppError>,
+) -> Result<(), AppError> {
+    // Local tools read the file first, so an older copy that can't be removed is as
+    // bad as not being saved.
+    let Err(refused) = store() else { return forget_file() };
+    match stored()? {
+        // Being put back, and never gone. Or the same one was typed again.
+        Some(old) if old == value => forget_file(),
+        // The app would go on reading the old one. The file is no place for either.
+        Some(_) => {
+            log::warn!("the Keychain kept the old sign-in: {refused}");
+            Err(AppError::Keychain("The Keychain kept the old sign-in. Try again.".into()))
+        }
+        None => store_in_file(),
+    }
+}
+
+fn check_kept(value: &str, read: Result<Option<String>, AppError>) -> Result<(), AppError> {
+    if read?.as_deref() != Some(value) {
+        return Err(AppError::Keychain("The Keychain kept the old sign-in. Try again.".into()));
+    }
+    Ok(())
+}
+
+static SIGN_IN_TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Hold this while saving a sign-in's several items. Account sharing checks that
+/// the one it is replacing is still the dead one, and a person signing in at that
+/// moment must not slip between the check and the save. Never hold it across an
+/// await.
+pub fn sign_in_turn() -> std::sync::MutexGuard<'static, ()> {
+    crate::LockExt::safe_lock(&SIGN_IN_TURN)
+}
+
+/// Is this the installed, signed app (or its bundled helper)?
+pub fn is_installed_app() -> bool {
+    use_keychain()
+}
+
+/// Store in the Keychain or fail. [`store_credential`] falls back to the file
+/// store, which is scrambled with a fixed key rather than encrypted. Good enough
+/// for a developer's own tokens, not for a sign-in that arrived from another Mac
+/// or the key that opens one (gotcha #74).
+pub fn store_in_keychain_only(account_key: &str, value: &str) -> Result<(), AppError> {
+    if !use_keychain() {
+        return Err(AppError::Keychain("only the installed app can store this".into()));
+    }
+    macos::store_credential(account_key, value)
+}
+
+/// The reading half of [`store_in_keychain_only`]. Not being able to look is an
+/// error, never "there is none".
+pub fn read_from_keychain_only(account_key: &str) -> Result<Option<String>, AppError> {
+    if !use_keychain() {
+        return Err(AppError::Keychain("only the installed app can read this".into()));
+    }
+    macos::get_credential(account_key)
+}
+
+pub fn delete_from_keychain_only(account_key: &str) -> Result<(), AppError> {
+    if !use_keychain() {
+        return Ok(());
+    }
+    macos::delete_credential(account_key)
+}
+
+/// Drop the file store's copies of credentials that were just replaced in the
+/// Keychain. Local tools (`cxmail-mcp`) read the file store first, so an old
+/// copy would keep them on the dead sign-in.
+pub fn forget_file_copies(account_keys: &[String]) -> Result<(), AppError> {
+    file_store::forget(account_keys)
+}
+
 /// Delete a credential from **both** stores, so a token can't linger in one and
 /// be resurrected by the other's fallback path in [`get_credential`].
 ///
@@ -316,6 +413,65 @@ fn plan_migration(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_build_that_cannot_see_the_keychain_says_so() {
+        assert!(read_from_keychain_only("account-share:pairing").is_err());
+        assert!(store_in_keychain_only("account-share:pairing", "x").is_err());
+    }
+
+    #[test]
+    fn a_sign_in_counts_as_saved_only_if_it_is_what_will_be_read() {
+        assert!(check_kept("new", Ok(Some("new".into()))).is_ok());
+        for read in [Ok(Some("old".into())), Ok(None), Err(AppError::Keychain("locked".into()))] {
+            assert!(check_kept("new", read).is_err());
+        }
+    }
+
+    /// Two stores, and a sign-in must never count as saved while either still has
+    /// an older one.
+    #[test]
+    fn a_new_sign_in_leaves_no_older_copy_anywhere() {
+        use std::cell::RefCell;
+        type Stores = (Option<&'static str>, Option<&'static str>);
+        // Can the Keychain be changed, and can the file?
+        let put = |stores: &RefCell<Stores>, value: &'static str, keychain: bool, file: bool| {
+            let stuck = |can: bool| {
+                can.then_some(()).ok_or_else(|| AppError::Keychain("locked".into()))
+            };
+            keep(
+                value,
+                || stuck(keychain).map(|()| stores.borrow_mut().0 = Some(value)),
+                || Ok(stores.borrow().0.map(str::to_string)),
+                || stuck(file).map(|()| stores.borrow_mut().1 = None),
+                || stuck(file).map(|()| stores.borrow_mut().1 = Some(value)),
+            )
+        };
+        for (before, keychain, saved, after) in [
+            ((Some("old"), Some("old")), true, true, (Some("new"), None)),
+            ((None, Some("old")), true, true, (Some("new"), None)),
+            ((Some("old"), None), false, false, (Some("old"), None)),
+            ((Some("old"), Some("old")), false, false, (Some("old"), Some("old"))),
+            ((Some("new"), Some("old")), false, true, (Some("new"), None)),
+            ((None, Some("old")), false, true, (None, Some("new"))),
+        ] {
+            let stores = RefCell::new(before);
+            let result = put(&stores, "new", keychain, true);
+            assert_eq!((result.is_ok(), *stores.borrow()), (saved, after), "{before:?} {keychain}");
+        }
+        // The file can't be changed. Not saved, and what is put back is back.
+        for before in [(Some("old"), Some("old")), (Some("new"), Some("old"))] {
+            let stores = RefCell::new(before);
+            let keychain = before.0 == Some("old");
+            assert!(put(&stores, "new", keychain, false).is_err(), "{before:?}");
+            let _ = put(&stores, before.0.unwrap(), keychain, false);
+            assert_eq!(*stores.borrow(), before);
+        }
+        // Not being able to look is no reason to use the file.
+        let locked = || AppError::Keychain("locked".into());
+        let none = || -> Result<(), AppError> { panic!("not now") };
+        assert!(keep("new", || Err(locked()), || Err(locked()), none, none).is_err());
+    }
 
     #[test]
     fn strict_read_keeps_storage_errors() {

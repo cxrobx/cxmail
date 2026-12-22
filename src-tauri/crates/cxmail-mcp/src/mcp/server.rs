@@ -12975,7 +12975,7 @@ mod tests {
             "the note must say the flag push failed, not claim a clean apply: {live}"
         );
         assert!(
-            live.contains("No access token found"),
+            live.contains("IMAP connect failed: OAuth2 error: "),
             "the per-message reason must survive into imap_push_errors: {live}"
         );
         // The old (pre-T26) note claimed the read/flag half is local by
