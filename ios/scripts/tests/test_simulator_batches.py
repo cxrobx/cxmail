@@ -122,8 +122,57 @@ class PlanTests(unittest.TestCase):
                 args, str(SCRIPTS.parent), data, environment={'CX_IOS_SIMULATOR_PROFILE': 'wide'})), 1)
 
 
+class WaitTests(unittest.TestCase):
+    def test_ui_tests_use_the_wait_without_a_pause(self):
+        # waitForExistence takes about a second even when the element is already there. That was 44% of the suite.
+        for path in (SCRIPTS.parent/'CXMailUITests').glob('*.swift'):
+            for line in path.read_text().splitlines():
+                if 'waitForExistence' in line and path.name != 'UITestWaits.swift':
+                    self.assertIn('XCTAssertFalse', line, path.name + ': use appears(within:)')
+
+
+class QuickTests(unittest.TestCase):
+    def test_quick_runs_unit_tests_and_the_named_screens(self):
+        wide = 'testExactOpenDuoViewport'
+        self.assertEqual(b.quick_plan('compact', ['testNeedsFeedback', wide]),
+                         [('quick', b.only(['CXMailTests', UI + 'testNeedsFeedback']))])
+        self.assertEqual(b.quick_plan('wide', ['testNeedsFeedback', wide]), [('quick', b.only([UI + wide]))])
+        self.assertEqual(b.quick_plan('wide', ['testNeedsFeedback']), [])
+        for wanted in ([], ['testNoSuchThing'], ['testNeedsFeedback', 'testNoSuchThing']):
+            with self.assertRaises(SystemExit):
+                b.quick_plan('compact', wanted)
+
+    def test_digest_follows_sending_signin_and_storage_code_only(self):
+        with tempfile.TemporaryDirectory() as folder:
+            app = Path(folder)
+            (app/'ComposerView.swift').write_text('send')
+            (app/'ReaderView.swift').write_text('Text("Hello")')
+            first = b.sensitive_digest(app)
+            (app/'ReaderView.swift').write_text('Text("Hi")')
+            (app/'HeaderView.swift').write_text('struct HeaderView {}')
+            self.assertEqual(b.sensitive_digest(app), first)
+            for name, text in [('ComposerView.swift', 'send twice'), ('NewView.swift', 'let r = URLRequest(url: u)'),
+                               ('CXMail.entitlements', 'keychain')]:
+                before = b.sensitive_digest(app)
+                (app/name).write_text(text)
+                self.assertNotEqual(b.sensitive_digest(app), before, name)
+
+    def test_display_code_counts_only_near_a_server_call(self):
+        with tempfile.TemporaryDirectory() as folder:
+            app = Path(folder)
+            lines = ['Text("line {}")'.format(i) for i in range(60)]
+            lines[40] = 'try await api.post("/api/image-trust", body: payload)'
+            view = app/'ReaderView.swift'
+            view.write_text('\n'.join(lines))
+            first = b.sensitive_digest(app)
+            view.write_text('\n'.join(['Header()'] + lines[1:]))
+            self.assertEqual(b.sensitive_digest(app), first)
+            view.write_text('\n'.join(lines[:38] + ['payload["allow"] = true'] + lines[38:]))
+            self.assertNotEqual(b.sensitive_digest(app), first)
+
+
 class MatrixTests(unittest.TestCase):
-    def run_matrix(self, **environment):
+    def run_matrix(self, passed=False, **environment):
         text = (SCRIPTS/'verify.sh').read_text().split('xcodegen generate\n')[1].split('/usr/bin/python3 ../remote')[0]
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
@@ -136,11 +185,16 @@ class MatrixTests(unittest.TestCase):
             (root/name).write_text(body)
             (root/name).chmod(0o700)
         env = {k: v for k, v in os.environ.items() if k not in ('CXMAIL_UNSPLIT', 'CXMAIL_BUILD_DIR')}
+        if passed:
+            record = root/'Library/Caches/com.cx.cxmail.simulator/full-passes'
+            record.parent.mkdir(parents=True)
+            record.write_text('older\n' + b.sensitive_digest() + '\n')
         env.update(environment, HOME=str(root), STUB_ROOT=str(root), PATH=str(root) + ':' + os.environ['PATH'])
         done = subprocess.run(['/bin/bash'], input='set -euo pipefail\nCOMPACT=a WIDE=b OUT=out\n' + text + '\necho REACHED END\n',
                               cwd=root, env=env, capture_output=True, text=True, timeout=60)
         self.assertEqual((root/'pref').read_text().strip(), 'true', 'keyboard preference not restored')
-        self.calls = [json.loads(line) for line in (root/'calls').read_text().splitlines()]
+        calls = root/'calls'
+        self.calls = [json.loads(line) for line in calls.read_text().splitlines()] if calls.exists() else []
         self.assertEqual('REACHED END' in done.stdout, done.returncode == 0)
         return done
 
@@ -164,6 +218,30 @@ class MatrixTests(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertEqual([c[1] for c in self.calls], ['test', 'test'])
         self.assertEqual(self.results(), split)
+
+    def test_quick_check_builds_once_and_runs_one_batch(self):
+        done = self.run_matrix(passed=True, CXMAIL_QUICK='testNeedsFeedback')
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual([c[:2] for c in self.calls], [['compact', 'build-for-testing'], ['compact', 'test-without-building']])
+        ran = self.results()['compact']
+        self.assertEqual([n for n in ran if 'UITests' in n], [UI + 'testNeedsFeedback'])
+        self.assertEqual(sorted(ran), sorted(n for n in catalog() if n.startswith('CXMailTests/')) + [UI + 'testNeedsFeedback'])
+
+        done = self.run_matrix(passed=True, CXMAIL_QUICK='testNeedsFeedback testExactOpenDuoViewport')
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(self.results()['wide'], [UI + 'testExactOpenDuoViewport'])
+
+    def test_quick_check_refuses_code_without_a_full_pass(self):
+        done = self.run_matrix(CXMAIL_QUICK='testNeedsFeedback')
+        self.assertEqual(done.returncode, 1)
+        self.assertIn('no full pass yet', done.stdout)
+        self.assertEqual(self.calls, [])
+
+    def test_quick_check_fails_on_a_failed_test_or_a_wrong_name(self):
+        self.assertEqual(self.run_matrix(passed=True, STUB_MODE='fail:quick', CXMAIL_QUICK='testNeedsFeedback').returncode, 1)
+        done = self.run_matrix(passed=True, CXMAIL_QUICK='testNoSuchThing')
+        self.assertEqual((done.returncode, self.calls), (1, []))
+        self.assertIn('testNoSuchThing', done.stderr)
 
     def test_failed_test_finishes_the_suite_then_fails(self):
         done = self.run_matrix(STUB_MODE='fail:proposals')

@@ -15,33 +15,34 @@ final class CampaignsUITests: XCTestCase {
     }
     func reveal(_ element: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
         // Form rows are lazy: scroll until the row exists, then until it is on screen.
-        for _ in 0..<16 where !(element.waitForExistence(timeout: 1) && element.isHittable) { app.swipeUp() }
+        _ = element.appears(within: 1)
+        for _ in 0..<16 where !element.isOnScreen { app.swipeUp() }
         XCTAssertTrue(element.exists, "\(element) never appeared", file: file, line: line)
         XCTAssertTrue(element.isHittable, "\(element) is not reachable", file: file, line: line)
     }
     func openCampaigns() {
         let button = app.buttons["campaigns"]
-        if !button.waitForExistence(timeout: 10), app.buttons["showInbox"].exists { app.buttons["showInbox"].tap() }
-        XCTAssertTrue(button.waitForExistence(timeout: 5))
+        if !button.appears(within: 10), app.buttons["showInbox"].exists { app.buttons["showInbox"].tap() }
+        XCTAssertTrue(button.appears(within: 5))
         XCTAssertGreaterThanOrEqual(button.frame.width, 44); XCTAssertGreaterThanOrEqual(button.frame.height, 44)
         XCTAssertLessThan(button.frame.maxX, app.buttons["Settings"].frame.minX + 1, "Campaigns sits left of the Settings gear")
         button.tap()
-        XCTAssertTrue(app.buttons["campaignSettings"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["campaignSettings"].appears(within: 10))
     }
     func back() {
         let button = app.buttons["BackButton"]
-        XCTAssertTrue(button.waitForExistence(timeout: 5)); button.tap()
-        XCTAssertTrue(app.navigationBars["Campaigns"].waitForExistence(timeout: 5), "Back on the list")
+        XCTAssertTrue(button.appears(within: 5)); button.tap()
+        XCTAssertTrue(app.navigationBars["Campaigns"].appears(within: 5), "Back on the list")
     }
     func confirm(_ identifier: String) {
         let button = app.buttons.matching(identifier: identifier).firstMatch
-        XCTAssertTrue(button.waitForExistence(timeout: 5)); button.tap()
+        XCTAssertTrue(button.appears(within: 5)); button.tap()
     }
 
     func testOpenFromMailboxReviewSamplesAndApprove() {
         launch()
         let entry = app.buttons["campaigns"]
-        XCTAssertTrue(entry.waitForExistence(timeout: 10) || app.buttons["showInbox"].exists)
+        XCTAssertTrue(entry.appears(within: 10) || app.buttons["showInbox"].exists)
         openCampaigns()
         XCTAssertFalse(app.buttons["openChat"].exists, "Mailbox actions must not leak through the Campaigns sheet")
         XCTAssertFalse(app.buttons["compose"].exists)
@@ -50,12 +51,12 @@ final class CampaignsUITests: XCTestCase {
         capture("Campaigns list")
         app.buttons["campaign-cmp_open_house"].tap()
         let review = app.buttons["reviewCampaign"]
-        XCTAssertTrue(review.waitForExistence(timeout: 10))
+        XCTAssertTrue(review.appears(within: 10))
         XCTAssertTrue(app.staticTexts["Needs approval"].exists)
         capture("Campaign detail needing approval")
         review.tap()
         let approve = app.buttons["approveCampaign"]
-        XCTAssertTrue(approve.waitForExistence(timeout: 10))
+        XCTAssertTrue(approve.appears(within: 10))
         let enabled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true"), object: approve)
         XCTAssertEqual(XCTWaiter.wait(for: [enabled], timeout: 10), .completed, "A blocker-free preview can be approved")
         XCTAssertFalse(app.staticTexts.matching(identifier: "campaignBlocker").firstMatch.exists)
@@ -70,11 +71,11 @@ final class CampaignsUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["fingerprint-list"].exists)
         capture("Approval fingerprints")
         approve.tap()
-        XCTAssertTrue(app.staticTexts["Approve and start sending?"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Approve and start sending?"].appears(within: 5))
         capture("Approval confirmation")
         confirm("confirmApproveCampaign")
         let status = app.staticTexts["Approved"]
-        XCTAssertTrue(status.waitForExistence(timeout: 10), "Approval returns to the refreshed detail")
+        XCTAssertTrue(status.appears(within: 10), "Approval returns to the refreshed detail")
         XCTAssertFalse(app.buttons["reviewCampaign"].exists, "An approved campaign has nothing left to approve")
         capture("Approved campaign detail")
     }
@@ -87,7 +88,7 @@ final class CampaignsUITests: XCTestCase {
         reveal(row)
         XCTAssertTrue(row.label.contains("As soon as approved"), row.label)
         row.tap()
-        XCTAssertTrue(app.datePickers["campaignStartDatePicker"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.datePickers["campaignStartDatePicker"].appears(within: 5))
         capture("Start date picker")
         let save = app.buttons["saveCampaignStartDate"]
         XCTAssertTrue(save.isEnabled, "Tomorrow is preselected for a campaign without a date")
@@ -113,7 +114,7 @@ final class CampaignsUITests: XCTestCase {
         let review = app.buttons["reviewCampaign"]
         reveal(review); review.tap()
         let starts = app.descendants(matching: .any)["reviewStartDate"]
-        XCTAssertTrue(starts.waitForExistence(timeout: 10))
+        XCTAssertTrue(starts.appears(within: 10))
         XCTAssertTrue(app.staticTexts.containing(planned).firstMatch.exists, "The approval screen names the start date")
         let approve = app.buttons["approveCampaign"]
         let enabled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true"), object: approve)
@@ -122,45 +123,45 @@ final class CampaignsUITests: XCTestCase {
 
         let shortDay = tomorrow.formatted(.dateTime.month(.abbreviated).day())
         let status = app.staticTexts["Scheduled · \(shortDay)"]
-        XCTAssertTrue(status.waitForExistence(timeout: 10), "Approved with a future start reads as Scheduled")
+        XCTAssertTrue(status.appears(within: 10), "Approved with a future start reads as Scheduled")
         capture("Scheduled campaign")
 
         reveal(row); row.tap()
         confirm("clearCampaignStartDate")
-        XCTAssertTrue(app.staticTexts["Approved"].waitForExistence(timeout: 10), "Clearing lets it send as soon as approved")
+        XCTAssertTrue(app.staticTexts["Approved"].appears(within: 10), "Clearing lets it send as soon as approved")
     }
 
     func testCampaignStepOpensItsFullMessage() {
         launch()
         openCampaigns()
         app.buttons["campaign-cmp_open_house"].tap()
-        XCTAssertTrue(app.buttons["reviewCampaign"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["reviewCampaign"].appears(within: 10))
         let step = app.buttons["campaignStep-1"]
         reveal(step)
         step.tap()
         let body = app.staticTexts["campaignStepBody"]
-        XCTAssertTrue(body.waitForExistence(timeout: 5))
+        XCTAssertTrue(body.appears(within: 5))
         XCTAssertTrue(body.label.hasSuffix("Would a visit next Thursday work?\n\nMorgan"), "The whole message is shown, not the four-line preview")
         XCTAssertEqual(app.staticTexts["campaignStepSubject"].label, "A quick invitation for {{company}}")
         capture("Campaign step full message")
         let backButton = app.buttons["BackButton"]
-        XCTAssertTrue(backButton.waitForExistence(timeout: 5)); backButton.tap()
+        XCTAssertTrue(backButton.appears(within: 5)); backButton.tap()
         let next = app.buttons["campaignStep-2"]
         reveal(next)
     }
     func testChangedCampaignReloadsInsteadOfResendingStaleFingerprints() {
         launch(["--campaign-changed", "--open-url", "cxmail://campaigns/cmp_open_house/approve"])
         let approve = app.buttons["approveCampaign"]
-        XCTAssertTrue(approve.waitForExistence(timeout: 10))
+        XCTAssertTrue(approve.appears(within: 10))
         let enabled = NSPredicate(format: "enabled == true")
         XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: enabled, object: approve)], timeout: 10), .completed)
         approve.tap(); confirm("confirmApproveCampaign")
-        XCTAssertTrue(app.staticTexts["campaignChanged"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["campaignChanged"].appears(within: 10))
         capture("Changed after opening")
         XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: enabled, object: approve)], timeout: 10), .completed,
                        "The new version can be reviewed and approved")
         approve.tap(); confirm("confirmApproveCampaign")
-        XCTAssertTrue(app.staticTexts["Approved"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["Approved"].appears(within: 10))
     }
 
     func testSettingsSwitchesAndPostalAddress() {
@@ -168,7 +169,7 @@ final class CampaignsUITests: XCTestCase {
         openCampaigns()
         app.buttons["campaignSettings"].tap()
         let work = app.switches["campaignSender-work"]
-        XCTAssertTrue(work.waitForExistence(timeout: 10))
+        XCTAssertTrue(work.appears(within: 10))
         XCTAssertEqual(work.value as? String, "0")
         // SwiftUI exposes the whole labeled row as the switch. Tap its trailing control.
         work.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
@@ -177,7 +178,7 @@ final class CampaignsUITests: XCTestCase {
         let outreach = app.switches["campaignSender-outreach"]
         outreach.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
         let notice = app.staticTexts["campaignSenderNotice"]
-        XCTAssertTrue(notice.waitForExistence(timeout: 5), "Switching a sender off reports paused campaigns")
+        XCTAssertTrue(notice.appears(within: 5), "Switching a sender off reports paused campaigns")
         XCTAssertTrue(notice.label.contains("1 active campaign was paused"))
         XCTAssertEqual(outreach.value as? String, "0")
         capture("Campaign settings after switching")
@@ -196,16 +197,16 @@ final class CampaignsUITests: XCTestCase {
     func testStopNeedsDestructiveConfirmation() {
         launch(["--open-url", "cxmail://campaigns/cmp_partners"])
         let actions = app.buttons["campaignActions"]
-        XCTAssertTrue(actions.waitForExistence(timeout: 10))
-        XCTAssertTrue(app.staticTexts["Sending"].waitForExistence(timeout: 10))
+        XCTAssertTrue(actions.appears(within: 10))
+        XCTAssertTrue(app.staticTexts["Sending"].appears(within: 10))
         actions.tap()
         let stop = app.buttons["Stop campaign…"]
-        XCTAssertTrue(stop.waitForExistence(timeout: 5)); stop.tap()
-        XCTAssertTrue(app.staticTexts["Stop this campaign?"].waitForExistence(timeout: 5))
+        XCTAssertTrue(stop.appears(within: 5)); stop.tap()
+        XCTAssertTrue(app.staticTexts["Stop this campaign?"].appears(within: 5))
         capture("Stop confirmation")
         XCTAssertTrue(app.staticTexts["Sending"].exists, "Nothing stops before the destructive confirmation")
         confirm("confirmStopCampaign")
-        XCTAssertTrue(app.staticTexts["Stopped"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["Stopped"].appears(within: 10))
     }
 
     /// Stopped and Completed are separate sections; a stop that never sent says so.
@@ -232,8 +233,8 @@ final class CampaignsUITests: XCTestCase {
         // A sending campaign can be stopped but never deleted.
         app.buttons["campaign-cmp_partners"].tap()
         let actions = app.buttons["campaignActions"]
-        XCTAssertTrue(actions.waitForExistence(timeout: 10)); actions.tap()
-        XCTAssertTrue(app.buttons["Stop campaign…"].waitForExistence(timeout: 5))
+        XCTAssertTrue(actions.appears(within: 10)); actions.tap()
+        XCTAssertTrue(app.buttons["Stop campaign…"].appears(within: 5))
         XCTAssertFalse(app.buttons["Delete campaign…"].exists, "A campaign with sends keeps its history")
         // A tap outside a menu only dismisses it.
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
@@ -243,16 +244,16 @@ final class CampaignsUITests: XCTestCase {
 
         // The never-approved draft can be deleted, only after the destructive confirmation.
         let draft = app.buttons["campaign-cmp_open_house"]
-        XCTAssertTrue(draft.waitForExistence(timeout: 10)); draft.tap()
-        XCTAssertTrue(actions.waitForExistence(timeout: 10)); actions.tap()
+        XCTAssertTrue(draft.appears(within: 10)); draft.tap()
+        XCTAssertTrue(actions.appears(within: 10)); actions.tap()
         let delete = app.buttons["Delete campaign…"]
-        XCTAssertTrue(delete.waitForExistence(timeout: 5)); delete.tap()
-        XCTAssertTrue(app.staticTexts["Delete this campaign?"].waitForExistence(timeout: 5))
+        XCTAssertTrue(delete.appears(within: 5)); delete.tap()
+        XCTAssertTrue(app.staticTexts["Delete this campaign?"].appears(within: 5))
         XCTAssertTrue(app.staticTexts["It never sent anything, so nothing is lost but the draft."].exists)
         capture("Delete confirmation")
         XCTAssertTrue(app.buttons["reviewCampaign"].exists, "Nothing is deleted before the confirmation")
         confirm("confirmDeleteCampaign")
-        XCTAssertTrue(app.buttons["campaignSettings"].waitForExistence(timeout: 10), "Back on the list")
+        XCTAssertTrue(app.buttons["campaignSettings"].appears(within: 10), "Back on the list")
         let gone = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: draft)
         XCTAssertEqual(XCTWaiter.wait(for: [gone], timeout: 10), .completed, "The deleted draft left the list")
         XCTAssertTrue(app.buttons["campaign-cmp_partners"].exists, "Other campaigns stay")
@@ -261,13 +262,13 @@ final class CampaignsUITests: XCTestCase {
         // A completed campaign that sent mail offers no actions at all, so no Delete.
         reveal(app.buttons["campaign-cmp_workshop"])
         app.buttons["campaign-cmp_workshop"].tap()
-        XCTAssertTrue(app.staticTexts["Completed"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["Completed"].appears(within: 10))
         XCTAssertFalse(app.buttons["campaignActions"].exists, "Nothing to stop or delete once mail went out")
     }
 
     func testEmptyCampaigns() {
         launch(["--no-campaigns", "--open-url", "cxmail://campaigns"])
-        XCTAssertTrue(app.staticTexts["No campaigns"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["No campaigns"].appears(within: 10))
         capture("No campaigns")
     }
 
@@ -279,13 +280,13 @@ final class CampaignsUITests: XCTestCase {
         openCampaigns()
         app.buttons["campaign-cmp_retired"].tap()
         let actions = app.buttons["campaignActions"]
-        XCTAssertTrue(actions.waitForExistence(timeout: 10)); actions.tap()
+        XCTAssertTrue(actions.appears(within: 10)); actions.tap()
         let delete = app.buttons["Delete campaign…"]
-        XCTAssertTrue(delete.waitForExistence(timeout: 5)); delete.tap()
-        XCTAssertTrue(app.staticTexts["Delete this campaign?"].waitForExistence(timeout: 5))
+        XCTAssertTrue(delete.appears(within: 5)); delete.tap()
+        XCTAssertTrue(app.staticTexts["Delete this campaign?"].appears(within: 5))
         capture("Wide delete confirmation")
         confirm("confirmDeleteCampaign")
-        XCTAssertTrue(app.staticTexts["Choose a campaign"].waitForExistence(timeout: 10), "The detail column empties")
+        XCTAssertTrue(app.staticTexts["Choose a campaign"].appears(within: 10), "The detail column empties")
         XCTAssertFalse(app.buttons["campaign-cmp_retired"].exists)
         XCTAssertTrue(app.buttons["campaign-cmp_partners"].isHittable, "The list stays")
     }
@@ -302,16 +303,16 @@ final class CampaignsUITests: XCTestCase {
             capture("Wide campaigns \(appearance)")
             app.buttons["campaign-cmp_open_house"].tap()
             let review = app.buttons["reviewCampaign"]
-            XCTAssertTrue(review.waitForExistence(timeout: 10))
+            XCTAssertTrue(review.appears(within: 10))
             XCTAssertTrue(app.buttons["campaign-cmp_partners"].isHittable, "The list stays beside the detail")
             XCTAssertGreaterThan(review.frame.minX, app.buttons["campaign-cmp_partners"].frame.maxX, "Detail sits right of the list")
             capture("Wide campaign detail \(appearance)")
             review.tap()
-            XCTAssertTrue(app.buttons["approveCampaign"].waitForExistence(timeout: 10))
+            XCTAssertTrue(app.buttons["approveCampaign"].appears(within: 10))
             XCTAssertTrue(app.buttons["campaign-cmp_partners"].isHittable)
             capture("Wide approval \(appearance)")
             app.buttons["campaignSettings"].tap()
-            XCTAssertTrue(app.switches["campaignSender-outreach"].waitForExistence(timeout: 10))
+            XCTAssertTrue(app.switches["campaignSender-outreach"].appears(within: 10))
             capture("Wide campaign settings \(appearance)")
         }
     }

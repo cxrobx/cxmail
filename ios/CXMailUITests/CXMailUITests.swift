@@ -14,75 +14,75 @@ final class CXMailUITests: XCTestCase {
     func testNeedsFeedback() {
         launch()
         let tab = app.buttons["Needs You"].firstMatch
-        XCTAssertTrue(tab.waitForExistence(timeout: 8)); tab.tap()
+        XCTAssertTrue(tab.appears(within: 8)); tab.tap()
         let options = app.buttons["needsOptions-10"].firstMatch
-        XCTAssertTrue(options.waitForExistence(timeout: 8))
+        XCTAssertTrue(options.appears(within: 8))
         capture("Needs You on compact Duo")
         options.tap()
         app.buttons["False positive"].firstMatch.tap()
         let undo = app.buttons["undoNeedsMark"]
-        XCTAssertTrue(undo.waitForExistence(timeout: 5)); undo.tap()
-        XCTAssertTrue(options.waitForExistence(timeout: 6)); options.tap()
+        XCTAssertTrue(undo.appears(within: 5)); undo.tap()
+        XCTAssertTrue(options.appears(within: 6)); options.tap()
         app.buttons["Tune Needs You"].firstMatch.tap()
         let suggestions = app.buttons["Suggestions"].firstMatch
-        XCTAssertTrue(suggestions.waitForExistence(timeout: 6)); suggestions.tap()
+        XCTAssertTrue(suggestions.appears(within: 6)); suggestions.tap()
         let apply = app.buttons["Apply rule"].firstMatch
-        XCTAssertTrue(apply.waitForExistence(timeout: 5))
+        XCTAssertTrue(apply.appears(within: 5))
         capture("Review feedback suggestions")
         apply.tap()
         let remove = app.buttons["Remove"].firstMatch
-        XCTAssertTrue(remove.waitForExistence(timeout: 5)); remove.tap()
-        XCTAssertTrue(app.staticTexts["No rules yet."].waitForExistence(timeout: 6))
+        XCTAssertTrue(remove.appears(within: 5)); remove.tap()
+        XCTAssertTrue(app.staticTexts["No rules yet."].appears(within: 6))
     }
 
     func testQuickActionOpensTheNeedsYouEmailOnColdLaunch() {
         launch(["--quick-action-message"])
-        XCTAssertTrue(app.staticTexts["readerSubject"].waitForExistence(timeout: 12))
-        XCTAssertTrue(app.webViews.staticTexts["Hi Chris,"].waitForExistence(timeout: 15))
+        XCTAssertTrue(app.staticTexts["readerSubject"].appears(within: 12))
+        XCTAssertTrue(app.webViews.staticTexts["Hi Chris,"].appears(within: 15))
         capture("Quick action opened a Needs You email")
     }
     func testQuickActionOpensAllNeedsYou() {
         launch(["--quick-action-needs-you"])
-        XCTAssertTrue(app.buttons["needsOptions-10"].firstMatch.waitForExistence(timeout: 12), "Needs my response lane is showing")
+        XCTAssertTrue(app.buttons["needsOptions-10"].firstMatch.appears(within: 12), "Needs my response lane is showing")
         capture("Quick action opened Needs You")
     }
 
     func openMessage() {
         let message = app.buttons["message-10"]
-        XCTAssertTrue(message.waitForExistence(timeout: 10)); message.tap()
-        XCTAssertTrue(app.staticTexts["readerSubject"].waitForExistence(timeout: 10))
-        XCTAssertTrue(app.webViews.staticTexts["Hi Chris,"].waitForExistence(timeout: 15), "Sanitized HTML must actually render")
+        XCTAssertTrue(message.appears(within: 10)); message.tap()
+        XCTAssertTrue(app.staticTexts["readerSubject"].appears(within: 10))
+        XCTAssertTrue(app.webViews.staticTexts["Hi Chris,"].appears(within: 15), "Sanitized HTML must actually render")
     }
     func testInboxContextMenuOpensT3WithOptionalMessage() {
         XCUIDevice.shared.orientation = .portrait
         launch(["--session-fixture"])
         let row = app.buttons["message-10"]
-        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        XCTAssertTrue(row.appears(within: 10))
         row.coordinate(withNormalizedOffset: CGVector(dx: 0.60, dy: 0.65)).press(forDuration: 1)
         let action = app.buttons["Open in Session"].firstMatch
-        XCTAssertTrue(action.waitForExistence(timeout: 5))
+        XCTAssertTrue(action.appears(within: 5))
         action.tap()
         let dialog = app.alerts["Open in Session"]
         let field = dialog.textFields.firstMatch
-        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        XCTAssertTrue(field.appears(within: 5))
         field.tap()
         field.typeText("Summarize next steps")
         dialog.buttons["Open Session"].tap()
-        XCTAssertTrue(app.alerts.staticTexts["Opened a thread in T3 on the mini."].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.alerts.staticTexts["Opened a thread in T3 on the mini."].appears(within: 8))
     }
 
     func testCopyIDFromTheInboxMenuConfirmsAndClears() {
         XCUIDevice.shared.orientation = .portrait
         launch()
         let row = app.buttons["message-10"]
-        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        XCTAssertTrue(row.appears(within: 10))
         row.coordinate(withNormalizedOffset: CGVector(dx: 0.60, dy: 0.65)).press(forDuration: 1)
         let action = app.buttons["Copy ID"].firstMatch
-        XCTAssertTrue(action.waitForExistence(timeout: 5))
+        XCTAssertTrue(action.appears(within: 5))
         capture("Copy ID in the message menu")
         action.tap()
         let copied = app.descendants(matching: .any)["copiedID"].firstMatch
-        XCTAssertTrue(copied.waitForExistence(timeout: 5))
+        XCTAssertTrue(copied.appears(within: 5))
         capture("Copied an email ID")
         XCTAssertTrue(copied.waitForNonExistence(timeout: 8), "The confirmation clears itself")
         XCTAssertEqual(app.alerts.count, 0)
@@ -92,7 +92,7 @@ final class CXMailUITests: XCTestCase {
         XCUIDevice.shared.orientation = .portrait
         launch(["--notification-proposed-reply"])
         let body = app.textViews["composeBody"]
-        XCTAssertTrue(body.waitForExistence(timeout: 10), "Proposed Reply opens the reply composer")
+        XCTAssertTrue(body.appears(within: 10), "Proposed Reply opens the reply composer")
         XCTAssertTrue(app.navigationBars["Reply"].exists)
         let filled = NSPredicate(format: "value CONTAINS %@", "Thursday works for me")
         expectation(for: filled, evaluatedWith: body)
@@ -105,7 +105,7 @@ final class CXMailUITests: XCTestCase {
         XCUIDevice.shared.orientation = .portrait
         launch(["--notification-reply"])
         let body = app.textViews["composeBody"]
-        XCTAssertTrue(body.waitForExistence(timeout: 10))
+        XCTAssertTrue(body.appears(within: 10))
         XCTAssertTrue(app.navigationBars["Reply"].exists)
         XCTAssertFalse((body.value as? String ?? "").contains("Thursday works for me"))
         XCTAssertFalse(app.descendants(matching: .any)["proposedReplyBanner"].exists)
@@ -115,26 +115,26 @@ final class CXMailUITests: XCTestCase {
         XCUIDevice.shared.orientation = .portrait
         launch()
         let row = app.buttons["message-10"]
-        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        XCTAssertTrue(row.appears(within: 10))
         row.coordinate(withNormalizedOffset: CGVector(dx: 0.60, dy: 0.65)).press(forDuration: 1)
         let notify = app.buttons["Notify Me"].firstMatch
-        XCTAssertTrue(notify.waitForExistence(timeout: 5))
-        XCTAssertTrue(app.descendants(matching: .any)["messagePreview"].waitForExistence(timeout: 5),
+        XCTAssertTrue(notify.appears(within: 5))
+        XCTAssertTrue(app.descendants(matching: .any)["messagePreview"].appears(within: 5),
                       "Long-press previews the message, as in iOS Mail")
-        XCTAssertTrue(app.webViews.staticTexts["Hi Chris,"].waitForExistence(timeout: 10), "The preview renders the email body")
+        XCTAssertTrue(app.webViews.staticTexts["Hi Chris,"].appears(within: 10), "The preview renders the email body")
         capture("Context menu with Notify Me")
         notify.tap()
-        XCTAssertTrue(app.alerts.staticTexts["You’ll be notified of replies"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.alerts.staticTexts["You’ll be notified of replies"].appears(within: 5))
         app.alerts.buttons["OK"].tap()
         row.coordinate(withNormalizedOffset: CGVector(dx: 0.60, dy: 0.65)).press(forDuration: 1)
         let stop = app.buttons["Stop Notifying"].firstMatch
-        XCTAssertTrue(stop.waitForExistence(timeout: 5), "A watched thread offers Stop Notifying")
+        XCTAssertTrue(stop.appears(within: 5), "A watched thread offers Stop Notifying")
         XCTAssertFalse(app.buttons["Notify Me"].exists)
         stop.tap()
-        XCTAssertTrue(app.alerts.staticTexts["Reply notifications off"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.alerts.staticTexts["Reply notifications off"].appears(within: 5))
         app.alerts.buttons["OK"].tap()
         row.coordinate(withNormalizedOffset: CGVector(dx: 0.60, dy: 0.65)).press(forDuration: 1)
-        XCTAssertTrue(app.buttons["Notify Me"].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Notify Me"].firstMatch.appears(within: 5))
     }
 
     func testFixedWidthEmailFitsClosedReaderAndRotation() {
@@ -142,12 +142,12 @@ final class CXMailUITests: XCTestCase {
         launch(["--show-reader", "--fixed-width-email"])
         let web = app.webViews.firstMatch
         let edge = web.staticTexts["Right edge"]
-        XCTAssertTrue(edge.waitForExistence(timeout: 15))
+        XCTAssertTrue(edge.appears(within: 15))
         capture("600px email in portrait reader")
         XCTAssertTrue(edge.isHittable, "The right edge of a fixed-width email must be visible")
         XCTAssertLessThanOrEqual(edge.frame.maxX, web.frame.maxX + 1)
         XCUIDevice.shared.orientation = .landscapeLeft
-        XCTAssertTrue(edge.waitForExistence(timeout: 10))
+        XCTAssertTrue(edge.appears(within: 10))
         XCTAssertLessThanOrEqual(edge.frame.maxX, web.frame.maxX + 1, "Resize must refit the HTML")
         capture("600px email after width change")
         XCUIDevice.shared.orientation = .portrait
@@ -163,12 +163,12 @@ final class CXMailUITests: XCTestCase {
     }
     func testTrustedSenderImagesAndAuthenticationDetails() {
         launch(["--image-policy", "--show-reader"])
-        XCTAssertTrue(app.webViews.staticTexts["Hi Chris,"].waitForExistence(timeout: 15))
+        XCTAssertTrue(app.webViews.staticTexts["Hi Chris,"].appears(within: 15))
         let sender = app.buttons["senderDetails"]
-        XCTAssertTrue(sender.waitForExistence(timeout: 5))
+        XCTAssertTrue(sender.appears(within: 5))
         XCTAssertTrue(sender.label.contains("Domain authenticated"), "The seal must be spoken, not only drawn")
         sender.tap()
-        XCTAssertTrue(app.staticTexts["Domain authenticated: example.org"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Domain authenticated: example.org"].appears(within: 5))
         XCTAssertTrue(app.buttons["showImages"].exists)
         app.buttons["senderImageSettings"].tap()
         app.buttons["Always trust this sender"].tap()
@@ -178,7 +178,7 @@ final class CXMailUITests: XCTestCase {
         capture("Authenticated sender images load automatically")
         app.buttons["senderImageSettings"].tap()
         app.buttons["Stop trusting this sender"].tap()
-        XCTAssertTrue(app.buttons["showImages"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["showImages"].appears(within: 10))
         capture("Revoked sender image trust")
     }
     func testSenderFirstHeader() {
@@ -187,7 +187,7 @@ final class CXMailUITests: XCTestCase {
         launch(cream)
         let sender = app.buttons["senderDetails"]
         let subject = app.staticTexts["readerSubject"]
-        XCTAssertTrue(app.webViews.staticTexts["Hi Chris,"].waitForExistence(timeout: 15))
+        XCTAssertTrue(app.webViews.staticTexts["Hi Chris,"].appears(within: 15))
         XCTAssertTrue(sender.isHittable)
         XCTAssertGreaterThanOrEqual(sender.frame.height, 44)
         XCTAssertFalse(app.navigationBars["Message"].exists)
@@ -198,45 +198,45 @@ final class CXMailUITests: XCTestCase {
         capture("Header cream")
         // The top-left of the row is where the old title bar took taps.
         sender.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.2)).tap()
-        XCTAssertTrue(app.staticTexts["Domain authenticated: example.org"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Domain authenticated: example.org"].appears(within: 5))
         XCTAssertLessThan(app.staticTexts["Domain authenticated: example.org"].frame.maxY, subject.frame.midY)
         capture("Header details open")
         sender.tap()
         XCTAssertTrue(app.staticTexts["Domain authenticated: example.org"].waitForNonExistence(timeout: 5))
         app.buttons["showConversation"].tap()
-        XCTAssertTrue(app.navigationBars["Conversation"].waitForExistence(timeout: 5), "The conversation button wins over the row beneath it")
+        XCTAssertTrue(app.navigationBars["Conversation"].appears(within: 5), "The conversation button wins over the row beneath it")
         app.buttons["Done"].tap()
         app.terminate()
         launch(cream + ["--long-header", "--image-auth-failed"])
-        XCTAssertTrue(app.webViews.staticTexts["Hi Chris,"].waitForExistence(timeout: 15))
+        XCTAssertTrue(app.webViews.staticTexts["Hi Chris,"].appears(within: 15))
         XCTAssertTrue(sender.label.contains("Domain authentication failed"))
         capture("Header long subject and failed check")
         app.terminate()
         launch(["--show-reader", "--image-policy", "-fixtureAppearance", "dark"])
-        XCTAssertTrue(app.webViews.staticTexts["Hi Chris,"].waitForExistence(timeout: 15))
+        XCTAssertTrue(app.webViews.staticTexts["Hi Chris,"].appears(within: 15))
         capture("Header dark")
         app.terminate()
         launch(cream + ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityL"])
-        XCTAssertTrue(sender.waitForExistence(timeout: 15)); XCTAssertTrue(sender.isHittable)
+        XCTAssertTrue(sender.appears(within: 15)); XCTAssertTrue(sender.isHittable)
         capture("Header accessibility text")
         app.terminate()
         launch(cream + ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryXS"])
-        XCTAssertTrue(app.webViews.staticTexts["Hi Chris,"].waitForExistence(timeout: 15))
+        XCTAssertTrue(app.webViews.staticTexts["Hi Chris,"].appears(within: 15))
         capture("Header smallest text")
     }
     func testFailedAuthenticationCannotTrustSenderAutomatically() {
         launch(["--image-policy", "--image-auth-failed", "--show-reader"])
-        XCTAssertTrue(app.webViews.staticTexts["Hi Chris,"].waitForExistence(timeout: 15))
-        XCTAssertTrue(app.buttons["showImages"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.webViews.staticTexts["Hi Chris,"].appears(within: 15))
+        XCTAssertTrue(app.buttons["showImages"].appears(within: 5))
         app.buttons["senderImageSettings"].tap()
         let trust = app.buttons["Always trust this sender"]
-        XCTAssertTrue(trust.waitForExistence(timeout: 5))
+        XCTAssertTrue(trust.appears(within: 5))
         XCTAssertFalse(trust.isEnabled)
         capture("Failed authentication keeps images blocked")
     }
     func confirmSend() {
         let query = app.buttons.matching(identifier: "confirmSend")
-        XCTAssertTrue(query.element(boundBy: 0).waitForExistence(timeout: 5))
+        XCTAssertTrue(query.element(boundBy: 0).appears(within: 5))
         let matches = query.allElementsBoundByIndex
         // iOS 27 exposes a confirmation action and its nested button with the
         // same AX id. Accept that exact duplicate, never a different target.
@@ -246,7 +246,7 @@ final class CXMailUITests: XCTestCase {
     }
     func tapDraftsTab() {
         let query = app.buttons.matching(identifier: "Drafts")
-        XCTAssertTrue(query.element(boundBy: 0).waitForExistence(timeout: 5))
+        XCTAssertTrue(query.element(boundBy: 0).appears(within: 5))
         if query.count == 2 {
             // iPad's floating tab exposes a nested button inside its cell.
             // Select that specific descendant, never an unrelated duplicate.
@@ -261,7 +261,7 @@ final class CXMailUITests: XCTestCase {
         openMessage(); capture("Reader")
         app.buttons["readerReply"].tap()
         let body = app.textViews["composeBody"]
-        XCTAssertTrue(body.waitForExistence(timeout: 5))
+        XCTAssertTrue(body.appears(within: 5))
         body.tap(); body.typeText("Tuesday works well. See you then!")
         capture("Reply with keyboard")
         app.buttons["cancelCompose"].tap()
@@ -269,7 +269,7 @@ final class CXMailUITests: XCTestCase {
         app.terminate()
         launch(reset: false)
         let recover = app.buttons["recoverDraft"]
-        XCTAssertTrue(recover.waitForExistence(timeout: 10)); recover.tap()
+        XCTAssertTrue(recover.appears(within: 10)); recover.tap()
         XCTAssertEqual(app.textViews["composeBody"].value as? String, "Tuesday works well. See you then!")
         capture("Recovered reply")
     }
@@ -279,7 +279,7 @@ final class CXMailUITests: XCTestCase {
         app.buttons["Settings"].tap()
         let enable = app.buttons["Enable smart notifications"]
         for _ in 0..<3 { if enable.isHittable { break }; app.swipeUp() }
-        XCTAssertTrue(enable.waitForExistence(timeout: 5))
+        XCTAssertTrue(enable.appears(within: 5))
         enable.tap()
         XCTAssertEqual(app.alerts.count,0,"Fixture must never request real push authorization")
         let sessionAction = app.switches["Open in Session action"]
@@ -298,7 +298,7 @@ final class CXMailUITests: XCTestCase {
             if sender.exists && sender.isHittable { break }
             app.swipeUp()
         }
-        XCTAssertTrue(sender.waitForExistence(timeout: 5))
+        XCTAssertTrue(sender.appears(within: 5))
         XCTAssertTrue(sender.isHittable)
         sender.tap(); sender.typeText("trusted@example.org")
         XCTAssertFalse(app.buttons["openChat"].exists, "Mailbox actions must not leak through the Settings sheet")
@@ -310,15 +310,15 @@ final class CXMailUITests: XCTestCase {
         launch()
         if !app.buttons["Settings"].exists { app.buttons["showInbox"].tap() }
         let tab = app.buttons["accountTab-work"]
-        XCTAssertTrue(tab.waitForExistence(timeout: 10))
+        XCTAssertTrue(tab.appears(within: 10))
         XCTAssertEqual(tab.value as? String, "Work")
 
         app.buttons["Settings"].tap()
         let account = app.buttons["accountTabSettings-work"]
-        XCTAssertTrue(account.waitForExistence(timeout: 5))
+        XCTAssertTrue(account.appears(within: 5))
         account.tap()
         let name = app.textFields["accountTabName"]
-        XCTAssertTrue(name.waitForExistence(timeout: 5))
+        XCTAssertTrue(name.appears(within: 5))
         name.tap()
         name.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 4) + "Studio")
         app.buttons["Save"].tap()
@@ -330,7 +330,7 @@ final class CXMailUITests: XCTestCase {
         app.terminate()
         launch(reset: false)
         if !app.buttons["Settings"].exists { app.buttons["showInbox"].tap() }
-        XCTAssertTrue(tab.waitForExistence(timeout: 10))
+        XCTAssertTrue(tab.appears(within: 10))
         XCTAssertEqual(tab.value as? String, "Studio")
         app.buttons["Settings"].tap()
         account.tap()
@@ -344,7 +344,7 @@ final class CXMailUITests: XCTestCase {
         if !app.buttons["Settings"].exists { app.buttons["showInbox"].tap() }
         app.buttons["Settings"].tap()
         let picker = app.segmentedControls["appearancePicker"]
-        XCTAssertTrue(picker.waitForExistence(timeout: 5))
+        XCTAssertTrue(picker.appears(within: 5))
         picker.buttons["Dark"].tap()
         XCTAssertTrue(picker.buttons["Dark"].isSelected)
         capture("Dark appearance settings")
@@ -353,7 +353,7 @@ final class CXMailUITests: XCTestCase {
         launch(reset: false)
         if !app.buttons["Settings"].exists { app.buttons["showInbox"].tap() }
         app.buttons["Settings"].tap()
-        XCTAssertTrue(picker.waitForExistence(timeout: 5))
+        XCTAssertTrue(picker.appears(within: 5))
         XCTAssertTrue(picker.buttons["Dark"].isSelected)
         picker.buttons["Light"].tap()
         capture("Light appearance settings")
@@ -370,11 +370,11 @@ final class CXMailUITests: XCTestCase {
         if !app.buttons["Settings"].exists { app.buttons["showInbox"].tap() }
         app.buttons["Settings"].tap()
         let picker = app.segmentedControls["appearancePicker"]
-        XCTAssertTrue(picker.waitForExistence(timeout: 5))
+        XCTAssertTrue(picker.appears(within: 5))
         picker.buttons["Light"].tap()
         app.buttons["lightThemePicker"].tap()
         let cream = app.buttons["theme-cream"]
-        XCTAssertTrue(cream.waitForExistence(timeout: 5))
+        XCTAssertTrue(cream.appears(within: 5))
         assertCanvas(244, 241, 236, "Paper by default")
         cream.tap()
         XCTAssertTrue(cream.isSelected)
@@ -387,7 +387,7 @@ final class CXMailUITests: XCTestCase {
         picker.buttons["Dark"].tap()
         app.buttons["darkThemePicker"].tap()
         let midnight = app.buttons["theme-midnight"]
-        XCTAssertTrue(midnight.waitForExistence(timeout: 5))
+        XCTAssertTrue(midnight.appears(within: 5))
         midnight.tap()
         assertCanvas(14, 20, 34, "Midnight")
         capture("Midnight dark theme list")
@@ -400,7 +400,7 @@ final class CXMailUITests: XCTestCase {
         if !app.buttons["Settings"].exists { app.buttons["showInbox"].tap() }
         app.buttons["Settings"].tap()
         app.buttons["lightThemePicker"].tap()
-        XCTAssertTrue(app.buttons["theme-cream"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["theme-cream"].appears(within: 5))
         XCTAssertTrue(app.buttons["theme-cream"].isSelected)
         assertCanvas(246, 239, 225, "Cream after relaunch")
     }
@@ -432,28 +432,28 @@ final class CXMailUITests: XCTestCase {
     func testSingleTapBlankRowAreaOpensWhileReadAcknowledgementIsPending() {
         launch(["--slow-read"])
         let row = app.buttons["message-12"]
-        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        XCTAssertTrue(row.appears(within: 10))
         // Right of the short subject, between the text lines and bottom inset.
         row.coordinate(withNormalizedOffset: CGVector(dx: 0.60, dy: 0.75)).tap()
         capture("After single row tap")
-        XCTAssertTrue(app.staticTexts["readerSubject"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.webViews.staticTexts["Hi Chris,"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["readerSubject"].appears(within: 5))
+        XCTAssertTrue(app.webViews.staticTexts["Hi Chris,"].appears(within: 5))
         XCTAssertTrue(app.scrollViews.firstMatch.isEnabled, "Reading must remain interactive during mark-read")
         app.scrollViews.firstMatch.swipeUp()
         capture("Reader while mark-read is pending")
         app.buttons["BackButton"].tap()
-        XCTAssertTrue(row.waitForExistence(timeout: 5))
+        XCTAssertTrue(row.appears(within: 5))
         XCTAssertTrue(row.isEnabled, "A pending read acknowledgement must not block navigation")
         XCTAssertFalse(app.buttons["retryConnection"].waitForExistence(timeout: 2),
                        "Leaving the reader cancels its mark-read; that is not a connection failure")
         row.coordinate(withNormalizedOffset: CGVector(dx: 0.60, dy: 0.75)).tap()
-        XCTAssertTrue(app.staticTexts["readerSubject"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["readerSubject"].appears(within: 5))
         capture("Reopened with one tap during mark-read")
     }
     func testDenseInboxAndSafeGlassActions() {
         launch()
         let emptyPreview = app.buttons["message-12"]
-        XCTAssertTrue(emptyPreview.waitForExistence(timeout: 10))
+        XCTAssertTrue(emptyPreview.appears(within: 10))
         XCTAssertLessThanOrEqual(emptyPreview.frame.height, 84, "An empty snippet must not leave a large empty card")
         XCTAssertLessThanOrEqual(app.buttons["message-10"].frame.height, 104)
         XCTAssertTrue(app.buttons["message-13"].isHittable, "At least four realistic messages must fit on the closed Duo")
@@ -467,18 +467,18 @@ final class CXMailUITests: XCTestCase {
     }
     func testBodyFailureIsRetryableAndNotMetadata() {
         launch(["--body-unavailable"])
-        XCTAssertTrue(app.buttons["message-10"].waitForExistence(timeout: 10)); app.buttons["message-10"].tap()
+        XCTAssertTrue(app.buttons["message-10"].appears(within: 10)); app.buttons["message-10"].tap()
         let retry = app.buttons["retryBody"]
-        XCTAssertTrue(retry.waitForExistence(timeout: 10))
+        XCTAssertTrue(retry.appears(within: 10))
         XCTAssertFalse(app.staticTexts.containing(NSPredicate(format: "label CONTAINS 'Message-ID:'")).element.exists)
         capture("Body loading failure")
         retry.tap()
-        XCTAssertTrue(app.webViews.staticTexts["Hi Chris,"].waitForExistence(timeout: 15))
+        XCTAssertTrue(app.webViews.staticTexts["Hi Chris,"].appears(within: 15))
     }
     func testComposeReviewAndExplicitSend() {
         launch()
-        XCTAssertTrue(app.buttons["compose"].waitForExistence(timeout: 10)); app.buttons["compose"].tap()
-        let to = app.textFields["composeTo"]; XCTAssertTrue(to.waitForExistence(timeout: 5)); to.tap(); to.typeText("jordan@example.org")
+        XCTAssertTrue(app.buttons["compose"].appears(within: 10)); app.buttons["compose"].tap()
+        let to = app.textFields["composeTo"]; XCTAssertTrue(to.appears(within: 5)); to.tap(); to.typeText("jordan@example.org")
         app.textFields["composeSubject"].tap(); app.textFields["composeSubject"].typeText("Tuesday")
         app.textViews["composeBody"].tap(); app.textViews["composeBody"].typeText("Tuesday works well.")
         let review = app.buttons["reviewCompose"]
@@ -494,17 +494,17 @@ final class CXMailUITests: XCTestCase {
         waitForExpectations(timeout: 5)
         XCTAssertEqual(app.textViews["composeBody"].value as? String, "Tuesday works well.")
         app.textViews["composeBody"].tap()
-        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.keyboards.firstMatch.appears(within: 5))
         XCTAssertTrue(review.isHittable)
         review.tap()
         let send = app.buttons["sendReviewedDraft"]
-        XCTAssertTrue(send.waitForExistence(timeout: 10))
+        XCTAssertTrue(send.appears(within: 10))
         XCTAssertTrue(app.staticTexts["copy@example.org"].exists)
         capture("All recipients review")
         send.tap()
-        XCTAssertTrue(app.buttons["Send now"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Send now"].appears(within: 5))
         confirmSend()
-        XCTAssertTrue(app.alerts.staticTexts["Sent."].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.alerts.staticTexts["Sent."].appears(within: 10))
     }
 
     func testComposerShowsSignatureBelowWritingArea() {
@@ -517,11 +517,11 @@ final class CXMailUITests: XCTestCase {
         }
         let compose = app.buttons["compose"]
         if !compose.exists, app.buttons["showInbox"].exists { app.buttons["showInbox"].tap() }
-        XCTAssertTrue(compose.waitForExistence(timeout: 10))
+        XCTAssertTrue(compose.appears(within: 10))
         compose.tap()
         let body = app.textViews["composeBody"]
         let signature = app.webViews.staticTexts["Morgan Reese"]
-        XCTAssertTrue(signature.waitForExistence(timeout: 10))
+        XCTAssertTrue(signature.appears(within: 10))
         XCTAssertLessThan(body.frame.minY, signature.frame.minY)
         XCTAssertTrue(app.webViews.staticTexts["Bluebird Studio"].exists)
         XCTAssertTrue(app.buttons["saveDraft"].exists)
@@ -531,12 +531,12 @@ final class CXMailUITests: XCTestCase {
         // The mailbox's account tabs share these addresses. Limit the lookup
         // to the native From menu's options.
         let personal = app.collectionViews.buttons["personal@example.com"]
-        XCTAssertTrue(personal.waitForExistence(timeout: 5))
+        XCTAssertTrue(personal.appears(within: 5))
         personal.tap()
         XCTAssertFalse(signature.exists)
         from.tap()
         app.collectionViews.buttons["me@example.com"].tap()
-        XCTAssertTrue(signature.waitForExistence(timeout: 5))
+        XCTAssertTrue(signature.appears(within: 5))
         app.buttons["showComposeCopies"].tap()
         XCTAssertTrue(app.textFields["composeCc"].exists)
         XCTAssertTrue(app.textFields["composeBcc"].exists)
@@ -546,10 +546,10 @@ final class CXMailUITests: XCTestCase {
         XCUIDevice.shared.orientation = .portrait
         launch(["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])
         let compose = app.buttons["compose"]
-        XCTAssertTrue(compose.waitForExistence(timeout: 10))
+        XCTAssertTrue(compose.appears(within: 10))
         compose.tap()
         let to = app.textFields["composeTo"]
-        XCTAssertTrue(to.waitForExistence(timeout: 10))
+        XCTAssertTrue(to.appears(within: 10))
         XCTAssertGreaterThan(to.frame.height, 35, "The large text override must reach the composer")
         XCTAssertGreaterThan(to.frame.width, 210, "Leave room to type with Cc/Bcc below")
         let from = app.buttons["composeFrom"]
@@ -567,24 +567,24 @@ final class CXMailUITests: XCTestCase {
         }
         tapDraftsTab()
         let draft = app.buttons["message-20"]
-        XCTAssertTrue(draft.waitForExistence(timeout: 10))
+        XCTAssertTrue(draft.appears(within: 10))
         draft.tap()
         let edit = app.buttons["editReviewedDraft"]
-        XCTAssertTrue(edit.waitForExistence(timeout: 10))
+        XCTAssertTrue(edit.appears(within: 10))
         edit.tap()
-        XCTAssertTrue(app.navigationBars["Edit draft"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.navigationBars["Edit draft"].appears(within: 10))
         let subject = app.textFields["composeSubject"]
-        XCTAssertTrue(subject.waitForExistence(timeout: 10))
+        XCTAssertTrue(subject.appears(within: 10))
         capture("Editing a saved draft")
         subject.tap()
         subject.typeText(" tomorrow")
         let changedSubject = subject.value as? String ?? ""
         XCTAssertTrue(changedSubject.contains("tomorrow"))
         app.buttons["reviewCompose"].tap()
-        XCTAssertTrue(app.staticTexts[changedSubject].waitForExistence(timeout: 15))
-        XCTAssertTrue(app.buttons["sendReviewedDraft"].waitForExistence(timeout: 15))
+        XCTAssertTrue(app.staticTexts[changedSubject].appears(within: 15))
+        XCTAssertTrue(app.buttons["sendReviewedDraft"].appears(within: 15))
         XCTAssertEqual(app.buttons["reviewAttachment-0"].label, "Study-planner.docx")
-        XCTAssertTrue(app.webViews.staticTexts["Hi Chris,"].waitForExistence(timeout: 15))
+        XCTAssertTrue(app.webViews.staticTexts["Hi Chris,"].appears(within: 15))
     }
 
     /// Editing a formatted draft from review keeps its bullets and bold, and a new
@@ -594,11 +594,11 @@ final class CXMailUITests: XCTestCase {
         launch(["--formatted-draft"])
         tapDraftsTab()
         let draft = app.buttons["message-20"]
-        XCTAssertTrue(draft.waitForExistence(timeout: 10)); draft.tap()
+        XCTAssertTrue(draft.appears(within: 10)); draft.tap()
         let edit = app.buttons["editReviewedDraft"]
-        XCTAssertTrue(edit.waitForExistence(timeout: 10)); edit.tap()
+        XCTAssertTrue(edit.appears(within: 10)); edit.tap()
         let body = app.textViews["composeBody"]
-        XCTAssertTrue(body.waitForExistence(timeout: 10))
+        XCTAssertTrue(body.appears(within: 10))
         let shown = body.value as? String ?? ""
         XCTAssertTrue(shown.contains("• Room: the studio\n• Bring the plan"), shown)
         XCTAssertFalse(shown.hasPrefix(" "), shown)
@@ -613,7 +613,7 @@ final class CXMailUITests: XCTestCase {
         XCTAssertTrue(typed.contains("• Room: the studio") && typed.contains("• Bring the plan"), typed)
         capture("Formatted draft with a new bullet")
         app.buttons["reviewCompose"].tap()
-        XCTAssertTrue(app.buttons["sendReviewedDraft"].waitForExistence(timeout: 15))
+        XCTAssertTrue(app.buttons["sendReviewedDraft"].appears(within: 15))
         XCTAssertFalse(app.staticTexts["composeError"].exists)
     }
 
@@ -621,18 +621,18 @@ final class CXMailUITests: XCTestCase {
         launch(["--draft-attachment-fixture", "--paste-photo"])
         tapDraftsTab()
         let draft = app.buttons["message-20"]
-        XCTAssertTrue(draft.waitForExistence(timeout: 10)); draft.tap()
+        XCTAssertTrue(draft.appears(within: 10)); draft.tap()
         let edit = app.buttons["editReviewedDraft"]
-        XCTAssertTrue(edit.waitForExistence(timeout: 10)); edit.tap()
-        XCTAssertTrue(app.navigationBars["Edit draft"].waitForExistence(timeout: 10))
+        XCTAssertTrue(edit.appears(within: 10)); edit.tap()
+        XCTAssertTrue(app.navigationBars["Edit draft"].appears(within: 10))
         let body = app.textViews["composeBody"]
-        XCTAssertTrue(body.waitForExistence(timeout: 10))
+        XCTAssertTrue(body.appears(within: 10))
         XCTAssertTrue(app.buttons["addPhoto"].exists && app.buttons["addFile"].exists, "Saved drafts take attachments too")
         pasteFromMenu(into: body)
-        XCTAssertTrue(app.descendants(matching: .any)["composePhoto"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.descendants(matching: .any)["composePhoto"].appears(within: 5))
         capture("Saved draft with pasted photo")
         app.buttons["reviewCompose"].tap()
-        XCTAssertTrue(app.buttons["sendReviewedDraft"].waitForExistence(timeout: 15), "The fixture refuses an edit without exactly one valid photo")
+        XCTAssertTrue(app.buttons["sendReviewedDraft"].appears(within: 15), "The fixture refuses an edit without exactly one valid photo")
         XCTAssertEqual(app.buttons["reviewAttachment-0"].label, "Study-planner.docx", "Existing files stay on the draft")
     }
 
@@ -640,20 +640,20 @@ final class CXMailUITests: XCTestCase {
         launch(["--draft-attachment-fixture", "--paste-photo", "--newer-revision"])
         tapDraftsTab()
         let draft = app.buttons["message-20"]
-        XCTAssertTrue(draft.waitForExistence(timeout: 10)); draft.tap()
+        XCTAssertTrue(draft.appears(within: 10)); draft.tap()
         let edit = app.buttons["editReviewedDraft"]
-        XCTAssertTrue(edit.waitForExistence(timeout: 10)); edit.tap()
+        XCTAssertTrue(edit.appears(within: 10)); edit.tap()
         let body = app.textViews["composeBody"]
-        XCTAssertTrue(body.waitForExistence(timeout: 10))
+        XCTAssertTrue(body.appears(within: 10))
         pasteFromMenu(into: body)
-        XCTAssertTrue(app.descendants(matching: .any)["composePhoto"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.descendants(matching: .any)["composePhoto"].appears(within: 5))
         app.buttons["reviewCompose"].tap()
         let keep = app.buttons["keepLatestText"].firstMatch
-        XCTAssertTrue(keep.waitForExistence(timeout: 10), "A replaced revision asks which text to keep instead of dead-ending")
+        XCTAssertTrue(keep.appears(within: 10), "A replaced revision asks which text to keep instead of dead-ending")
         XCTAssertTrue(app.buttons["useMyText"].firstMatch.exists)
         capture("Newer revision choice")
         keep.tap()
-        XCTAssertTrue(app.buttons["sendReviewedDraft"].waitForExistence(timeout: 15),
+        XCTAssertTrue(app.buttons["sendReviewedDraft"].appears(within: 15),
                       "The fixture only accepts revision 21 with its latest text and exactly one photo")
     }
 
@@ -668,7 +668,7 @@ final class CXMailUITests: XCTestCase {
         XCTAssertEqual(attachment.label, "Project outline.pdf")
         attachment.tap()
         let share = app.buttons["shareReceivedAttachment"]
-        XCTAssertTrue(share.waitForExistence(timeout: 10))
+        XCTAssertTrue(share.appears(within: 10))
         XCTAssertTrue(share.isEnabled)
         XCTAssertFalse(app.staticTexts["Preview unavailable"].exists)
         app.buttons["closeReceivedAttachment"].tap()
@@ -686,15 +686,15 @@ final class CXMailUITests: XCTestCase {
         }
         tapDraftsTab()
         let row = app.buttons["message-20"]
-        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        XCTAssertTrue(row.appears(within: 10))
         row.tap()
         let attachment = app.buttons["reviewAttachment-0"]
-        XCTAssertTrue(attachment.waitForExistence(timeout: 15))
+        XCTAssertTrue(attachment.appears(within: 15))
         XCTAssertEqual(attachment.label, "Study-planner.docx")
         capture("Clickable Word attachment tile")
         attachment.tap()
         let page = app.descendants(matching: .any).matching(identifier: "wordPagePreview").firstMatch
-        XCTAssertTrue(page.waitForExistence(timeout: 15))
+        XCTAssertTrue(page.appears(within: 15))
         XCTAssertTrue(app.buttons["shareDraftAttachment"].isEnabled)
         capture("Paginated Word attachment")
         app.buttons["closeDraftAttachment"].tap()
@@ -703,11 +703,11 @@ final class CXMailUITests: XCTestCase {
         app.terminate()
         launch(fixture + ["--attachment-review-expired"])
         tapDraftsTab()
-        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        XCTAssertTrue(row.appears(within: 10))
         row.tap()
-        XCTAssertTrue(attachment.waitForExistence(timeout: 15))
+        XCTAssertTrue(attachment.appears(within: 15))
         attachment.tap()
-        XCTAssertTrue(app.staticTexts["sendError"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["sendError"].appears(within: 10))
         XCTAssertFalse(app.buttons["sendReviewedDraft"].isEnabled)
     }
 
@@ -717,10 +717,10 @@ final class CXMailUITests: XCTestCase {
             app.terminate(); XCUIDevice.shared.orientation = .landscapeLeft; launch(["--duo-flat"])
         }
         tapDraftsTab()
-        XCTAssertTrue(app.buttons["message-20"].waitForExistence(timeout: 10)); app.buttons["message-20"].tap()
+        XCTAssertTrue(app.buttons["message-20"].appears(within: 10)); app.buttons["message-20"].tap()
         let send = app.buttons["sendReviewedDraft"]
-        XCTAssertTrue(send.waitForExistence(timeout: 10))
-        XCTAssertTrue(app.webViews.staticTexts["Hi Chris,"].waitForExistence(timeout: 15))
+        XCTAssertTrue(send.appears(within: 10))
+        XCTAssertTrue(app.webViews.staticTexts["Hi Chris,"].appears(within: 15))
         XCTAssertLessThanOrEqual(send.frame.width, 52, "The send action must stay an icon-sized control")
         XCTAssertLessThanOrEqual(send.frame.height, 52)
         XCTAssertGreaterThanOrEqual(send.frame.height, 44)
@@ -729,23 +729,23 @@ final class CXMailUITests: XCTestCase {
         capture("Compact glass send toolbar")
         options.tap()
         let scheduleOption = app.buttons["Schedule send…"]
-        XCTAssertTrue(scheduleOption.waitForExistence(timeout: 5)); capture("Send now and schedule options")
+        XCTAssertTrue(scheduleOption.appears(within: 5)); capture("Send now and schedule options")
         scheduleOption.tap()
-        XCTAssertTrue(app.buttons["scheduleDraft"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["scheduleDraft"].appears(within: 5))
         XCTAssertTrue(app.staticTexts["copy@example.org"].exists, "Scheduling also shows Bcc recipients")
         app.buttons["In one hour"].tap(); capture("Scheduled send date and recipient review")
         app.buttons["scheduleDraft"].tap()
         let confirm = app.buttons.matching(identifier: "confirmSchedule").firstMatch
-        XCTAssertTrue(confirm.waitForExistence(timeout: 5)); confirm.tap()
-        XCTAssertTrue(app.buttons["reviewSchedule"].waitForExistence(timeout: 10))
+        XCTAssertTrue(confirm.appears(within: 5)); confirm.tap()
+        XCTAssertTrue(app.buttons["reviewSchedule"].appears(within: 10))
         XCTAssertFalse(send.isEnabled, "An already queued draft cannot be sent twice from review")
         capture("Draft scheduled on mini")
         app.buttons["reviewSchedule"].tap()
         let cancel = app.buttons["cancelSchedule-1"]
-        XCTAssertTrue(cancel.waitForExistence(timeout: 5)); capture("Manage scheduled sends"); cancel.tap()
+        XCTAssertTrue(cancel.appears(within: 5)); capture("Manage scheduled sends"); cancel.tap()
         let confirmCancel = app.buttons.matching(identifier: "confirmCancelSchedule").firstMatch
-        XCTAssertTrue(confirmCancel.waitForExistence(timeout: 5)); confirmCancel.tap()
-        XCTAssertTrue(app.staticTexts["Cancelled"].waitForExistence(timeout: 5))
+        XCTAssertTrue(confirmCancel.appears(within: 5)); confirmCancel.tap()
+        XCTAssertTrue(app.staticTexts["Cancelled"].appears(within: 5))
         capture("Cancelled schedule keeps draft")
         app.buttons["closeScheduled"].tap()
         let enabled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true"), object: send)
@@ -754,55 +754,55 @@ final class CXMailUITests: XCTestCase {
     func testStaleDraftCannotSendOrBlindlyRetry() {
         launch(["--stale-draft"])
         app.buttons["Drafts"].tap()
-        XCTAssertTrue(app.buttons["message-20"].waitForExistence(timeout: 10)); app.buttons["message-20"].tap()
-        let send = app.buttons["sendReviewedDraft"]; XCTAssertTrue(send.waitForExistence(timeout: 10)); send.tap()
+        XCTAssertTrue(app.buttons["message-20"].appears(within: 10)); app.buttons["message-20"].tap()
+        let send = app.buttons["sendReviewedDraft"]; XCTAssertTrue(send.appears(within: 10)); send.tap()
         confirmSend()
-        XCTAssertTrue(app.staticTexts["sendError"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["sendError"].appears(within: 10))
         XCTAssertFalse(send.isEnabled)
         capture("Changed draft refused")
     }
     func testOpenReviewAutomaticallyRefreshesWhenDraftIsReplaced() {
         launch(["--draft-link", "cxmail://draft/0c5c3b0e-1d2f-4a3b-9c4d-5e6f7a8b9c0d", "--live-draft-update", "--fast-draft-poll"])
-        XCTAssertTrue(app.staticTexts["Updated subject from Mac"].waitForExistence(timeout: 12),
+        XCTAssertTrue(app.staticTexts["Updated subject from Mac"].appears(within: 12),
                       "An open review must follow the latest revision when its draft_id moves to a new UID")
-        XCTAssertTrue(app.webViews.staticTexts["Updated version 2 body from Mac."].waitForExistence(timeout: 15))
-        XCTAssertTrue(app.descendants(matching: .any)["draftUpdatedBanner"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.webViews.staticTexts["Updated version 2 body from Mac."].appears(within: 15))
+        XCTAssertTrue(app.descendants(matching: .any)["draftUpdatedBanner"].appears(within: 5))
         XCTAssertTrue(app.buttons["sendReviewedDraft"].isEnabled)
         capture("Open review auto-refreshed to latest revision")
     }
     func testSendRefusesStaleDraftAndRefreshesToNewVersion() {
         launch(["--draft-link", "cxmail://draft/0c5c3b0e-1d2f-4a3b-9c4d-5e6f7a8b9c0d", "--stale-send-replaced"])
         let send = app.buttons["sendReviewedDraft"]
-        XCTAssertTrue(send.waitForExistence(timeout: 10))
-        XCTAssertTrue(app.webViews.staticTexts["Hi Chris,"].waitForExistence(timeout: 15))
+        XCTAssertTrue(send.appears(within: 10))
+        XCTAssertTrue(app.webViews.staticTexts["Hi Chris,"].appears(within: 15))
         send.tap()
         confirmSend()
-        XCTAssertTrue(app.descendants(matching: .any)["draftUpdatedBanner"].waitForExistence(timeout: 10),
+        XCTAssertTrue(app.descendants(matching: .any)["draftUpdatedBanner"].appears(within: 10),
                       "Sending an outdated revision must refresh instead of sending stale bytes")
         XCTAssertEqual(app.staticTexts["draftUpdateMessage"].label,
                        "Warning. This draft was updated. Review the new version before sending.")
-        XCTAssertTrue(app.staticTexts["Updated subject from Mac"].waitForExistence(timeout: 10))
-        XCTAssertTrue(app.webViews.staticTexts["Updated version 2 body from Mac."].waitForExistence(timeout: 15))
+        XCTAssertTrue(app.staticTexts["Updated subject from Mac"].appears(within: 10))
+        XCTAssertTrue(app.webViews.staticTexts["Updated version 2 body from Mac."].appears(within: 15))
         XCTAssertFalse(app.alerts.staticTexts["Sent."].exists)
         capture("Send guard refreshed stale draft")
         send.tap()
         confirmSend()
-        XCTAssertTrue(app.alerts.staticTexts["Sent."].waitForExistence(timeout: 10),
+        XCTAssertTrue(app.alerts.staticTexts["Sent."].appears(within: 10),
                       "After reviewing the updated version, sending the latest revision succeeds")
     }
     func testComposerProtectsUnsavedEditsWhenNewerRevisionArrives() {
         launch(["--composer-live-update"])
         tapDraftsTab()
         let draft = app.buttons["message-20"]
-        XCTAssertTrue(draft.waitForExistence(timeout: 10)); draft.tap()
+        XCTAssertTrue(draft.appears(within: 10)); draft.tap()
         let edit = app.buttons["editReviewedDraft"]
-        XCTAssertTrue(edit.waitForExistence(timeout: 10)); edit.tap()
+        XCTAssertTrue(edit.appears(within: 10)); edit.tap()
         let body = app.textViews["composeBody"]
-        XCTAssertTrue(body.waitForExistence(timeout: 10))
+        XCTAssertTrue(body.appears(within: 10))
         body.tap()
         body.typeText(" Local note.")
         let useMyText = app.buttons["useMyText"].firstMatch
-        XCTAssertTrue(useMyText.waitForExistence(timeout: 15),
+        XCTAssertTrue(useMyText.appears(within: 15),
                       "Unsaved local edits must prompt instead of being silently overwritten")
         XCTAssertTrue(app.buttons["keepLatestText"].firstMatch.exists)
         XCTAssertTrue((body.value as? String ?? "").contains("Local note."))
@@ -810,7 +810,7 @@ final class CXMailUITests: XCTestCase {
         useMyText.tap()
         XCTAssertTrue((body.value as? String ?? "").contains("Local note."))
         app.buttons["reviewCompose"].tap()
-        XCTAssertTrue(app.buttons["sendReviewedDraft"].waitForExistence(timeout: 15))
+        XCTAssertTrue(app.buttons["sendReviewedDraft"].appears(within: 15))
     }
     func testMissingDraftRefreshesListAndOpensCurrentDraft() {
         launch(["--missing-draft"])
@@ -819,37 +819,37 @@ final class CXMailUITests: XCTestCase {
         }
         tapDraftsTab()
         let stale = app.buttons["message-20"]
-        XCTAssertTrue(stale.waitForExistence(timeout: 10)); stale.tap()
+        XCTAssertTrue(stale.appears(within: 10)); stale.tap()
         let explanation = app.descendants(matching: .any)["draftUpdated"]
-        XCTAssertTrue(explanation.waitForExistence(timeout: 10)); capture("Missing draft clears and refreshes")
+        XCTAssertTrue(explanation.appears(within: 10)); capture("Missing draft clears and refreshes")
         XCTAssertFalse(stale.exists, "An obsolete revision must not remain a tappable ghost")
         let current = app.buttons["message-21"]
-        XCTAssertTrue(current.waitForExistence(timeout: 10)); current.tap()
-        XCTAssertTrue(app.webViews.staticTexts["Hi Chris,"].waitForExistence(timeout: 15))
+        XCTAssertTrue(current.appears(within: 10)); current.tap()
+        XCTAssertTrue(app.webViews.staticTexts["Hi Chris,"].appears(within: 15))
         XCTAssertTrue(app.buttons["sendReviewedDraft"].isEnabled)
         capture("Current draft opens after stale revision")
     }
     func testDraftConnectionFailureKeepsDraftAndCanRetryReview() {
         launch(["--draft-preview-unavailable"])
         tapDraftsTab()
-        XCTAssertTrue(app.buttons["message-20"].waitForExistence(timeout: 10)); app.buttons["message-20"].tap()
-        XCTAssertTrue(app.staticTexts["sendError"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["message-20"].appears(within: 10)); app.buttons["message-20"].tap()
+        XCTAssertTrue(app.staticTexts["sendError"].appears(within: 10))
         XCTAssertFalse(app.buttons["sendReviewedDraft"].isEnabled)
         capture("Connection failure keeps draft retryable")
         app.buttons["Refresh review"].tap()
-        XCTAssertTrue(app.webViews.staticTexts["Hi Chris,"].waitForExistence(timeout: 15))
+        XCTAssertTrue(app.webViews.staticTexts["Hi Chris,"].appears(within: 15))
         XCTAssertTrue(app.buttons["sendReviewedDraft"].isEnabled)
     }
     func testChatPermissionAndStopControls() {
         launch()
-        XCTAssertTrue(app.buttons["openChat"].waitForExistence(timeout: 10)); app.buttons["openChat"].tap()
-        let input = app.textViews["chatInput"]; XCTAssertTrue(input.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["openChat"].appears(within: 10)); app.buttons["openChat"].tap()
+        let input = app.textViews["chatInput"]; XCTAssertTrue(input.appears(within: 10))
         input.tap(); input.typeText("Draft a reply")
         app.buttons["chatSend"].tap()
         let deny = app.buttons["permissionDeny"]
-        XCTAssertTrue(deny.waitForExistence(timeout: 10))
+        XCTAssertTrue(deny.appears(within: 10))
         capture("Chat permission")
-        deny.tap(); XCTAssertTrue(app.staticTexts["Denied"].waitForExistence(timeout: 5))
+        deny.tap(); XCTAssertTrue(app.staticTexts["Denied"].appears(within: 5))
         XCTAssertEqual(app.buttons["chatSend"].label, "Stop response")
         app.buttons["chatSend"].tap()
         let stopped = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == 'Send message'"), object: app.buttons["chatSend"])
@@ -858,14 +858,14 @@ final class CXMailUITests: XCTestCase {
     /// Paper canvas and the T3-style chat in light mode, for visual review.
     func testLightPaperInboxAndChat() {
         launch(["-fixtureAppearance", "light", "--chat-rich"])
-        XCTAssertTrue(app.buttons["message-10"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["message-10"].appears(within: 10))
         capture("Light paper inbox")
         app.buttons["openChat"].tap()
         let input = app.textViews["chatInput"]
-        XCTAssertTrue(input.waitForExistence(timeout: 10))
+        XCTAssertTrue(input.appears(within: 10))
         input.tap(); input.typeText("Write a short plan")
         app.buttons["chatSend"].tap()
-        XCTAssertTrue(app.staticTexts["Next steps"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["Next steps"].appears(within: 10))
         app.scrollViews.containing(.staticText, identifier: "Next steps").firstMatch.swipeDown()
         capture("Light paper chat")
     }
@@ -874,11 +874,11 @@ final class CXMailUITests: XCTestCase {
         launch(["--chat-rich"])
         app.buttons["openChat"].tap()
         let input = app.textViews["chatInput"]
-        XCTAssertTrue(input.waitForExistence(timeout: 10))
+        XCTAssertTrue(input.appears(within: 10))
         input.tap(); input.typeText("Write a short plan")
         capture("Chat multiline composer")
         app.buttons["chatSend"].tap()
-        XCTAssertTrue(app.staticTexts["Next steps"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["Next steps"].appears(within: 10))
         app.scrollViews.containing(.staticText, identifier: "Next steps").firstMatch.swipeDown()
         XCTAssertTrue(app.staticTexts["Reply to Jordan"].exists)
         XCTAssertTrue(app.staticTexts["Tuesday works well."].exists)
@@ -889,7 +889,7 @@ final class CXMailUITests: XCTestCase {
         XCTAssertEqual(app.buttons.matching(identifier: "chatTurnWork").count, 1)
         XCTAssertFalse(app.staticTexts["Read an email"].exists, "Steps stay folded until asked")
         work.tap()
-        XCTAssertTrue(app.staticTexts["Read an email"].waitForExistence(timeout: 3), "Expanding shows each call")
+        XCTAssertTrue(app.staticTexts["Read an email"].appears(within: 3), "Expanding shows each call")
         capture("Chat work log expanded")
         XCTAssertEqual(app.buttons["chatSend"].label, "Send message")
         capture("Formatted chat transcript")
@@ -899,58 +899,58 @@ final class CXMailUITests: XCTestCase {
     }
     /// Paste the way a person does: long-press in the text, then Paste from the edit menu.
     func pasteFromMenu(into field: XCUIElement) {
-        if !app.keyboards.firstMatch.exists { field.tap(); _ = app.keyboards.firstMatch.waitForExistence(timeout: 3) }
+        if !app.keyboards.firstMatch.exists { field.tap(); _ = app.keyboards.firstMatch.appears(within: 3) }
         field.press(forDuration: 1.2)
         let menuItem = app.menuItems["Paste"]
         let button = app.buttons["Paste"]
-        if menuItem.waitForExistence(timeout: 3) { menuItem.tap() }
-        else { XCTAssertTrue(button.waitForExistence(timeout: 2), "Paste must be offered when the clipboard holds an image"); button.tap() }
+        if menuItem.appears(within: 3) { menuItem.tap() }
+        else { XCTAssertTrue(button.appears(within: 2), "Paste must be offered when the clipboard holds an image"); button.tap() }
     }
     func testPastedPhotoGoesWithEmailAndChat() {
         launch(["--paste-photo"])
-        XCTAssertTrue(app.buttons["compose"].waitForExistence(timeout: 10)); app.buttons["compose"].tap()
-        let to = app.textFields["composeTo"]; XCTAssertTrue(to.waitForExistence(timeout: 5)); to.tap(); to.typeText("jordan@example.org")
+        XCTAssertTrue(app.buttons["compose"].appears(within: 10)); app.buttons["compose"].tap()
+        let to = app.textFields["composeTo"]; XCTAssertTrue(to.appears(within: 5)); to.tap(); to.typeText("jordan@example.org")
         let body = app.textViews["composeBody"]
         body.tap(); body.typeText("Here is the photo.")
         XCTAssertTrue(app.buttons["addPhoto"].exists); XCTAssertTrue(app.buttons["addFile"].exists)
         let photo = app.descendants(matching: .any)["composePhoto"]
         pasteFromMenu(into: body)
-        XCTAssertTrue(photo.waitForExistence(timeout: 5))
+        XCTAssertTrue(photo.appears(within: 5))
         XCTAssertEqual(body.value as? String, "Here is the photo.", "An image paste must not change the text")
         capture("Composer with pasted photo")
         app.buttons["removePhoto"].firstMatch.tap()
         XCTAssertFalse(photo.waitForExistence(timeout: 1))
         pasteFromMenu(into: body)
-        XCTAssertTrue(photo.waitForExistence(timeout: 5))
+        XCTAssertTrue(photo.appears(within: 5))
         XCTAssertEqual(app.descendants(matching: .any).matching(identifier: "composePhoto").count, 1)
         app.buttons["reviewCompose"].tap()
-        XCTAssertTrue(app.buttons["sendReviewedDraft"].waitForExistence(timeout: 10), "The fixture refuses a draft without exactly one valid photo")
+        XCTAssertTrue(app.buttons["sendReviewedDraft"].appears(within: 10), "The fixture refuses a draft without exactly one valid photo")
 
         app.terminate(); launch(["--paste-photo", "--show-reader"])
-        XCTAssertTrue(app.buttons["readerChat"].waitForExistence(timeout: 10)); app.buttons["readerChat"].tap()
+        XCTAssertTrue(app.buttons["readerChat"].appears(within: 10)); app.buttons["readerChat"].tap()
         let input = app.textViews["chatInput"]
-        XCTAssertTrue(input.waitForExistence(timeout: 10))
+        XCTAssertTrue(input.appears(within: 10))
         input.tap(); input.typeText("What is in this picture?")
         let chatPhoto = app.descendants(matching: .any)["composePhoto"]
         pasteFromMenu(into: input)
-        XCTAssertTrue(chatPhoto.waitForExistence(timeout: 5))
+        XCTAssertTrue(chatPhoto.appears(within: 5))
         capture("Chat with pasted photo")
         app.buttons["chatSend"].tap()
         // The turn is appended before the request; check it before the reply scrolls it away.
-        XCTAssertTrue(app.images["chatSentPhoto"].waitForExistence(timeout: 2.5), "The sent turn shows its photo")
+        XCTAssertTrue(app.images["chatSentPhoto"].appears(within: 2.5), "The sent turn shows its photo")
         capture("Chat turn with photo")
-        XCTAssertTrue(app.buttons["permissionAllow"].waitForExistence(timeout: 10),
+        XCTAssertTrue(app.buttons["permissionAllow"].appears(within: 10),
                       "The fixture only answers a message carrying exactly one valid photo")
         XCTAssertFalse(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "Couldn’t confirm delivery")).firstMatch.exists)
         XCTAssertFalse(chatPhoto.exists, "Sent photos leave the input")
     }
     func testChatContextPickerKeepsConversationAndDraft() {
         launch(["--show-reader", "--chat-rich"])
-        XCTAssertTrue(app.buttons["readerChat"].waitForExistence(timeout: 10)); app.buttons["readerChat"].tap()
+        XCTAssertTrue(app.buttons["readerChat"].appears(within: 10)); app.buttons["readerChat"].tap()
         let input = app.textViews["chatInput"]
-        XCTAssertTrue(input.waitForExistence(timeout: 10))
+        XCTAssertTrue(input.appears(within: 10))
         input.tap(); input.typeText("Write a short plan"); app.buttons["chatSend"].tap()
-        XCTAssertTrue(app.staticTexts["Next steps"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["Next steps"].appears(within: 10))
         input.tap(); input.typeText("Keep this draft")
         let context = app.buttons["chatContext"]
         XCTAssertEqual(context.value as? String, "Current email")
@@ -969,18 +969,18 @@ final class CXMailUITests: XCTestCase {
         launch()
         guard app.frame.width > 867 else { throw XCTSkip("Run docked chat on the open-width profile.") }
         app.terminate(); launch(["--duo-flat", "--show-reader", "--chat-rich"])
-        XCTAssertTrue(app.webViews.staticTexts["Hi Chris,"].waitForExistence(timeout: 15))
+        XCTAssertTrue(app.webViews.staticTexts["Hi Chris,"].appears(within: 15))
         app.buttons["readerChat"].tap()
         let input = app.textViews["chatInput"]
-        XCTAssertTrue(input.waitForExistence(timeout: 10))
+        XCTAssertTrue(input.appears(within: 10))
         input.tap(); input.typeText("Write a short plan")
         app.buttons["chatSend"].tap()
-        XCTAssertTrue(app.staticTexts["Next steps"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["Next steps"].appears(within: 10))
         input.tap(); input.typeText("Keep this draft while docking.")
         XCTAssertTrue(app.buttons["chatPresentation"].isEnabled); app.buttons["chatPresentation"].tap()
         let divider = app.descendants(matching: .any)["chatDivider"]
-        XCTAssertTrue(divider.waitForExistence(timeout: 10))
-        XCTAssertTrue(app.webViews.staticTexts["Hi Chris,"].waitForExistence(timeout: 15))
+        XCTAssertTrue(divider.appears(within: 10))
+        XCTAssertTrue(app.webViews.staticTexts["Hi Chris,"].appears(within: 15))
         XCTAssertTrue(app.staticTexts["Next steps"].exists, "Docking must retain the conversation")
         XCTAssertEqual(input.value as? String, "Keep this draft while docking.")
         let before = app.webViews.firstMatch.frame.width
@@ -1009,7 +1009,7 @@ final class CXMailUITests: XCTestCase {
         // viewport before testing navigation controls; real Duo windows resize.
         app.keyboards.buttons["Hide keyboard"].tap()
         app.buttons["chatPresentation"].tap()
-        XCTAssertTrue(app.buttons["chatPresentation"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["chatPresentation"].appears(within: 5))
         XCTAssertEqual(input.value as? String, edited)
         XCTAssertFalse(divider.exists)
         app.buttons["closeChat"].tap()
@@ -1019,7 +1019,7 @@ final class CXMailUITests: XCTestCase {
     }
     func tapSearchTab() {
         let tabs = app.buttons.matching(identifier: "Search")
-        XCTAssertTrue(tabs.firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(tabs.firstMatch.appears(within: 5))
         let nested = tabs.firstMatch.buttons.matching(identifier: "Search")
         if nested.count == 1 { nested.element.tap() }
         else { XCTAssertEqual(tabs.count,1); tabs.element.tap() }
@@ -1031,14 +1031,14 @@ final class CXMailUITests: XCTestCase {
         XCTAssertGreaterThan(app.frame.width,867,"Use the iPad's real landscape window for keyboard avoidance")
         tapSearchTab()
         let search=app.searchFields.firstMatch
-        XCTAssertTrue(search.waitForExistence(timeout:5))
+        XCTAssertTrue(search.appears(within:5))
         XCTAssertTrue(app.otherElements["detailPane"].exists)
         search.tap(); search.typeText("project")
         XCTAssertEqual(search.value as? String,"project")
         capture("Real wide window after typing")
-        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.keyboards.firstMatch.appears(within: 5))
         XCTAssertTrue(app.otherElements["detailPane"].exists,"The keyboard must not replace the split navigator")
-        XCTAssertTrue(app.buttons["message-10"].waitForExistence(timeout:10))
+        XCTAssertTrue(app.buttons["message-10"].appears(within:10))
         search.typeText(" notes")
         XCTAssertEqual(search.value as? String,"project notes")
         capture("Real wide window with focused search")
@@ -1047,7 +1047,7 @@ final class CXMailUITests: XCTestCase {
     func assertSearchKeyboardCanCollapse(expectSideRail: Bool = false) {
         let search=app.searchFields.firstMatch
         let hide=app.buttons["hideSearchKeyboard"]
-        XCTAssertTrue(hide.waitForExistence(timeout:5))
+        XCTAssertTrue(hide.appears(within:5))
         XCTAssertTrue(hide.isHittable)
         // An iPad simulator booted without Simulator.app behaves as if a hardware keyboard
         // is attached: the software keyboard is laid out below the window (zero visible
@@ -1075,7 +1075,7 @@ final class CXMailUITests: XCTestCase {
         let gone=NSPredicate(format:"exists == false")
         expectation(for:gone,evaluatedWith:app.keyboards.firstMatch)
         waitForExpectations(timeout:5)
-        XCTAssertTrue(app.buttons["openChat"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["openChat"].appears(within: 5))
         XCTAssertTrue(app.buttons["compose"].exists)
         XCTAssertTrue(app.buttons["searchFromFilter"].exists, "Search filters return after keyboard dismissal")
         XCTAssertEqual(search.value as? String,query,"Hiding keyboard must retain the search query")
@@ -1083,15 +1083,15 @@ final class CXMailUITests: XCTestCase {
         XCTAssertFalse(app.staticTexts["readerSubject"].exists,"Keyboard dismissal must not open a message underneath the rail")
         capture("Search results with keyboard collapsed")
         search.tap()
-        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout:5))
+        XCTAssertTrue(app.keyboards.firstMatch.appears(within:5))
         XCTAssertEqual(search.value as? String,query)
     }
     func testSearchAndAccountSelection() {
         launch()
         tapSearchTab()
         let search = app.searchFields.firstMatch
-        XCTAssertTrue(search.waitForExistence(timeout: 5)); search.tap(); search.typeText("project")
-        XCTAssertTrue(app.buttons["message-10"].waitForExistence(timeout: 10))
+        XCTAssertTrue(search.appears(within: 5)); search.tap(); search.typeText("project")
+        XCTAssertTrue(app.buttons["message-10"].appears(within: 10))
         capture("Search")
         assertSearchKeyboardCanCollapse(expectSideRail: true)
     }
@@ -1099,24 +1099,24 @@ final class CXMailUITests: XCTestCase {
         XCUIDevice.shared.orientation = .landscapeLeft
         launch(["--duo-wide", "-fixtureAppearance", "light", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryXXXL"])
         let tabs = app.buttons.matching(identifier: "Search")
-        XCTAssertTrue(tabs.firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(tabs.firstMatch.appears(within: 5))
         let nested = tabs.firstMatch.buttons.matching(identifier: "Search")
         if nested.count == 1 { nested.element.tap() } else { tabs.firstMatch.tap() }
         let search = app.searchFields.firstMatch
-        XCTAssertTrue(search.waitForExistence(timeout: 5))
+        XCTAssertTrue(search.appears(within: 5))
         let pane = app.otherElements["detailPane"]
         XCTAssertTrue(pane.exists)
         search.tap()
         search.typeText("pro")
         XCTAssertEqual(search.value as? String, "pro")
-        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.keyboards.firstMatch.appears(within: 5))
         XCTAssertTrue(pane.exists, "Keyboard must not replace the split navigator")
         search.typeText("ject")
         XCTAssertEqual(search.value as? String, "project")
-        XCTAssertTrue(app.buttons["message-10"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["message-10"].appears(within: 10))
         search.typeText(" notes")
         XCTAssertEqual(search.value as? String, "project notes", "Results must not steal focus")
-        XCTAssertTrue(app.staticTexts["searchStatus"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["searchStatus"].appears(within: 10))
         XCTAssertTrue(app.buttons["message-10"].exists)
         capture("Wide search with keyboard and continuous typing")
         // The iPad can pan this fixed-size viewport's native toolbar offscreen.
@@ -1125,19 +1125,19 @@ final class CXMailUITests: XCTestCase {
     }
     func testOfflineAndEmptyStates() {
         launch(["--offline"])
-        XCTAssertTrue(app.buttons["retryConnection"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["retryConnection"].appears(within: 10))
         XCTAssertTrue(app.staticTexts["No saved mail for this view"].exists)
         XCTAssertFalse(app.staticTexts["You’re all caught up"].exists)
         capture("Offline without saved mail")
         app.terminate(); launch()
-        XCTAssertTrue(app.buttons["message-10"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["message-10"].appears(within: 10))
         app.terminate(); launch(["--offline"], reset: false)
-        XCTAssertTrue(app.staticTexts["Offline · showing saved mail"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["Offline · showing saved mail"].appears(within: 10))
         XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label BEGINSWITH %@", "Last refreshed")).firstMatch.exists)
         XCTAssertTrue(app.buttons["message-10"].exists)
         capture("Offline with saved mail")
         app.terminate(); launch(["--empty"])
-        XCTAssertTrue(app.staticTexts["You’re all caught up"].waitForExistence(timeout: 10)); capture("Empty inbox")
+        XCTAssertTrue(app.staticTexts["You’re all caught up"].appears(within: 10)); capture("Empty inbox")
     }
     func testAccountStripChangesScope() {
         XCUIDevice.shared.orientation = .portrait
@@ -1145,18 +1145,18 @@ final class CXMailUITests: XCTestCase {
         let all = app.buttons["accountTab-all"]
         let work = app.buttons["accountTab-work"]
         let personal = app.buttons["accountTab-personal"]
-        XCTAssertTrue(work.waitForExistence(timeout: 10))
+        XCTAssertTrue(work.appears(within: 10))
         XCTAssertLessThan(all.frame.minX, work.frame.minX)
         XCTAssertEqual(work.label, "me@example.com")
-        XCTAssertTrue(app.buttons["message-10"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["message-10"].appears(within: 10))
         XCTAssertTrue(app.buttons["message-10"].label.contains("Work"))
         let accountTabs = app.descendants(matching: .any)["accountTabs"].firstMatch
         if !personal.isHittable { accountTabs.swipeLeft() }
         personal.tap()
-        XCTAssertTrue(app.staticTexts["You’re all caught up"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["You’re all caught up"].appears(within: 10))
         if !all.isHittable { accountTabs.swipeRight() }
         all.tap()
-        XCTAssertTrue(app.buttons["message-10"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["message-10"].appears(within: 10))
     }
     func testOutreachAccountsStayInAClosedFolderUntilOpened() {
         XCUIDevice.shared.orientation = .portrait
@@ -1164,24 +1164,24 @@ final class CXMailUITests: XCTestCase {
         let folder = app.buttons["accountFolder-Outreach"]
         let outreach = app.buttons["accountTab-outreach"]
         let accountTabs = app.descendants(matching: .any)["accountTabs"].firstMatch
-        XCTAssertTrue(folder.waitForExistence(timeout: 10))
+        XCTAssertTrue(folder.appears(within: 10))
         XCTAssertEqual(folder.value as? String, "Collapsed")
         XCTAssertFalse(outreach.exists, "Folder members stay out of the strip until the folder is opened")
         capture("Outreach folder closed")
         if !folder.isHittable { accountTabs.swipeLeft() }
         folder.tap()
-        XCTAssertTrue(outreach.waitForExistence(timeout: 5))
+        XCTAssertTrue(outreach.appears(within: 5))
         XCTAssertEqual(folder.value as? String, "Expanded")
         if !outreach.isHittable { accountTabs.swipeLeft() }
         outreach.tap()
         XCTAssertTrue(outreach.isSelected)
         capture("Outreach folder open")
         app.terminate(); launch(reset: false)
-        XCTAssertTrue(app.buttons["accountFolder-Outreach"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["accountFolder-Outreach"].appears(within: 10))
         XCTAssertEqual(app.buttons["accountFolder-Outreach"].value as? String, "Expanded", "An opened folder stays open across launches")
         let reopened = app.buttons["accountFolder-Outreach"]
         let member = app.buttons["accountTab-outreach"]
-        XCTAssertTrue(member.waitForExistence(timeout: 5))
+        XCTAssertTrue(member.appears(within: 5))
         if !member.isHittable { accountTabs.swipeLeft() }
         member.tap()
         if !reopened.isHittable { accountTabs.swipeRight() }
@@ -1204,7 +1204,7 @@ final class CXMailUITests: XCTestCase {
         }
         capture("Wide inbox and reader")
         XCUIDevice.shared.orientation = .portrait
-        XCTAssertTrue(app.staticTexts["readerSubject"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["readerSubject"].appears(within: 5))
         capture("Tall reader keeps selection")
     }
     func testExactOpenDuoViewport() throws {
@@ -1230,14 +1230,14 @@ final class CXMailUITests: XCTestCase {
         capture("Exact open Duo viewport")
         app.buttons["readerReply"].tap()
         let body = app.textViews["composeBody"]
-        XCTAssertTrue(body.waitForExistence(timeout: 5)); body.tap(); body.typeText("Keep this through a fold.")
+        XCTAssertTrue(body.appears(within: 5)); body.tap(); body.typeText("Keep this through a fold.")
         XCUIDevice.shared.orientation = .portrait
         XCTAssertEqual(body.value as? String, "Keep this through a fold.")
         capture("Open composer retains reply on rotation")
         app.terminate()
         XCUIDevice.shared.orientation = .landscapeLeft
         launch(["--duo-flat", "--show-reader"])
-        XCTAssertTrue(app.webViews.staticTexts["Hi Chris,"].waitForExistence(timeout: 15))
+        XCTAssertTrue(app.webViews.staticTexts["Hi Chris,"].appears(within: 15))
         XCTAssertGreaterThan(app.webViews.firstMatch.frame.width, 500, "A flat Duo should give the reader most of the usable width")
         let inbox = app.buttons["message-11"].frame
         let detail = app.webViews.firstMatch.frame
@@ -1247,7 +1247,7 @@ final class CXMailUITests: XCTestCase {
         XCTAssertGreaterThan(inbox.width, 290, "The 329pt flat inbox must retain its usable width")
         capture("Flat Duo glass workspace")
         let divider = app.descendants(matching: .any)["mailSplitDivider"].firstMatch
-        XCTAssertTrue(divider.waitForExistence(timeout: 5))
+        XCTAssertTrue(divider.appears(within: 5))
         let handle = divider.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
         handle.press(forDuration: 0.1, thenDragTo: handle.withOffset(CGVector(dx: 90, dy: 0)))
         let mailbox = app.buttons["message-11"]
@@ -1259,23 +1259,23 @@ final class CXMailUITests: XCTestCase {
         capture("Resized Duo mailbox and reader")
         app.terminate()
         launch(["--duo-flat", "--show-reader"], reset: false)
-        XCTAssertTrue(app.webViews.staticTexts["Hi Chris,"].waitForExistence(timeout: 15))
+        XCTAssertTrue(app.webViews.staticTexts["Hi Chris,"].appears(within: 15))
         XCTAssertEqual(app.buttons["message-11"].frame.width, preferredWidth, accuracy: 2, "Flat split preference persists across launches")
         app.buttons["Needs You"].firstMatch.tap()
         let options = app.buttons["needsOptions-10"].firstMatch
-        XCTAssertTrue(options.waitForExistence(timeout: 8))
+        XCTAssertTrue(options.appears(within: 8))
         XCTAssertTrue(options.isHittable)
         capture("Needs You on open Duo")
         options.tap()
         app.buttons["Not important"].firstMatch.tap()
-        XCTAssertTrue(app.buttons["undoNeedsMark"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["undoNeedsMark"].appears(within: 5))
     }
     func testSplitPaneStatusInset() {
         // Constrain the same split tree on the Duo runtime too. The closed
         // simulator clips this wide canvas; AX still reports pane geometry.
         launch(["--duo-flat", "--show-reader"])
-        XCTAssertTrue(app.buttons["message-11"].waitForExistence(timeout: 10))
-        XCTAssertTrue(app.webViews.staticTexts["Hi Chris,"].waitForExistence(timeout: 15))
+        XCTAssertTrue(app.buttons["message-11"].appears(within: 10))
+        XCTAssertTrue(app.webViews.staticTexts["Hi Chris,"].appears(within: 15))
         let hierarchy = XCTAttachment(string: app.debugDescription); hierarchy.name = "Status inset hierarchy"; hierarchy.lifetime = .keepAlways; add(hierarchy)
         let inbox = app.buttons["message-11"].frame
         let detail = app.webViews.firstMatch.frame
@@ -1287,8 +1287,8 @@ final class CXMailUITests: XCTestCase {
         XCUIDevice.shared.orientation = .landscapeLeft
         launch(["--show-reader"])
         guard app.frame.width >= 760 else { throw XCTSkip("Requires the Duo's inner display or a wide device.") }
-        XCTAssertTrue(app.buttons["message-11"].waitForExistence(timeout: 10))
-        XCTAssertTrue(app.webViews.staticTexts["Hi Chris,"].waitForExistence(timeout: 15))
+        XCTAssertTrue(app.buttons["message-11"].appears(within: 10))
+        XCTAssertTrue(app.webViews.staticTexts["Hi Chris,"].appears(within: 15))
         let inbox = app.buttons["message-11"].frame
         let detail = app.webViews.firstMatch.frame
         let hierarchy = XCTAttachment(string: app.debugDescription); hierarchy.name = "Native landscape sidebar"; hierarchy.lifetime = .keepAlways; add(hierarchy)
@@ -1307,12 +1307,12 @@ final class CXMailUITests: XCTestCase {
         app.terminate(); launch(["--duo-tall"])
         let show = app.buttons["showInbox"]
         // With no message selected the drawer opens on its own and cannot be hidden.
-        XCTAssertTrue(app.buttons["message-11"].waitForExistence(timeout: 5)); XCTAssertTrue(app.buttons["message-11"].isHittable, "Portrait must open the inbox while nothing is selected")
+        XCTAssertTrue(app.buttons["message-11"].appears(within: 5)); XCTAssertTrue(app.buttons["message-11"].isHittable, "Portrait must open the inbox while nothing is selected")
         XCTAssertFalse(app.buttons["hideInbox"].exists, "The inbox cannot be hidden until a message is chosen")
         capture("Portrait starts with open inbox")
         openMessage()
-        XCTAssertTrue(app.webViews.staticTexts["Hi Chris,"].waitForExistence(timeout: 15))
-        XCTAssertTrue(show.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.webViews.staticTexts["Hi Chris,"].appears(within: 15))
+        XCTAssertTrue(show.appears(within: 5))
         let closed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "hittable == false"), object: app.buttons["message-11"])
         XCTAssertEqual(XCTWaiter.wait(for: [closed], timeout: 5), .completed, "Choosing a message closes the drawer")
         let detail = app.webViews.firstMatch.frame
@@ -1320,14 +1320,14 @@ final class CXMailUITests: XCTestCase {
         let hierarchy = XCTAttachment(string: app.debugDescription); hierarchy.name = "Portrait toolbar geometry"; hierarchy.lifetime = .keepAlways; add(hierarchy)
         XCTAssertTrue(show.isHittable); show.tap()
         let row = app.buttons["message-11"]
-        XCTAssertTrue(row.waitForExistence(timeout: 5)); XCTAssertTrue(row.isHittable)
+        XCTAssertTrue(row.appears(within: 5)); XCTAssertTrue(row.isHittable)
         XCTAssertLessThan(row.frame.width, 421)
         XCTAssertGreaterThan(row.frame.width, 380, "The portrait drawer should retain its requested readable width")
         XCTAssertLessThan(row.frame.maxX, detail.maxX - 150, "Inbox should overlay only part of the message")
         let openHierarchy = XCTAttachment(string: app.debugDescription); openHierarchy.name = "Open portrait controls"; openHierarchy.lifetime = .keepAlways; add(openHierarchy)
         capture("Portrait inbox drawer")
         row.tap()
-        XCTAssertTrue(app.staticTexts["readerSubject"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["readerSubject"].appears(within: 10))
         XCTAssertEqual(app.staticTexts["readerSubject"].label, "The next steps for our project")
         XCTAssertTrue(show.isHittable)
         show.tap()
@@ -1338,7 +1338,7 @@ final class CXMailUITests: XCTestCase {
         capture("Portrait message after closing drawer")
         // Another tab clears the selection, so its inbox opens rather than a blank pane.
         app.buttons["Drafts"].firstMatch.tap()
-        XCTAssertTrue(app.buttons["Settings"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Settings"].appears(within: 5))
         let reopened = XCTNSPredicateExpectation(predicate: NSPredicate(format: "hittable == true"), object: app.buttons["Settings"])
         XCTAssertEqual(XCTWaiter.wait(for: [reopened], timeout: 5), .completed, "A tab with no selection shows its inbox")
         XCTAssertFalse(app.buttons["hideInbox"].exists)

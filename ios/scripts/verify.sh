@@ -1,6 +1,8 @@
 #!/bin/bash
 # Sequential, seeded simulator matrix. No real-mail mutations or sends.
 # Runs in batches that queue separately. CXMAIL_UNSPLIT=1 runs each suite in one go.
+# CXMAIL_QUICK="testName testName" runs the unit tests and those UI tests only, for a phone
+# install. Run the full suites straight after. It refuses unverified sending, sign-in or storage code.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 COMPACT=${1:?Usage: bash scripts/verify.sh compact-simulator-udid wide-ipad-simulator-udid}
@@ -13,6 +15,9 @@ xcodegen generate
 # Keep the preference lock local to the simulator matrix.
 LOCK_DIR="$HOME/Library/Caches/com.cx.cxmail.simulator"
 mkdir -p -m 700 "$LOCK_DIR"
+QUICK=${CXMAIL_QUICK:-}
+FULL_PASSES="$LOCK_DIR/full-passes"
+if [ -n "$QUICK" ]; then /usr/bin/python3 -I scripts/simulator_batches.py covered "$FULL_PASSES"; fi
 (
 /usr/bin/python3 -I scripts/keyboard_lock.py
 RUN=$(date +%Y%m%d-%H%M%S)-$$
@@ -43,14 +48,19 @@ for PROFILE in compact wide; do
   XCODE=(-project CXMail.xcodeproj -scheme CXMail -configuration Debug
     -destination "platform=iOS Simulator,id=$SIM" -derivedDataPath "$OUT"
     CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=-)
-  if [ "${CXMAIL_UNSPLIT:-}" = 1 ]; then
+  if [ -n "$QUICK" ]; then
+    # shellcheck disable=SC2086 # test names, split on spaces
+    PLAN=$(/usr/bin/python3 -I scripts/simulator_batches.py quick "$PROFILE" $QUICK)
+    [ -n "$PLAN" ] || continue
+  fi
+  if [ -z "$QUICK" ] && [ "${CXMAIL_UNSPLIT:-}" = 1 ]; then
     ACTION=test
     PLAN=$(/usr/bin/python3 -I scripts/simulator_batches.py plan --unsplit "$PROFILE")
   else
     # Each batch is its own xcodebuild, so it gives up its simulator slot and queues again.
     # Build per profile: a Debug build keeps only the chosen device's image assets.
     ACTION=test-without-building
-    PLAN=$(/usr/bin/python3 -I scripts/simulator_batches.py plan "$PROFILE")
+    [ -n "$QUICK" ] || PLAN=$(/usr/bin/python3 -I scripts/simulator_batches.py plan "$PROFILE")
     CX_IOS_SIMULATOR_PROFILE="$PROFILE" xcodebuild "${XCODE[@]}" build-for-testing </dev/null > "$LOG" 2>&1 || {
       tail -80 "$LOG"; echo "$PROFILE build failed: $LOG"; exit 1;
     }
@@ -116,3 +126,5 @@ done
 /usr/bin/python3 ../remote/test_server.py
 PREFLIGHT="$HOME/.claude/skills/ios-design/scripts/preflight.sh"
 [ ! -x "$PREFLIGHT" ] || "$PREFLIGHT" "$PWD" --scale 8,12,16 --strict
+if [ -n "$QUICK" ]; then echo "Quick check passed. Install, then run the full suites: $0 $COMPACT $WIDE"
+else /usr/bin/python3 -I scripts/simulator_batches.py passed "$FULL_PASSES"; fi

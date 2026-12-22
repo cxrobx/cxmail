@@ -218,7 +218,15 @@ Selection, composer and chat state sit above layout changes.
 
 ```sh
 bash scripts/verify.sh <compact-duo-simulator-udid> <ipad-simulator-udid>
+CXMAIL_QUICK="testNeedsFeedback testExactOpenDuoViewport" bash scripts/verify.sh <the same two>
 ```
+
+The second form is the quick check before a phone install: the unit tests and the
+named UI tests. The iPad runs only if a named test needs the open-Duo window. Install
+after it passes, then run the first form straight away. The quick check refuses to run
+if code that sends mail, signs in or stores data differs from every version the full
+suites have passed on this Mac. Run the first form before installing then. The files
+are listed in `SENSITIVE_FILES` in `scripts/simulator_batches.py`.
 
 Each suite is built once, then tested in batches of about 5 to 8 minutes. Every
 batch queues again in the xcodebuild guard, so other work can use the simulator

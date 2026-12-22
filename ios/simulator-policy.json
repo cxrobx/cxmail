@@ -33,7 +33,7 @@
     }
   },
   "context": [
-    "Run ios/scripts/verify.sh with a compact Duo UUID and a wide iPad UUID before installing on the phone.",
+    "Before a phone install run ios/scripts/verify.sh with a compact Duo UUID, a wide iPad UUID and CXMAIL_QUICK=\"tests for the changed screens\". Run it in full straight after installing, or before if it refuses the quick check.",
     "List ALL available simulators, not only booted devices. Verify deviceTypeIdentifier and iOS runtime; a device name is not proof.",
     "Direct xcodebuild simulator tests default to compact. Set CX_IOS_SIMULATOR_PROFILE=wide only for the wide fixture tests.",
     "Keep fiction-only fixtures and the exact-width open-Duo harness. A test runner that fails at setup verified nothing."

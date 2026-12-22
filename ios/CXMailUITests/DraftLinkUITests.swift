@@ -9,26 +9,26 @@ final class DraftLinkUITests: XCTestCase {
         app.launchArguments = ["--uitesting", "--reset", "--draft-link", "cxmail://draft/\(id)",
                                "--reply-sent-elsewhere"]
         app.launch()
-        XCTAssertTrue(app.webViews.staticTexts["Hi Chris,"].waitForExistence(timeout: 15))
+        XCTAssertTrue(app.webViews.staticTexts["Hi Chris,"].appears(within: 15))
         let send = app.buttons["sendReviewedDraft"]
         XCTAssertTrue(send.exists)
         XCTAssertTrue(send.waitForNonExistence(timeout: 25))
         XCTAssertFalse(app.buttons["confirmSend"].exists)
         let ok = app.alerts.buttons["OK"]
-        if ok.waitForExistence(timeout: 3) { ok.tap() }
+        if ok.appears(within: 3) { ok.tap() }
         let tabs = app.buttons.matching(identifier: "Drafts")
-        XCTAssertTrue(tabs.firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(tabs.firstMatch.appears(within: 5))
         if tabs.count == 2 { tabs.firstMatch.buttons["Drafts"].tap() }
         else { tabs.firstMatch.tap() }
-        XCTAssertTrue(app.descendants(matching: .any)["draftUpdated"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.descendants(matching: .any)["draftUpdated"].appears(within: 10))
         XCTAssertFalse(app.buttons["message-20"].exists)
     }
     func testColdLaunchDraftLinkShowsExactReviewAndHTMLWithoutSending() {
         let app = XCUIApplication()
         app.launchArguments = ["--uitesting", "--reset", "--draft-link", "cxmail://draft/\(id)"]
         app.launch()
-        XCTAssertTrue(app.staticTexts["Bcc · hidden recipients"].waitForExistence(timeout: 15))
-        XCTAssertTrue(app.webViews.staticTexts["Hi Chris,"].waitForExistence(timeout: 15))
+        XCTAssertTrue(app.staticTexts["Bcc · hidden recipients"].appears(within: 15))
+        XCTAssertTrue(app.webViews.staticTexts["Hi Chris,"].appears(within: 15))
         XCTAssertTrue(app.buttons["sendReviewedDraft"].exists)
         XCTAssertFalse(app.buttons["confirmSend"].exists, "Navigation never starts send confirmation")
         let shot = XCTAttachment(screenshot: app.screenshot()); shot.name = "Linked draft review"; shot.lifetime = .keepAlways; add(shot)
@@ -45,8 +45,8 @@ final class DraftLinkUITests: XCTestCase {
         XCUIDevice.shared.press(.home)
         XCUIDevice.shared.system.open(URL(string: "https://\(host)/draft/\(id)")!)
         XCTAssertTrue(app.wait(for: .runningForeground, timeout: 20), "iOS must dispatch the universal link directly to CXMail")
-        XCTAssertTrue(app.staticTexts["Bcc · hidden recipients"].waitForExistence(timeout: 15))
-        XCTAssertTrue(app.webViews.staticTexts["Hi Chris,"].waitForExistence(timeout: 15))
+        XCTAssertTrue(app.staticTexts["Bcc · hidden recipients"].appears(within: 15))
+        XCTAssertTrue(app.webViews.staticTexts["Hi Chris,"].appears(within: 15))
         XCTAssertFalse(app.buttons["confirmSend"].exists)
     }
     func testDraftLinkReplacesAnOpenComposerAndIgnoresARepeat() {
@@ -54,25 +54,25 @@ final class DraftLinkUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["--uitesting", "--reset"]
         app.launch()
-        if !app.buttons["compose"].waitForExistence(timeout: 4), app.buttons["showInbox"].exists {
+        if !app.buttons["compose"].appears(within: 4), app.buttons["showInbox"].exists {
             app.buttons["showInbox"].tap()
         }
         app.buttons["compose"].tap()
         let body = app.textViews["composeBody"]
-        XCTAssertTrue(body.waitForExistence(timeout: 5))
+        XCTAssertTrue(body.appears(within: 5))
         body.tap()
         body.typeText("Older draft")
         let link = URL(string: "cxmail://draft/\(id)")!
         XCUIDevice.shared.system.open(link)
         XCTAssertTrue(app.wait(for: .runningForeground, timeout: 10))
-        XCTAssertTrue(app.webViews.staticTexts["Hi Chris,"].waitForExistence(timeout: 15))
+        XCTAssertTrue(app.webViews.staticTexts["Hi Chris,"].appears(within: 15))
         XCTAssertFalse(body.exists, "The linked draft replaces the composer")
         XCTAssertFalse(app.buttons["confirmSend"].exists)
         let shot = XCTAttachment(screenshot: app.screenshot()); shot.name = "Link over composer"; shot.lifetime = .keepAlways; add(shot)
         // The same link again while its review is open leaves no banner behind.
         XCUIDevice.shared.system.open(link)
         XCTAssertTrue(app.wait(for: .runningForeground, timeout: 10))
-        XCTAssertTrue(app.buttons["sendReviewedDraft"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["sendReviewedDraft"].appears(within: 10))
         XCTAssertFalse(app.buttons["retryDraftLink"].waitForExistence(timeout: 3))
     }
     private let messageLink = "cxmail://message/plan%40mail.example.org?account=me%40example.com&folder=INBOX&uid=10"
@@ -80,7 +80,7 @@ final class DraftLinkUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["--uitesting", "--reset", "--open-url", messageLink]
         app.launch()
-        XCTAssertTrue(app.webViews.staticTexts["Hi Chris,"].waitForExistence(timeout: 15))
+        XCTAssertTrue(app.webViews.staticTexts["Hi Chris,"].appears(within: 15))
         XCTAssertFalse(app.buttons["sendReviewedDraft"].exists, "An email opens in the reader, never in send review")
         XCTAssertFalse(app.buttons["retryMessageLink"].exists)
         let shot = XCTAttachment(screenshot: app.screenshot()); shot.name = "Linked email"; shot.lifetime = .keepAlways; add(shot)
@@ -91,16 +91,16 @@ final class DraftLinkUITests: XCTestCase {
         app.launchArguments = ["--uitesting", "--reset"]
         app.launch()
         let tabs = app.buttons.matching(identifier: "Drafts")
-        XCTAssertTrue(tabs.firstMatch.waitForExistence(timeout: 10))
+        XCTAssertTrue(tabs.firstMatch.appears(within: 10))
         if tabs.count == 2 { tabs.firstMatch.buttons["Drafts"].tap() } else { tabs.firstMatch.tap() }
-        if !app.buttons["compose"].waitForExistence(timeout: 4), app.buttons["showInbox"].exists { app.buttons["showInbox"].tap() }
+        if !app.buttons["compose"].appears(within: 4), app.buttons["showInbox"].exists { app.buttons["showInbox"].tap() }
         app.buttons["compose"].tap()
         let body = app.textViews["composeBody"]
-        XCTAssertTrue(body.waitForExistence(timeout: 5))
+        XCTAssertTrue(body.appears(within: 5))
         body.tap(); body.typeText("Half written")
         XCUIDevice.shared.system.open(URL(string: messageLink)!)
         XCTAssertTrue(app.wait(for: .runningForeground, timeout: 10))
-        XCTAssertTrue(app.webViews.staticTexts["Hi Chris,"].waitForExistence(timeout: 15))
+        XCTAssertTrue(app.webViews.staticTexts["Hi Chris,"].appears(within: 15))
         XCTAssertFalse(body.exists, "The linked email replaces the composer")
         XCTAssertFalse(app.buttons["sendReviewedDraft"].exists, "The Drafts tab must not open the email for sending")
         let shot = XCTAttachment(screenshot: app.screenshot()); shot.name = "Linked email over composer"; shot.lifetime = .keepAlways; add(shot)
@@ -109,7 +109,7 @@ final class DraftLinkUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["--uitesting", "--reset", "--message-link-unavailable", "--open-url", messageLink]
         app.launch()
-        XCTAssertTrue(app.buttons["retryMessageLink"].waitForExistence(timeout: 15))
+        XCTAssertTrue(app.buttons["retryMessageLink"].appears(within: 15))
         app.buttons["dismissMessageLink"].tap()
         XCTAssertTrue(app.buttons["retryMessageLink"].waitForNonExistence(timeout: 5))
     }
@@ -117,7 +117,7 @@ final class DraftLinkUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["--uitesting", "--reset", "--slow-draft-link", "--draft-link", "cxmail://draft/\(id)"]
         app.launch()
-        XCTAssertTrue(app.staticTexts["Fetching draft…"].waitForExistence(timeout: 15))
+        XCTAssertTrue(app.staticTexts["Fetching draft…"].appears(within: 15))
         let shot = XCTAttachment(screenshot: app.screenshot()); shot.name = "Fetching a linked draft"; shot.lifetime = .keepAlways; add(shot)
         app.buttons["cancelLink"].tap()
         XCTAssertTrue(app.staticTexts["Fetching draft…"].waitForNonExistence(timeout: 5))
@@ -128,7 +128,7 @@ final class DraftLinkUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["--uitesting", "--reset", "--draft-link-unavailable", "--draft-link", "cxmail://draft/\(id)"]
         app.launch()
-        XCTAssertTrue(app.buttons["retryDraftLink"].waitForExistence(timeout: 15))
+        XCTAssertTrue(app.buttons["retryDraftLink"].appears(within: 15))
         XCTAssertFalse(app.buttons["sendReviewedDraft"].exists)
         app.buttons["dismissDraftLink"].tap()
         XCTAssertFalse(app.buttons["retryDraftLink"].exists)
@@ -150,12 +150,12 @@ final class DraftLinkUITests: XCTestCase {
         XCUIDevice.shared.press(.home)
         XCUIDevice.shared.system.open(try campaignURL("7", universal: true))
         XCTAssertTrue(app.wait(for: .runningForeground, timeout: 20))
-        XCTAssertTrue(app.buttons["approveCampaign"].waitForExistence(timeout: 15))
+        XCTAssertTrue(app.buttons["approveCampaign"].appears(within: 15))
         XCTAssertTrue(app.navigationBars["Review & approve"].exists)
         XCTAssertFalse(app.buttons["confirmApproveCampaign"].exists)
         XCTAssertFalse(app.buttons["approveChanges"].exists)
         XCUIDevice.shared.system.open(try campaignURL("a", universal: true))
-        XCTAssertTrue(app.staticTexts["Studio weekend"].waitForExistence(timeout: 12))
+        XCTAssertTrue(app.staticTexts["Studio weekend"].appears(within: 12))
         XCTAssertFalse(app.buttons["approveCampaign"].exists)
     }
 
@@ -166,9 +166,9 @@ final class DraftLinkUITests: XCTestCase {
         app.launchArguments = ["--uitesting", "--reset", "--notification-campaign"]
         app.launch()
         let approve = app.buttons["approveCampaign"]
-        XCTAssertTrue(approve.waitForExistence(timeout: 15))
+        XCTAssertTrue(approve.appears(within: 15))
         XCTAssertTrue(app.navigationBars["Review & approve"].exists)
-        XCTAssertTrue(app.staticTexts["Winter workshop invites"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["Winter workshop invites"].appears(within: 10))
         let enabled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true"), object: approve)
         XCTAssertEqual(XCTWaiter.wait(for: [enabled], timeout: 10), .completed)
         let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
@@ -176,8 +176,8 @@ final class DraftLinkUITests: XCTestCase {
         XCTAssertFalse(app.buttons["confirmApproveCampaign"].exists, "Opening it approves nothing")
         approve.tap()
         let confirm = app.buttons.matching(identifier: "confirmApproveCampaign").firstMatch
-        XCTAssertTrue(confirm.waitForExistence(timeout: 5)); confirm.tap()
-        XCTAssertTrue(app.staticTexts["Approved"].firstMatch.waitForExistence(timeout: 10))
+        XCTAssertTrue(confirm.appears(within: 5)); confirm.tap()
+        XCTAssertTrue(app.staticTexts["Approved"].firstMatch.appears(within: 10))
         let done = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
         done.name = "Expired campaign approved"; done.lifetime = .keepAlways; add(done)
     }
@@ -188,19 +188,19 @@ final class DraftLinkUITests: XCTestCase {
         app.launchArguments = ["--uitesting", "--reset", "-fixtureAppearance", "light",
                                "--open-url", try campaignURL("a", universal: false).absoluteString]
         app.launch()
-        XCTAssertTrue(app.staticTexts["Studio weekend"].waitForExistence(timeout: 12))
+        XCTAssertTrue(app.staticTexts["Studio weekend"].appears(within: 12))
         XCTAssertTrue(app.staticTexts["Open studio for alex"].exists)
         XCTAssertFalse(app.buttons["reviewCampaign"].exists)
         let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
         shot.name = "Proposed copy"; shot.lifetime = .keepAlways; add(shot)
         app.buttons["planVariant"].tap()
         app.buttons["Tour (1)"].tap()
-        XCTAssertTrue(app.staticTexts["Open studio for casey"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Open studio for casey"].appears(within: 5))
         app.buttons["planVariant"].tap()
         app.buttons["Invitation (2)"].tap()
         app.buttons["planRecipient"].tap()
         app.buttons["sam@studio.example"].tap()
-        XCTAssertTrue(app.staticTexts["Open studio for sam"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Open studio for sam"].appears(within: 5))
         let followup = app.staticTexts["Would Saturday work better?"]
         for _ in 0..<4 where !followup.isHittable { app.swipeUp() }
         XCTAssertTrue(followup.isHittable)
@@ -208,7 +208,7 @@ final class DraftLinkUITests: XCTestCase {
         XCUIDevice.shared.press(.home)
         XCUIDevice.shared.system.open(try campaignURL("b", universal: true))
         XCTAssertTrue(app.wait(for: .runningForeground, timeout: 20))
-        XCTAssertTrue(app.staticTexts["Workshop weekend"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["Workshop weekend"].appears(within: 10))
         XCTAssertFalse(app.staticTexts["Studio weekend"].exists)
         XCTAssertFalse(app.buttons["reviewCampaign"].exists)
     }
@@ -221,10 +221,10 @@ final class DraftLinkUITests: XCTestCase {
         app.launch()
         let approve = app.buttons["approveChanges"]
         let confirm = app.buttons["confirmChanges"].firstMatch
-        XCTAssertTrue(approve.waitForExistence(timeout: 12))
+        XCTAssertTrue(approve.appears(within: 12))
         XCTAssertFalse(confirm.exists)
         approve.tap()
-        XCTAssertTrue(confirm.waitForExistence(timeout: 5))
+        XCTAssertTrue(confirm.appears(within: 5))
         let shot = XCTAttachment(screenshot: app.screenshot())
         shot.name = "Approval summary"; shot.lifetime = .keepAlways; add(shot)
         if app.buttons["Cancel"].firstMatch.exists && app.buttons["Cancel"].firstMatch.isHittable { app.buttons["Cancel"].firstMatch.tap() }
@@ -232,20 +232,20 @@ final class DraftLinkUITests: XCTestCase {
         XCTAssertTrue(confirm.waitForNonExistence(timeout: 5))
         XCTAssertTrue(approve.exists)
         approve.tap()
-        XCTAssertTrue(confirm.waitForExistence(timeout: 5))
+        XCTAssertTrue(confirm.appears(within: 5))
         confirm.tap()
-        XCTAssertTrue(app.staticTexts["Emails sent"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["Emails sent"].appears(within: 10))
         XCTAssertFalse(approve.exists)
         app.buttons["closePlan"].tap()
         XCTAssertTrue(app.buttons["closePlan"].waitForNonExistence(timeout: 5))
         XCUIDevice.shared.press(.home)
         XCUIDevice.shared.system.open(url)
         XCTAssertTrue(app.wait(for: .runningForeground, timeout: 20), "Reopen the approved campaign from outside CXMail")
-        XCTAssertTrue(app.staticTexts["Replies"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["Replies"].appears(within: 10))
         // The compact list creates variant rows only when scrolled into view.
         let invitation = app.staticTexts.matching(NSPredicate(format: "label == %@", "Invitation")).firstMatch
         for _ in 0..<3 where !invitation.exists || !invitation.isHittable { app.swipeUp() }
-        XCTAssertTrue(invitation.waitForExistence(timeout: 5))
+        XCTAssertTrue(invitation.appears(within: 5))
         XCTAssertTrue(invitation.isHittable)
         XCTAssertFalse(approve.exists)
         let progress = XCTAttachment(screenshot: app.screenshot())
@@ -259,13 +259,13 @@ final class DraftLinkUITests: XCTestCase {
         app.launchArguments = ["--uitesting", "--reset", "--stale-plan", "--open-url", try campaignURL("b", universal: false).absoluteString]
         app.launch()
         let approve = app.buttons["approveChanges"]
-        XCTAssertTrue(approve.waitForExistence(timeout: 12))
+        XCTAssertTrue(approve.appears(within: 12))
         approve.tap()
         app.buttons["confirmChanges"].firstMatch.tap()
-        XCTAssertTrue(app.buttons["retryPlan"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["retryPlan"].appears(within: 5))
         XCTAssertFalse(approve.exists)
         app.buttons["retryPlan"].tap()
-        XCTAssertTrue(approve.waitForExistence(timeout: 5))
+        XCTAssertTrue(approve.appears(within: 5))
         XCTAssertFalse(app.buttons["confirmChanges"].exists)
     }
 
@@ -275,13 +275,13 @@ final class DraftLinkUITests: XCTestCase {
         app.launchArguments = ["--uitesting", "--reset", "--approval-response-lost", "--open-url", try campaignURL("a", universal: true).absoluteString]
         app.launch()
         let approve = app.buttons["approveChanges"]
-        XCTAssertTrue(approve.waitForExistence(timeout: 12))
+        XCTAssertTrue(approve.appears(within: 12))
         approve.tap()
         app.buttons["confirmChanges"].firstMatch.tap()
-        XCTAssertTrue(app.buttons["retryPlan"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["retryPlan"].appears(within: 5))
         XCTAssertFalse(approve.exists)
         app.buttons["retryPlan"].tap()
-        XCTAssertTrue(app.staticTexts["Emails sent"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts["Emails sent"].appears(within: 8))
         XCTAssertFalse(approve.exists)
     }
 
@@ -289,7 +289,7 @@ final class DraftLinkUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["--uitesting", "--reset", "--blocked-change", "--open-url", try campaignURL("a", universal: false).absoluteString]
         app.launch()
-        XCTAssertTrue(app.staticTexts["Postal address required"].waitForExistence(timeout: 12))
+        XCTAssertTrue(app.staticTexts["Postal address required"].appears(within: 12))
         XCTAssertFalse(app.buttons["approveChanges"].isEnabled)
     }
 
@@ -299,11 +299,11 @@ final class DraftLinkUITests: XCTestCase {
                                "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryXXXL",
                                "--open-url", try campaignURL("a", universal: true).absoluteString]
         app.launch()
-        XCTAssertTrue(app.staticTexts["Studio weekend"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["Studio weekend"].appears(within: 10))
         let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
         shot.name = "Proposed copy dark XXXL"; shot.lifetime = .keepAlways; add(shot)
         XCUIDevice.shared.system.open(try campaignURL("f", universal: false))
-        XCTAssertTrue(app.buttons["retryPlan"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["retryPlan"].appears(within: 10))
         XCTAssertFalse(app.staticTexts["Studio weekend"].exists)
         XCTAssertFalse(app.buttons["reviewCampaign"].exists)
     }
@@ -313,12 +313,12 @@ final class DraftLinkUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["--uitesting", "--reset"]
         app.launch()
-        if !app.buttons["compose"].waitForExistence(timeout: 4), app.buttons["showInbox"].exists {
+        if !app.buttons["compose"].appears(within: 4), app.buttons["showInbox"].exists {
             app.buttons["showInbox"].tap()
         }
         app.buttons["compose"].tap()
         let body = app.textViews["composeBody"]
-        XCTAssertTrue(body.waitForExistence(timeout: 5))
+        XCTAssertTrue(body.appears(within: 5))
         body.tap()
         body.typeText("Keep my notes")
         XCUIDevice.shared.system.open(try campaignURL("a", universal: true))
@@ -331,11 +331,11 @@ final class DraftLinkUITests: XCTestCase {
         XCTAssertTrue(cancel.wait(for: \.isHittable, toEqual: true, timeout: 10))
         cancel.tap()
         let keep = app.buttons["Keep on this iPhone"]
-        XCTAssertTrue(keep.waitForExistence(timeout: 5))
+        XCTAssertTrue(keep.appears(within: 5))
         keep.tap()
         let pending = app.buttons["Review proposed copy"]
-        XCTAssertTrue(pending.waitForExistence(timeout: 5))
+        XCTAssertTrue(pending.appears(within: 5))
         pending.tap()
-        XCTAssertTrue(app.staticTexts["Studio weekend"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["Studio weekend"].appears(within: 10))
     }
 }

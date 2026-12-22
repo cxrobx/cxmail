@@ -18,8 +18,14 @@ selection made during refresh. Connection failures and digest mismatches retain
 the draft; never guess a replacement by subject or transfer send approval to it.
 
 Before a phone install, run `scripts/verify.sh` on compact Duo + wide iPad
-simulators. Fixtures are fiction-only and in-process; real mail must never be
-mutated by tests. Assert rendered HTML, not just that the reader screen exists.
+simulators with `CXMAIL_QUICK` set to the UI tests for the screens that changed.
+Install, then run it in full straight away, and fix and reinstall if it finds
+something. The script refuses the quick check for sending, sign-in and storage
+code that no full run has passed with: run it in full before installing. Fixtures
+are fiction-only and in-process; real mail must never be mutated by tests. Assert
+rendered HTML, not just that the reader screen exists.
+In UI tests wait with `appears(within:)`, never `waitForExistence`, which costs a
+second even when the element is already on screen.
 Keep primary actions in the safe content area: the Duo's side-rail hit testing
 can misroute taps to the inbox underneath (caught by chat-open UI regression).
 

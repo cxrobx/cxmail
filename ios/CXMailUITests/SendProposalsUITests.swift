@@ -27,14 +27,15 @@ final class SendProposalsUITests: XCTestCase {
     }
     func reveal(_ element: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
         // Form rows are lazy: an off-screen row is absent, not just unhittable, so search both ways.
-        for _ in 0..<10 where !(element.waitForExistence(timeout: 1) && element.isHittable) { app.swipeUp() }
-        for _ in 0..<12 where !(element.waitForExistence(timeout: 1) && element.isHittable) { app.swipeDown() }
+        _ = element.appears(within: 1)
+        for _ in 0..<10 where !element.isOnScreen { app.swipeUp() }
+        for _ in 0..<12 where !element.isOnScreen { app.swipeDown() }
         XCTAssertTrue(element.exists, "\(element) never appeared", file: file, line: line)
         XCTAssertTrue(element.isHittable, "\(element) is not reachable", file: file, line: line)
     }
     func confirm(_ identifier: String) {
         let query = app.buttons.matching(identifier: identifier)
-        XCTAssertTrue(query.element(boundBy: 0).waitForExistence(timeout: 5))
+        XCTAssertTrue(query.element(boundBy: 0).appears(within: 5))
         // iOS 27 exposes a confirmation action and its nested button with the same AX id.
         let matches = query.allElementsBoundByIndex
         XCTAssertTrue((1...2).contains(matches.count))
@@ -42,7 +43,7 @@ final class SendProposalsUITests: XCTestCase {
     }
     func tapDraftsTab() {
         let query = app.buttons.matching(identifier: "Drafts")
-        XCTAssertTrue(query.element(boundBy: 0).waitForExistence(timeout: 10))
+        XCTAssertTrue(query.element(boundBy: 0).appears(within: 10))
         if query.count == 2 {
             let nested = query.element(boundBy: 0).buttons.matching(identifier: "Drafts")
             XCTAssertEqual(nested.count, 1); nested.element.tap()
@@ -51,17 +52,17 @@ final class SendProposalsUITests: XCTestCase {
     func openProposal(expectApprove: Bool = true) {
         tapDraftsTab()
         let clock = app.buttons["scheduledSends"]
-        XCTAssertTrue(clock.waitForExistence(timeout: 10))
+        XCTAssertTrue(clock.appears(within: 10))
         let pending = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label CONTAINS '1 awaiting your approval'"), object: clock)
         XCTAssertEqual(XCTWaiter.wait(for: [pending], timeout: 10), .completed, "The clock announces pending proposals")
         clock.tap()
         let row = app.buttons["sendProposal-\(proposalID)"]
-        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        XCTAssertTrue(row.appears(within: 10))
         XCTAssertTrue(app.staticTexts["Awaiting your approval"].exists || app.staticTexts["AWAITING YOUR APPROVAL"].exists)
         capture("Scheduled sends with a proposal awaiting approval")
         row.tap()
         // A proposal that can send nothing offers only Reject.
-        XCTAssertTrue(app.buttons[expectApprove ? "approveProposal" : "rejectProposal"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons[expectApprove ? "approveProposal" : "rejectProposal"].appears(within: 10))
     }
 
     func testDetailShowsEveryRecipientAndApprovesTheTickedItems() {
@@ -91,12 +92,12 @@ final class SendProposalsUITests: XCTestCase {
         app.buttons["approveProposal"].tap()
         confirm("confirmApproveProposal")
         let outcome = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH '2 scheduled for'")).firstMatch
-        XCTAssertTrue(outcome.waitForExistence(timeout: 10))
+        XCTAssertTrue(outcome.appears(within: 10))
         XCTAssertTrue(outcome.label.contains("1 skipped"))
         XCTAssertFalse(app.buttons["approveProposal"].exists, "A decided proposal offers no second approval")
         capture("Proposal approved")
         app.buttons["BackButton"].firstMatch.tap()
-        XCTAssertTrue(app.buttons["closeScheduled"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["closeScheduled"].appears(within: 5))
         XCTAssertFalse(app.buttons["sendProposal-\(proposalID)"].waitForExistence(timeout: 2), "The approved proposal leaves the pending list")
     }
 
@@ -106,7 +107,7 @@ final class SendProposalsUITests: XCTestCase {
         app.buttons["approveProposal"].tap()
         confirm("confirmApproveProposal")
         let outcome = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'changed since proposed — not scheduled'")).firstMatch
-        XCTAssertTrue(outcome.waitForExistence(timeout: 10))
+        XCTAssertTrue(outcome.appears(within: 10))
         let itemOutcome = app.descendants(matching: .any)["proposalItemOutcome-1"]
         reveal(itemOutcome)
         XCTAssertTrue(itemOutcome.label.contains("propose it again"))
@@ -116,8 +117,8 @@ final class SendProposalsUITests: XCTestCase {
     func testProposalWhoseDraftsAllChangedOffersOnlyReject() {
         launch(["--proposal-all-changed"])
         openProposal(expectApprove: false)
-        XCTAssertTrue(app.staticTexts["proposalNothingSendable"].waitForExistence(timeout: 10)
-                      || app.descendants(matching: .any)["proposalNothingSendable"].waitForExistence(timeout: 2))
+        XCTAssertTrue(app.staticTexts["proposalNothingSendable"].appears(within: 10)
+                      || app.descendants(matching: .any)["proposalNothingSendable"].appears(within: 2))
         XCTAssertFalse(app.buttons["approveProposal"].exists, "A proposal that can send nothing offers no Approve")
         XCTAssertTrue(app.buttons["rejectProposal"].exists)
         capture("Proposal whose drafts all changed")
@@ -128,19 +129,19 @@ final class SendProposalsUITests: XCTestCase {
         openProposal()
         app.buttons["rejectProposal"].tap()
         // iOS 27 anchors the dialog to the button and drops its cancel row (tap outside to keep).
-        XCTAssertTrue(app.sheets["Reject this proposal?"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.sheets["Reject this proposal?"].appears(within: 5))
         XCTAssertTrue(app.staticTexts["Nothing will be scheduled. The drafts stay in Drafts."].exists)
         XCTAssertFalse(app.staticTexts["Rejected · nothing was scheduled"].exists, "Nothing is decided before the confirmation")
         capture("Reject confirmation")
         confirm("confirmRejectProposal")
         let status = app.staticTexts["Rejected · nothing was scheduled"]
-        XCTAssertTrue(status.waitForExistence(timeout: 10))
+        XCTAssertTrue(status.appears(within: 10))
         XCTAssertFalse(app.buttons["approveProposal"].exists)
     }
 
     func testDeepLinkOpensTheProposal() {
         launch(["--open-url", "cxmail://send-proposal/\(proposalID)"])
-        XCTAssertTrue(app.buttons["approveProposal"].waitForExistence(timeout: 15))
+        XCTAssertTrue(app.buttons["approveProposal"].appears(within: 15))
         XCTAssertTrue(app.descendants(matching: .any)["proposalItem-0"].exists)
     }
 }

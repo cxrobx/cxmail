@@ -178,5 +178,5 @@ Run `node --test integrations/draft-links/test/links.test.js remote/test_campaig
 The iOS unit suite checks strict trusted URL parsing, current revision, no send,
 offline retry, composer preservation and stale-response races. `DraftLinkUITests`
 checks cold-start review, actual rendered HTML/Bcc, offline recovery and OS-level
-HTTPS dispatch using fiction-only fixtures. Include those tests in both compact
-and wide runs of `ios/scripts/verify.sh` before a phone install.
+HTTPS dispatch using fiction-only fixtures. Both full suites in `ios/scripts/verify.sh`
+include them. Name them in `CXMAIL_QUICK` for a change to draft links.
