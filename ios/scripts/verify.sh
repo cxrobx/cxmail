@@ -59,6 +59,7 @@ for PROFILE in compact wide; do
   echo "$PROFILE: $LOG"
   FAILED=""
   BUNDLES=()
+  LEFT=$(printf '%s\n' "$PLAN" | wc -l)
   while IFS=$'\t' read -r -a BATCH; do
     NAME=${BATCH[0]}
     BUNDLE=$RESULT
@@ -75,6 +76,8 @@ for PROFILE in compact wide; do
     echo "== CXMail $PROFILE batch: $NAME ==" >> "$LOG"
     START=$(wc -c < "$LOG")
     STATUS=0
+    LEFT=$((LEFT-1))
+    CX_XCODEBUILD_BATCH_ID="$RUN" CX_XCODEBUILD_BATCH_NEXT="$((LEFT>0))" \
     CX_IOS_SIMULATOR_PROFILE="$PROFILE" xcodebuild "${XCODE[@]}" -resultBundlePath "$BUNDLE" \
       "${BATCH[@]:1}" "$ACTION" </dev/null >> "$LOG" 2>&1 || STATUS=$?
     [ ! -d "$BUNDLE" ] || BUNDLES+=("$BUNDLE")

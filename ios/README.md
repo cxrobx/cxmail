@@ -222,7 +222,8 @@ bash scripts/verify.sh <compact-duo-simulator-udid> <ipad-simulator-udid>
 
 Each suite is built once, then tested in batches of about 5 to 8 minutes. Every
 batch queues again in the xcodebuild guard, so other work can use the simulator
-slot in between. A profile still gets one log and one merged result bundle. New
+slot in between. With an empty queue, the mini can reuse a simulator the previous
+batch started. A profile still gets one log and one merged result bundle. New
 compact tests run automatically. Add new wide tests to
 `simulator-policy.json`. When a batch is reported as too long, move tests in
 `scripts/simulator_batches.py`. Set `CXMAIL_UNSPLIT=1` to run each suite in one go.

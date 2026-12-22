@@ -55,7 +55,7 @@ profile = os.environ['CX_IOS_SIMULATOR_PROFILE']
 filters = [a for a in args if a.startswith(('-only-testing:', '-skip-testing:'))]
 action = args[-1]
 with open(root/'calls', 'a') as f:
-    f.write(json.dumps([profile, action, args]) + '\n')
+    f.write(json.dumps([profile, action, args, os.getenv('CX_XCODEBUILD_BATCH_NEXT')]) + '\n')
 if action == 'build-for-testing':
     app = root/'out/Build/Products/Debug-iphonesimulator/CXMail.app'
     app.mkdir(parents=True, exist_ok=True)
@@ -154,6 +154,8 @@ class MatrixTests(unittest.TestCase):
         self.assertEqual([c[1] for c in self.calls],
                          ['build-for-testing'] + ['test-without-building'] * 5 +
                          ['build-for-testing'] + ['test-without-building'] * 2)
+        self.assertEqual([c[3] for c in self.calls if c[1] == 'test-without-building'],
+                         ['1', '1', '1', '1', '0', '1', '0'])
         self.assertEqual(len(list((self.root/'out').glob('*.xcresult'))), 2)
         logs = {p.name.split('-')[0]: p.read_text().count('Test Case') for p in (self.root/'out').glob('*.log')}
         self.assertEqual(logs, {k: len(v) for k, v in split.items()})
