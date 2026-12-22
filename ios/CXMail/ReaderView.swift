@@ -21,6 +21,7 @@ struct ReaderView: View {
     @State private var details = false
     @State private var agentRun: AgentModeRun?
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         Group {
@@ -98,7 +99,7 @@ struct ReaderView: View {
                                 Text("Refresh to check attachment availability.").font(.caption2).foregroundStyle(.secondary)
                             }.padding(16).frame(maxWidth: .infinity, alignment: .leading)
                         }
-                    }.padding(.top, 16).padding(.bottom, 8)
+                    }.padding(.top, split ? 16 : 0).padding(.bottom, 8)
                 }
                 .background(Color.mailCanvas)
                 .refreshable { await load() }
@@ -124,51 +125,94 @@ struct ReaderView: View {
                 ContentUnavailableView { Label("Message unavailable", systemImage: "envelope.badge") } description: { Text(error ?? "Try refreshing the inbox.") } actions: { Button("Try again") { Task { await load() } } }
             }
         }
-        .navigationTitle(split ? "" : "Message").navigationBarTitleDisplayMode(.inline)
+        .navigationTitle("").navigationBarTitleDisplayMode(.inline)
         .toolbar(split && !showsSidebar ? .hidden : .visible, for: .navigationBar)
         .onChange(of: ref) { attachment = nil; agentRun = nil }
         .task(id: ref) { await load() }
     }
 
+    /// Sender first: one row opens the details, and the subject sits right above
+    /// the email. With no navigation title the Duo reserves no title band, so
+    /// this row takes its place.
     private func messageHeader(_ message: MailMessage) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text(message.subject).font(.title3.weight(.semibold)).textSelection(.enabled).accessibilityIdentifier("readerSubject")
-            HStack(alignment: .firstTextBaseline, spacing: 12) {
-                HStack(spacing: 4) {
-                    Text(message.sender).font(.subheadline.weight(.semibold)).textSelection(.enabled)
-                    if let auth = message.imagePolicy?.authentication {
-                        Button { details.toggle() } label: { Image(systemName: auth.symbol).font(.caption).foregroundStyle(Color.secondary).frame(minWidth: 24, minHeight: 44) }
-                            .accessibilityLabel(auth.label).accessibilityIdentifier("senderAuthentication")
+        VStack(alignment: .leading, spacing: 8) {
+            senderRow(message)
+            if details { senderDetails(message) }
+            Text(message.subject).font(.title3.weight(.semibold)).textSelection(.enabled)
+                .accessibilityAddTraits(.isHeader).accessibilityIdentifier("readerSubject")
+            if let error { Label(error, systemImage: "wifi.exclamationmark").font(.footnote).foregroundStyle(.secondary) }
+        }.padding(.horizontal, 20)
+    }
+    private func senderRow(_ message: MailMessage) -> some View {
+        let auth = message.imagePolicy?.authentication
+        let failed = auth?.status == "failed"
+        let date = message.timestamp?.formatted(.dateTime.month(.abbreviated).day().hour().minute())
+        let threadCount = (message.thread ?? []).isEmpty ? nil : (message.thread ?? []).count + 1
+        let large = typeSize.isAccessibilitySize
+        return Button { details.toggle() } label: {
+            HStack(alignment: .top, spacing: 10) {
+                SenderInitial(name: message.sender, size: 36)
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(alignment: .firstTextBaseline, spacing: 4) {
+                        Text(message.sender).font(.subheadline.weight(.semibold)).lineLimit(large ? 2 : 1)
+                        if let auth {
+                            Image(systemName: auth.symbol).font(.caption).foregroundStyle(failed ? Color.red : Color.secondary)
+                        }
+                        if !large {
+                            Spacer(minLength: 8)
+                            if let date { dateLabel(date).layoutPriority(1) }
+                        }
                     }
-                }
-                Spacer(minLength: 8)
-                if let date = message.timestamp { Text(date, format: .dateTime.month(.abbreviated).day().hour().minute()).font(.caption2).foregroundStyle(.secondary).monospacedDigit() }
-            }
-            HStack(spacing: 12) {
-                Button { details.toggle() } label: {
+                    if large, let date { dateLabel(date) }
                     HStack(spacing: 4) {
                         Text("To " + recipientSummary(message)).lineLimit(1)
                         Image(systemName: details ? "chevron.up" : "chevron.down").font(.caption2)
-                    }.font(.caption).foregroundStyle(.secondary).frame(minHeight: 44)
-                }.accessibilityLabel("Recipient details")
-                Spacer(minLength: 0)
-                if !(message.thread ?? []).isEmpty {
+                        if let threadCount {
+                            Spacer(minLength: 8)
+                            // Holds the space for the real button laid over it.
+                            conversationLabel(threadCount).hidden().anchorPreference(key: ConversationSlot.self, value: .bounds) { $0 }
+                        }
+                    }.font(.caption).foregroundStyle(.secondary)
+                    if failed, let auth { Text(auth.label).font(.caption.weight(.semibold)) }
+                }.frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .frame(minHeight: 44).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel([message.sender, auth?.label, date, "To " + recipientSummary(message)].compactMap { $0 }.joined(separator: ", "))
+        .accessibilityValue(details ? "Expanded" : "Collapsed")
+        .accessibilityHint("Shows sender and recipient details")
+        .accessibilityIdentifier("senderDetails")
+        .overlayPreferenceValue(ConversationSlot.self) { slot in
+            if let threadCount, let slot {
+                GeometryReader { proxy in
                     Button { showThread = true } label: {
-                        Label("\((message.thread ?? []).count + 1)", systemImage: "text.bubble").font(.caption).frame(minHeight: 44)
-                    }.accessibilityLabel("\((message.thread ?? []).count + 1) messages in conversation").accessibilityIdentifier("showConversation")
+                        conversationLabel(threadCount).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                    }
+                    .accessibilityLabel("\(threadCount) messages in conversation").accessibilityIdentifier("showConversation")
+                    .position(x: proxy[slot].midX, y: proxy[slot].midY)
                 }
             }
-            if details {
-                if let auth = message.imagePolicy?.authentication {
+        }
+    }
+    private func dateLabel(_ date: String) -> some View {
+        Text(date).font(.caption2).foregroundStyle(.secondary).monospacedDigit().lineLimit(1)
+    }
+    private func conversationLabel(_ count: Int) -> some View {
+        Label("\(count)", systemImage: "text.bubble").font(.caption)
+    }
+    private func senderDetails(_ message: MailMessage) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let auth = message.imagePolicy?.authentication {
+                VStack(alignment: .leading, spacing: 4) {
                     Text(auth.label + (auth.domain.map { ": " + $0 } ?? "")).font(.caption.weight(.medium))
                     Text(auth.explanation).font(.caption).foregroundStyle(.secondary)
                 }
-                AddressLine(title: "From", addresses: [.init(name: message.fromName, email: message.fromEmail ?? "")])
-                AddressLine(title: "To", addresses: message.to ?? [])
-                AddressLine(title: "Cc", addresses: message.cc ?? [])
             }
-            if let error { Label(error, systemImage: "wifi.exclamationmark").font(.footnote).foregroundStyle(.secondary) }
-        }.padding(.horizontal, 20)
+            AddressLine(title: "From", addresses: [.init(name: message.fromName, email: message.fromEmail ?? "")])
+            AddressLine(title: "To", addresses: message.to ?? [])
+            AddressLine(title: "Cc", addresses: message.cc ?? [])
+        }.padding(.leading, typeSize.isAccessibilitySize ? 0 : 46).padding(.bottom, 4)
     }
     private func recipientSummary(_ message: MailMessage) -> String {
         let recipients = message.to ?? []
@@ -270,6 +314,24 @@ struct ReaderView: View {
     }
 }
 
+/// Where the sender row leaves room for the conversation button.
+private struct ConversationSlot: PreferenceKey {
+    static let defaultValue: Anchor<CGRect>? = nil
+    static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) { value = value ?? nextValue() }
+}
+
+/// The sender's initial, shared by the reader and the press-and-hold preview.
+struct SenderInitial: View {
+    let name: String
+    let size: CGFloat
+    var body: some View {
+        Text(String(name.prefix(1)).uppercased())
+            .font(.headline).foregroundStyle(.white).dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+            .frame(width: size, height: size).background(Color.accentColor.opacity(0.8), in: Circle())
+            .accessibilityHidden(true)
+    }
+}
+
 struct AddressLine: View {
     let title: String
     let addresses: [MailAddress]
@@ -334,9 +396,7 @@ struct MessagePreview: View {
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(alignment: .top, spacing: 10) {
-                    Text(String(shown.sender.prefix(1)).uppercased())
-                        .font(.headline).foregroundStyle(.white)
-                        .frame(width: 40, height: 40).background(Color.accentColor.opacity(0.8), in: Circle())
+                    SenderInitial(name: shown.sender, size: 40)
                     VStack(alignment: .leading, spacing: 2) {
                         HStack(alignment: .firstTextBaseline) {
                             Text(shown.sender).font(.headline).lineLimit(1)

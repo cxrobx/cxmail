@@ -164,8 +164,10 @@ final class CXMailUITests: XCTestCase {
     func testTrustedSenderImagesAndAuthenticationDetails() {
         launch(["--image-policy", "--show-reader"])
         XCTAssertTrue(app.webViews.staticTexts["Hi Chris,"].waitForExistence(timeout: 15))
-        XCTAssertTrue(app.buttons["senderAuthentication"].waitForExistence(timeout: 5))
-        app.buttons["senderAuthentication"].tap()
+        let sender = app.buttons["senderDetails"]
+        XCTAssertTrue(sender.waitForExistence(timeout: 5))
+        XCTAssertTrue(sender.label.contains("Domain authenticated"), "The seal must be spoken, not only drawn")
+        sender.tap()
         XCTAssertTrue(app.staticTexts["Domain authenticated: example.org"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["showImages"].exists)
         app.buttons["senderImageSettings"].tap()
@@ -178,6 +180,49 @@ final class CXMailUITests: XCTestCase {
         app.buttons["Stop trusting this sender"].tap()
         XCTAssertTrue(app.buttons["showImages"].waitForExistence(timeout: 10))
         capture("Revoked sender image trust")
+    }
+    func testSenderFirstHeader() {
+        XCUIDevice.shared.orientation = .portrait
+        let cream = ["--show-reader", "--image-policy", "-fixture-appLightTheme", "cream", "-fixtureAppearance", "light"]
+        launch(cream)
+        let sender = app.buttons["senderDetails"]
+        let subject = app.staticTexts["readerSubject"]
+        XCTAssertTrue(app.webViews.staticTexts["Hi Chris,"].waitForExistence(timeout: 15))
+        XCTAssertTrue(sender.isHittable)
+        XCTAssertGreaterThanOrEqual(sender.frame.height, 44)
+        XCTAssertFalse(app.navigationBars["Message"].exists)
+        // Selectable text pads its accessibility frame, so compare centres.
+        XCTAssertLessThan(sender.frame.maxY, subject.frame.midY, "The sender sits above the subject")
+        XCTAssertLessThan(sender.frame.minY, 40, "The closed Duo must not reserve an empty title band")
+        XCTAssertLessThan(subject.frame.midY, 110)
+        capture("Header cream")
+        // The top-left of the row is where the old title bar took taps.
+        sender.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.2)).tap()
+        XCTAssertTrue(app.staticTexts["Domain authenticated: example.org"].waitForExistence(timeout: 5))
+        XCTAssertLessThan(app.staticTexts["Domain authenticated: example.org"].frame.maxY, subject.frame.midY)
+        capture("Header details open")
+        sender.tap()
+        XCTAssertTrue(app.staticTexts["Domain authenticated: example.org"].waitForNonExistence(timeout: 5))
+        app.buttons["showConversation"].tap()
+        XCTAssertTrue(app.navigationBars["Conversation"].waitForExistence(timeout: 5), "The conversation button wins over the row beneath it")
+        app.buttons["Done"].tap()
+        app.terminate()
+        launch(cream + ["--long-header", "--image-auth-failed"])
+        XCTAssertTrue(app.webViews.staticTexts["Hi Chris,"].waitForExistence(timeout: 15))
+        XCTAssertTrue(sender.label.contains("Domain authentication failed"))
+        capture("Header long subject and failed check")
+        app.terminate()
+        launch(["--show-reader", "--image-policy", "-fixtureAppearance", "dark"])
+        XCTAssertTrue(app.webViews.staticTexts["Hi Chris,"].waitForExistence(timeout: 15))
+        capture("Header dark")
+        app.terminate()
+        launch(cream + ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityL"])
+        XCTAssertTrue(sender.waitForExistence(timeout: 15)); XCTAssertTrue(sender.isHittable)
+        capture("Header accessibility text")
+        app.terminate()
+        launch(cream + ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryXS"])
+        XCTAssertTrue(app.webViews.staticTexts["Hi Chris,"].waitForExistence(timeout: 15))
+        capture("Header smallest text")
     }
     func testFailedAuthenticationCannotTrustSenderAutomatically() {
         launch(["--image-policy", "--image-auth-failed", "--show-reader"])

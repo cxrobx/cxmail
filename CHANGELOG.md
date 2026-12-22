@@ -6,6 +6,7 @@ All notable changes to CXMail are documented here.
 
 ### Changed
 - **Open in Session starts with the short ID.** The prompt is a few lines instead of a page, and no longer repeats the sender's raw subject line to the agent.
+- **Emails start higher on iPhone.** The reader no longer spends its first line on the word "Message". The sender, with their initial, date and recipients, sits at the top in one row you can tap for details, and the subject is right above the email. Recipients are easier to read, and a failed domain check now says so in words. Needs iOS build 34.
 - **Agent Mode is locked down before it goes live.**
   - **Who can start it.** Only a verified sender starts a background agent: their mail must pass Gmail's sender check for the domain it claims, and a rated risk check before launch. If the risk check isn't available yet, Agent Mode waits and tries again; it never guesses. Replied-to threads count only when you really sent a reply from your own address to that same person; someone new who cites the thread doesn't count. A message the risk rules flag as high stays blocked even while the AI check is unavailable.
   - **What the agent sees and may do.** It gets only the email's location, never its subject or text in its instructions. It is told the email is untrusted, and it must stop and ask before sending, deleting, touching credentials or leaving the project. It always runs in "ask before changes" mode; the file-edits option is gone, because T3 Code never let an Agent Mode key use it.
@@ -22,7 +23,7 @@ All notable changes to CXMail are documented here.
 - **Paper-toned light mode on iPhone.** The inbox, reader, chat and composer use a warm paper canvas (#F4F1EC) with lighter cards (#FAF8F4) instead of a near-white.
 
 ### Fixed
-- **Draft and email links no longer say "isn't on this Mac yet".** A link to something this Mac hasn't synced now fetches it right then and opens it, on Mac and iPhone. If it still can't be found, the message says why. Needs iOS build 33 on the phone.
+- **Draft and email links no longer say "isn't on this Mac yet".** A link to something this Mac hasn't synced now fetches it right then and opens it, on Mac and iPhone. If it still can't be found, the message says why. Needs iOS build 34 on the phone.
 - **Links to an email now open it on iPhone.** The `cxmail://message/…` and `cxmail://thread/…` links agents give you opened the app but not the email. They now open it in the reader, also from Chat. A message you're writing is kept in Drafts on this iPhone first. Needs iOS build 31.
 - **Expired campaigns can be approved again from iPhone.** They offered Resume, which the Mac always refuses once an approval has run out. They now open Review & re-approve. Needs iOS build 30.
 - **Every campaign link opens in the iPhone app.** Links for campaigns without a prepared plan stopped at an error. They now open approval, resume or details, and the campaign tools return the right link. Needs iOS build 28.

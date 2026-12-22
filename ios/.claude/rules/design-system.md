@@ -13,7 +13,10 @@ Open wide and flat: narrower inbox, wider reader. Partially folded: two panes,
 the active 40-point division kept free. Open tall: full-width reader with an
 inbox drawer over it, initially closed. Closed: mailbox-to-message navigation.
 Selection, draft and chat state live above adaptive branches.
-The split reader has no redundant navigation heading: the subject is its title.
+The reader has no navigation heading in any layout: an empty title also makes the
+closed Duo drop its title band. Sender row first (36pt initial, name, domain seal,
+date, recipients; one 44pt target that opens the details), then the subject right
+above the email. A failed domain check is a red shield plus words, never colour alone.
 The iOS icon uses the actual desktop CXMail artwork, not a generic envelope.
 Mail chat and compose actions are separate 48pt glass icon buttons. Chat follows
 T3's composer/transcript structure: multiline text above an internal send/stop

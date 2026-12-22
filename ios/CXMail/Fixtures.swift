@@ -80,6 +80,10 @@ import UIKit
             value.merge(["to": [["email": "me@example.com", "name": "Chris"]], "cc": [["email": "alex@example.org", "name": "Alex"]],
                 "cached": true, "has_html": true, "attachment_names": ["Project outline.pdf"], "thread": uid == 10 ? [message(11)] : [],
                 "account_email": "me@example.com", "images_trusted": false], uniquingKeysWith: { _, new in new })
+            if ProcessInfo.processInfo.arguments.contains("--long-header") {
+                value["subject"] = "Revised delivery schedule, usage rights and final cut list for the January video samples, with two open questions"
+                value["to"] = ["Chris", "Alex Morgan", "Casey Brooks", "Morgan Chen", "Jamie Rivera"].map { ["email": "person@example.org", "name": $0] }
+            }
             if uid == 10, ProcessInfo.processInfo.arguments.contains("--received-attachment-fixture") {
                 value["received_attachments"] = [["index": 1, "name": "Project outline.pdf", "token": "fixture-file"]]
             }
