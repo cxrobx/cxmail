@@ -1149,13 +1149,13 @@ mod tests {
         let list = serde_json::json!({"data": [
             {"id": "claude-opus-5-6", "created_at": "2026-12-18T00:00:00Z"},
             {"id": "claude-opus-5-10", "created_at": "2027-02-01T00:00:00Z"},
-            {"id": "claude-opus-6-preview", "created_at": "2027-03-01T00:00:00Z"},
+            {"id": "claude-opus-6-preview", "created_at": "2027-03-01T00:00:00Z"}, // model-pin-ok: test data
             {"id": "claude-sonnet-5-6", "created_at": "2026-12-18T00:00:00Z"},
-            {"id": "claude-haiku-4-5-20251001", "created_at": "2025-10-01T00:00:00Z"}
+            {"id": "claude-haiku-4-5-20251001", "created_at": "2025-10-01T00:00:00Z"} // model-pin-ok: test data
         ]});
         assert_eq!(newest_in_family(&list, "opus").as_deref(), Some("claude-opus-5-10"));
         assert_eq!(newest_in_family(&list, "sonnet").as_deref(), Some("claude-sonnet-5-6"));
-        assert_eq!(newest_in_family(&list, "haiku").as_deref(), Some("claude-haiku-4-5-20251001"));
+        assert_eq!(newest_in_family(&list, "haiku").as_deref(), Some("claude-haiku-4-5-20251001")); // model-pin-ok: test data
         assert_eq!(newest_in_family(&serde_json::json!({"data": []}), "opus"), None);
         assert_eq!(newest_in_family(&serde_json::json!({"error": "no"}), "opus"), None);
     }
