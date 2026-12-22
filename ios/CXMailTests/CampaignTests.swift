@@ -1,3 +1,4 @@
+import UserNotifications
 import XCTest
 @testable import CXMail
 
@@ -19,7 +20,7 @@ final class CampaignTests: XCTestCase {
      "latest_approval":{"id":3,"campaign_id":"c-1","steps_sha256":"\(String(repeating: "a", count: 64))",
        "list_sha256":"\(String(repeating: "b", count: 64))","account_id":"acct-1","daily_cap":30,
        "min_gap_seconds":90,"max_gap_seconds":180,"window_days":"1,2,3,4,5","window_start_hour":8,
-       "window_end_hour":18,"expires_at":"2026-12-13 10:00:00","approver_surface":"remote",
+       "window_end_hour":18,"expires_at":"2099-12-13 10:00:00","approver_surface":"remote",
        "approval_kind":"full","recipient_count":8,"created_at":"2026-11-29 10:00:00"}}
     """
 
@@ -178,6 +179,34 @@ final class CampaignTests: XCTestCase {
         row.pauseReason = "experiment_review"
         XCTAssertThrowsError(try path())
         XCTAssertThrowsError(try CampaignRoute.standardPath(id: "missing", in: [row]))
+    }
+
+    /// The mini refuses to resume these, so offering Resume would be a dead end.
+    func testLapsedApprovalAsksForApprovalNotResume() throws {
+        var row = try decode(CampaignSummary.self, Self.summaryJSON)
+        for reason in ["approval_expired", "fingerprint_mismatch"] {
+            row.pauseReason = reason
+            XCTAssertEqual(row.reviewMode, .approve, reason)
+            XCTAssertEqual(try CampaignRoute.standardPath(id: row.id, in: [row]), [.campaign(row.id), .review(row.id, .approve)])
+        }
+        // Paused by hand, and the approval ran out while it waited.
+        row.pauseReason = "remote_pause"
+        XCTAssertEqual(row.reviewMode, .resume)
+        row.latestApproval?.expiresAt = "2026-12-01T13:00:00+00:00"
+        XCTAssertEqual(row.reviewMode, .approve)
+        row.status = "sending"
+        XCTAssertNil(row.reviewMode, "Only a paused campaign has lapsed")
+    }
+
+    func testOnlyATapOnACampaignAlertOpensIt() {
+        let id = "cmp_" + String(repeating: "a", count: 32), tap = UNNotificationDefaultActionIdentifier
+        XCTAssertEqual(PushNotifications.campaignAction(identifier: tap, userInfo: ["campaign_id": id]), .openCampaign(id))
+        XCTAssertNil(PushNotifications.campaignAction(identifier: UNNotificationDismissActionIdentifier, userInfo: ["campaign_id": id]))
+        for bad in ["", "cmp_1", id + "\n", id + "/plan", id.uppercased()] {
+            XCTAssertNil(PushNotifications.campaignAction(identifier: tap, userInfo: ["campaign_id": bad]), bad)
+        }
+        XCTAssertNil(PushNotifications.campaignAction(identifier: tap,
+            userInfo: ["campaign_id": id, "account": "a", "folder": "INBOX", "uid": 1]), "An email alert opens its email")
     }
 
     func testDeepLinksAreStrict() {

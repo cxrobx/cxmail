@@ -277,7 +277,8 @@ class NotificationTests(unittest.TestCase):
         with self.mailbox() as c:
             c.executescript('''
                 CREATE TABLE IF NOT EXISTS campaigns(
-                    id TEXT PRIMARY KEY, name TEXT NOT NULL, account_id TEXT NOT NULL);
+                    id TEXT PRIMARY KEY, name TEXT NOT NULL, account_id TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'sending', pause_reason TEXT);
                 CREATE TABLE IF NOT EXISTS campaign_events(
                     id INTEGER PRIMARY KEY AUTOINCREMENT, campaign_id TEXT NOT NULL,
                     event_type TEXT NOT NULL, actor TEXT NOT NULL DEFAULT 'runner',
@@ -287,7 +288,7 @@ class NotificationTests(unittest.TestCase):
 
     def add_campaign(self, cid='c1', name='Q2 Outreach', account='b'):
         with self.mailbox() as c:
-            c.execute('INSERT OR REPLACE INTO campaigns VALUES (?,?,?)', (cid, name, account))
+            c.execute('INSERT OR REPLACE INTO campaigns(id,name,account_id) VALUES (?,?,?)', (cid, name, account))
 
     def add_campaign_event(self, cid='c1', event_type='recipient_replied', detail=None, created_at=None):
         payload = json.dumps(detail or {})
@@ -426,6 +427,110 @@ class NotificationTests(unittest.TestCase):
         with self.worker.connect() as c:
             wm = c.execute('SELECT last_event_id FROM campaign_reply_state WHERE id=1').fetchone()['last_event_id']
         self.assertEqual(wm, ev3)
+
+    CID = 'cmp_' + 'a' * 32
+
+    def pause_campaign(self, cid=CID, reason='approval_expired', actor='runner'):
+        # The same two writes as cxmail-db `pause_in_tx`.
+        with self.mailbox() as c:
+            c.execute("UPDATE campaigns SET status='paused', pause_reason=? WHERE id=?", (reason, cid))
+            c.execute('INSERT INTO campaign_events(campaign_id,event_type,actor,detail_json) VALUES (?,?,?,?)',
+                      (cid, 'campaign_paused', actor, json.dumps({'reason': reason})))
+
+    def approve_campaign(self, cid=CID):
+        with self.mailbox() as c:
+            c.execute("UPDATE campaigns SET status='sending', pause_reason=NULL WHERE id=?", (cid,))
+
+    def campaign_worker(self, **device):
+        self.add_campaign_tables()
+        self.add_campaign(self.CID, 'Spring Launch')
+        self.worker.register(dict(self.device, **device))
+
+    def retry_now(self):
+        with self.worker.connect() as c:
+            c.execute('UPDATE deliveries SET retry_at=0')
+
+    def test_expired_approval_alerts_once_across_ticks_and_restart(self):
+        self.campaign_worker()
+        self.pause_campaign()
+        self.worker.tick()
+        self.assertEqual(self.calls, [], 'a pause from before the first run is never alerted')
+        self.approve_campaign(); self.pause_campaign()
+        self.worker.tick(); self.worker.tick()
+        Notifications(self.mailbox, self.worker.path, self.worker.sender).tick()
+        self.assertEqual(len(self.calls), 1)
+        _, collapse, payload = self.calls[0]
+        self.assertLessEqual(len(collapse), 64)
+        self.assertEqual(payload, {
+            'aps': {'alert': {'title': 'Campaign approval expired',
+                              'body': '\u201cSpring Launch\u201d is paused. Tap to approve it again.'},
+                    'sound': 'default', 'thread-id': 'cxmail-campaigns'},
+            'campaign_id': self.CID})
+        # Approved again, then expired again: a new expiry, a new alert.
+        self.approve_campaign(); self.worker.tick(); self.pause_campaign(); self.worker.tick()
+        self.assertEqual(len(self.calls), 2)
+        self.assertNotEqual(self.calls[1][1], collapse)
+
+    def test_each_campaign_expiring_together_gets_its_own_alert(self):
+        self.campaign_worker()
+        ids = ['cmp_' + str(n) * 32 for n in range(6)]
+        for n, cid in enumerate(ids): self.add_campaign(cid, 'Wave {}'.format(n))
+        self.worker.tick()
+        for cid in ids: self.pause_campaign(cid)
+        self.worker.tick(); self.worker.tick()
+        self.assertEqual([call[2]['campaign_id'] for call in self.calls], ids)
+
+    def test_pauses_by_a_person_an_agent_or_a_stop_rule_never_alert(self):
+        self.campaign_worker(); self.worker.tick()
+        for actor, reason in [('mcp', 'Chris asked to pause'), ('remote', 'remote_pause'), ('desktop', 'manual'),
+                              ('mcp', 'approval_expired'), ('runner', 'bounce_threshold'),
+                              ('runner', 'sender_disabled')]:
+            self.pause_campaign(actor=actor, reason=reason)
+            self.worker.tick()
+        self.assertEqual(self.calls, [])
+        self.pause_campaign(reason='fingerprint_mismatch'); self.worker.tick()
+        self.assertEqual(self.calls[0][2]['aps']['alert']['title'], 'Campaign changed after approval')
+
+    def test_campaign_alert_respects_notification_opt_out_and_reapproval(self):
+        self.campaign_worker(enabled=False); self.worker.tick()
+        self.pause_campaign(); self.worker.tick()
+        self.assertEqual(self.calls, [], 'notifications are off on this phone')
+        self.approve_campaign(); self.worker.tick()
+        self.worker.register(self.device); self.worker.tick()
+        self.assertEqual(self.calls, [], 'already approved again')
+
+    def test_campaign_alert_survives_an_outage_but_not_a_day(self):
+        self.campaign_worker(); self.worker.tick()
+        self.result = ValueError('offline')
+        self.pause_campaign(); self.worker.tick(); self.worker.tick()
+        self.assertEqual(len(self.calls), 1, 'backs off')
+        for result in [(503, ''), (429, '')]:
+            self.result = result; self.retry_now(); self.worker.tick()
+        self.result = (200, ''); self.retry_now(); self.worker.tick()
+        self.retry_now(); self.worker.tick()
+        self.assertEqual(len(self.calls), 4)
+        self.assertEqual(len({call[1] for call in self.calls}), 1, 'one collapse ID replaces any earlier copy')
+        self.approve_campaign(); self.pause_campaign()
+        self.result = ValueError('offline'); self.worker.tick()
+        with self.worker.connect() as c:
+            c.execute('UPDATE campaign_pause_alerts SET created=created-86401')
+        self.result = (200, ''); self.retry_now(); self.worker.tick()
+        self.assertEqual(len(self.calls), 5)
+
+    def test_campaign_alert_waits_for_a_new_token(self):
+        self.campaign_worker(); self.worker.tick()
+        self.result = (410, 'Unregistered')
+        self.pause_campaign(); self.worker.tick()
+        self.result = (200, ''); self.retry_now(); self.worker.tick()
+        self.assertEqual(len(self.calls), 1, 'the dead token is not used again')
+        self.worker.register(dict(self.device, token='cd' * 32)); self.worker.tick()
+        self.assertEqual(self.calls[-1][0]['token'], 'cd' * 32)
+
+    def test_campaign_alert_failure_never_blocks_mail(self):
+        self.campaign_worker(); self.worker.tick()
+        with self.worker.connect() as c: c.execute('DROP TABLE campaign_pause_state')
+        self.pause_campaign(); self.mail(1); self.worker.tick()
+        self.assertEqual([call[2].get('uid') for call in self.calls], [1])
 
     def test_missing_campaign_tables_do_not_crash_tick(self):
         # Default fixture has no campaign tables; tick must succeed silently.

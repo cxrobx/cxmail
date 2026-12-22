@@ -2021,6 +2021,11 @@ class Api(unittest.TestCase):
                 c.commit()
                 self.assertEqual(self.j(change_url), {"progress": True, "campaign_id": cid})
                 self.assertEqual(self.req(approve, reviewed)[0], 409)
+                # An expired approval opens the ordinary screen, where it can be renewed.
+                for reason, code in [("approval_expired", 404), ("fingerprint_mismatch", 404), ("remote_pause", 200)]:
+                    c.execute("UPDATE campaigns SET status='paused',pause_reason=?", (reason,))
+                    c.commit()
+                    self.assertEqual(self.req(change_url)[0], code, reason)
                 c.execute("UPDATE campaigns SET status='completed'")
                 c.commit()
                 self.assertTrue(self.j(change_url)["progress"])

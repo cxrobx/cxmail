@@ -4638,6 +4638,50 @@ mod tests {
         delete_campaign(&conn, &approved, "desktop").unwrap();
     }
 
+    /// The phone's alert (`remote/notifications.py`) reads this exact event, and
+    /// promises it at the expiry itself: outside the sending window, on a weekend.
+    #[test]
+    fn expired_approval_logs_one_runner_pause_outside_the_sending_window() {
+        let mut conn = setup_db();
+        let offset = FixedOffset::west_opt(5 * 3600).unwrap();
+        let c = create_campaign(&conn, sample_create("acc1"), "agent").unwrap();
+        let id = c.summary.id.clone();
+        add_recipients(&conn, &id, &[rec("one@acme.example", "One", "Acme")], "agent").unwrap();
+        let fp = compute_campaign_fingerprints(&conn, &id).unwrap();
+        approve_campaign(&mut conn, &id, &fp.steps_sha256, &fp.list_sha256, "remote").unwrap();
+        // Saturday, 23:00 local.
+        let expiry = offset.with_ymd_and_hms(2027, 1, 23, 23, 0, 0).unwrap().with_timezone(&Utc);
+        conn.execute(
+            "UPDATE campaign_approvals SET expires_at = ?1 WHERE campaign_id = ?2",
+            params![expiry.to_rfc3339(), id],
+        )
+        .unwrap();
+        let pauses = |conn: &Connection| -> Vec<(String, String)> {
+            conn.prepare("SELECT actor, detail_json FROM campaign_events WHERE event_type = 'campaign_paused'")
+                .unwrap()
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap()
+        };
+        claim_next_send(&mut conn, expiry - Duration::seconds(1), offset).unwrap();
+        assert!(pauses(&conn).is_empty());
+        for tick in 0..3 {
+            claim_next_send(&mut conn, expiry + Duration::seconds(tick * 30), offset).unwrap();
+        }
+        assert_eq!(
+            pauses(&conn),
+            vec![("runner".to_string(), r#"{"reason":"approval_expired"}"#.to_string())]
+        );
+        // Resume refuses it and a new approval restarts it, which is what the phone offers.
+        conn.execute("UPDATE campaign_approvals SET expires_at = '2026-01-01T00:00:00+00:00'", [])
+            .unwrap();
+        assert!(resume_campaign(&mut conn, &id, &fp.steps_sha256, &fp.list_sha256, "remote").is_err());
+        approve_campaign(&mut conn, &id, &fp.steps_sha256, &fp.list_sha256, "remote").unwrap();
+        let renewed = get_campaign_summary(&conn, &id).unwrap().unwrap();
+        assert_eq!((renewed.status.as_str(), renewed.pause_reason), ("approved", None));
+    }
+
     #[test]
     fn tamper_triggers_fingerprint_mismatch_before_send() {
         let mut conn = setup_db();

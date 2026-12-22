@@ -24,6 +24,8 @@ enum MailNotificationAction: Equatable {
     case agentNeedsInput(message: MessageRef, sessionURL: URL?)
     case openAgentSession(URL)
     case reviewAgentDraft(String)
+    /// A campaign paused until a person approves it again.
+    case openCampaign(String)
 }
 
 @MainActor @Observable
@@ -238,6 +240,11 @@ final class PushNotifications: NSObject, UNUserNotificationCenterDelegate {
               let uid = info["uid"] as? Int, uid > 0, uid <= Int(UInt32.max) else { return nil }
         return MessageRef(account: account, folder: folder, uid: uid)
     }
+    /// Only a plain tap on an alert about a campaign and no email opens one.
+    nonisolated static func campaignAction(identifier: String, userInfo: [AnyHashable: Any]) -> MailNotificationAction? {
+        guard identifier == UNNotificationDefaultActionIdentifier, messageReference(userInfo) == nil else { return nil }
+        return CampaignPlanLink.validID(userInfo["campaign_id"] as? String).map(MailNotificationAction.openCampaign)
+    }
     nonisolated static func draftID(_ info: [AnyHashable: Any]) -> String? {
         DraftLink.validID(info["draft_id"] as? String)
     }
@@ -311,7 +318,11 @@ final class PushNotifications: NSObject, UNUserNotificationCenterDelegate {
                 completionHandler()
             }
         } else {
-            completionHandler()
+            let action = Self.campaignAction(identifier: response.actionIdentifier, userInfo: content.userInfo)
+            Task { @MainActor in
+                if let action { self.pendingAction = action }
+                completionHandler()
+            }
         }
     }
 }
@@ -371,7 +382,7 @@ struct NotificationSettingsSection: View {
             }.disabled(sender.isEmpty)
             if let error = push.error { Text(error).foregroundStyle(.red) }
         } header: { Text("Smart notifications") } footer: {
-            Text("Alerts show the sender, subject, and a short preview. Lock Screen previews follow your iOS notification settings. Alerts cover trusted senders and mail Luna identifies as important. Press and hold an alert to Reply, or to get a Proposed Reply written in your voice.")
+            Text("Alerts show the sender, subject, and a short preview. Lock Screen previews follow your iOS notification settings. Alerts cover trusted senders, mail Luna identifies as important, and campaigns that need your approval again. Press and hold an alert to Reply, or to get a Proposed Reply written in your voice.")
         }
         if !push.accounts.isEmpty {
             Section {

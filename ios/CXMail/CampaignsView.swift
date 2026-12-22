@@ -390,7 +390,7 @@ struct CampaignDetailView: View {
     }
 
     private func reviewTitle(_ summary: CampaignSummary, _ mode: CampaignReviewMode) -> String {
-        mode == .resume ? "Review & resume" : summary.reapproval ? "Review & re-approve" : "Review & approve"
+        mode == .resume ? "Review & resume" : summary.reapproval || summary.approvalLapsed ? "Review & re-approve" : "Review & approve"
     }
 
     @ViewBuilder private func header(_ summary: CampaignSummary) -> some View {
@@ -828,7 +828,8 @@ struct CampaignReviewView: View {
             let result = try await store.preview(id)
             guard result.campaignId == id else { throw MailError.unexpected }
             if result.reviewSha256 != nil, mode == .approve {
-                guard result.needsReapproval == true, result.status == "paused",
+                // Changed, or its approval ran out: either way it is paused for a new approval.
+                guard result.status == "paused",
                       let samples = result.samples, !samples.isEmpty,
                       samples.allSatisfy({ $0.steps?.count == 2 }) else {
                     throw MailError.server("Check the current campaign status and rendered messages before approving.")

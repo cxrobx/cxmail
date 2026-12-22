@@ -14,8 +14,12 @@ struct CampaignPlanLink: Identifiable {
         } else if raw.hasPrefix("cxmail://campaigns/"), raw.hasSuffix("/plan") {
             id = String(raw.dropFirst("cxmail://campaigns/".count).dropLast("/plan".count))
         } else { return nil }
-        guard id.range(of: #"^cmp_[0-9a-f]{32}\z"#, options: .regularExpression) != nil else { return nil }
-        return Self(campaignID: id)
+        return validID(id).map { Self(campaignID: $0) }
+    }
+
+    static func validID(_ id: String?) -> String? {
+        guard let id, id.range(of: #"^cmp_[0-9a-f]{32}\z"#, options: .regularExpression) != nil else { return nil }
+        return id
     }
 }
 

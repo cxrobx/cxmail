@@ -107,6 +107,9 @@ def review(conn, query, *, changes=False):
         # A previously applied experiment belongs on its progress screen, even
         # after all deliveries finish or the source file has been removed.
         row = conn.execute("SELECT status, needs_reapproval, pause_reason FROM campaigns WHERE id=?", (cid,)).fetchone()
+        if row and row["status"] == "paused" and row["pause_reason"] in ("approval_expired", "fingerprint_mismatch"):
+            # Only a new approval restarts it, and that lives on the ordinary screen.
+            return missing
         if row and tuple(row) != ("paused", 1, "experiment_review"):
             return 200, {"campaign_id": cid, "progress": True}
     try:

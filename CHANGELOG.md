@@ -21,6 +21,7 @@ All notable changes to CXMail are documented here.
 - **Paper-toned light mode on iPhone.** The inbox, reader, chat and composer use a warm paper canvas (#F4F1EC) with lighter cards (#FAF8F4) instead of a near-white.
 
 ### Fixed
+- **Expired campaigns can be approved again from iPhone.** They offered Resume, which the Mac always refuses once an approval has run out. They now open Review & re-approve. Needs iOS build 30.
 - **Every campaign link opens in the iPhone app.** Links for campaigns without a prepared plan stopped at an error. They now open approval, resume or details, and the campaign tools return the right link. Needs iOS build 28.
 - **Campaign replies now alert from hidden mailboxes.** The iPhone alert for campaign replies skipped accounts hidden from the combined inbox, which is how outreach senders are set up. Replies to your campaigns now come through; other mail in those mailboxes stays silent.
 - **Phone draft review failed with "Could not determine client ID from request."** The phone's send helper had been rebuilt without CXMail's Google sign-in client, so it failed the first time it had to renew a Gmail token. The helper now installs only through a script that refuses such a build, `/ship` refreshes it with every app update, and a build without the client says so instead of passing on Google's error.
@@ -32,6 +33,7 @@ All notable changes to CXMail are documented here.
 - **Wide emails cropped on the closed Duo.** Fixed-width HTML now fits the native reader, recalculates after rotation or pane resizing, and preserves the full footer. Responsive emails retain their normal size; email scripts remain disabled and image permissions are unchanged.
 
 ### Added
+- **Your iPhone tells you when a campaign's approval expires.** One alert names the campaign; tap it to review and approve again. It comes once per expiry, about a minute after it, at any hour. Pausing a campaign yourself stays silent. Needs iOS build 30.
 - **Follow through on replies.** Needs You separates requests, conversations waiting for a response and promises you made. Return to the original message, set a reminder or prepare an editable reply.
 - **Review changes before sending.** Check for newer mail, compare draft revisions and recover a saved local copy from Outbox. If delivery is uncertain, review the message before retrying it.
 - **Find supporting mail.** Open the messages behind an answer, search indexed attachments and preview a proposed rule against existing mail.

@@ -27,6 +27,23 @@ AGENT_LEASE = 120
 # outcome retry window is one hour; this adds margin).
 AGENT_RESERVATION_TTL = 2 * 3600
 APNS_COLLAPSE_MAX = 64
+# The runner paused a campaign that only a person can restart. Keep trying to
+# deliver for a day: one missed alert leaves the rest of the campaign unsent.
+CAMPAIGN_ALERT_TTL = 86400
+CAMPAIGN_PAUSE_ALERTS = {
+    'approval_expired': ('Campaign approval expired',
+                         '\u201c{}\u201d is paused. Tap to approve it again.'),
+    'fingerprint_mismatch': ('Campaign changed after approval',
+                             '\u201c{}\u201d is paused. Tap to review and approve it again.'),
+}
+
+
+def campaign_pause_payload(campaign_id, name, reason):
+    title, body = CAMPAIGN_PAUSE_ALERTS[reason]
+    name = ' '.join((name or '').split()).encode('utf-8')[:240].decode('utf-8', errors='ignore')
+    return {'aps': {'alert': {'title': title, 'body': body.format(name or 'Untitled campaign')},
+                    'sound': 'default', 'thread-id': 'cxmail-campaigns'},
+            'campaign_id': campaign_id}
 
 
 def agent_collapse_id(message_key):
@@ -122,6 +139,12 @@ class Notifications:
                     account_id TEXT NOT NULL, thread TEXT NOT NULL, campaign_name TEXT NOT NULL,
                     owns_watch INTEGER NOT NULL, created REAL NOT NULL,
                     PRIMARY KEY(account_id, thread));
+                CREATE TABLE IF NOT EXISTS campaign_pause_state (
+                    id INTEGER PRIMARY KEY CHECK (id = 1),
+                    last_event_id INTEGER NOT NULL);
+                CREATE TABLE IF NOT EXISTS campaign_pause_alerts (
+                    event_id INTEGER PRIMARY KEY, campaign_id TEXT NOT NULL,
+                    reason TEXT NOT NULL, created REAL NOT NULL);
             ''')
         os.chmod(self.path, 0o600)
         # Agent Mode's outcome outbox is optional: created in its own guarded
@@ -351,6 +374,95 @@ class Notifications:
                     c.execute('UPDATE campaign_reply_state SET last_event_id=? WHERE id=1', (new_watermark,))
                 c.commit()
 
+    def import_campaign_pauses(self, c, m):
+        """Queue one alert per runner pause that needs a person to approve again.
+
+        The event ID is the identity: the watermark and the queued alert commit
+        together, so a tick or a restart never queues the same expiry twice.
+        Pauses by Chris or an agent carry another actor and are never read.
+        """
+        tables = {r[0] for r in m.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('campaign_events','campaigns')")}
+        if tables != {'campaign_events', 'campaigns'}:
+            return
+        max_id = m.execute('SELECT coalesce(max(id),0) FROM campaign_events').fetchone()[0]
+        state = c.execute('SELECT last_event_id FROM campaign_pause_state WHERE id=1').fetchone()
+        if state is None:
+            # First run: pauses that already happened are never alerted.
+            with self.lock:
+                c.execute('INSERT OR IGNORE INTO campaign_pause_state VALUES (1,?)', (max_id,))
+                c.commit()
+            return
+        if max_id <= state['last_event_id']:
+            return
+        events = m.execute("""SELECT id, campaign_id, detail_json FROM campaign_events
+            WHERE id>? AND id<=? AND event_type='campaign_paused' AND actor='runner' ORDER BY id""",
+            (state['last_event_id'], max_id)).fetchall()
+        with self.lock:
+            for ev in events:
+                try:
+                    detail = json.loads(ev['detail_json'] or '{}')
+                except ValueError:
+                    continue
+                reason = detail.get('reason') if isinstance(detail, dict) else None
+                if isinstance(reason, str) and reason in CAMPAIGN_PAUSE_ALERTS:
+                    c.execute('INSERT OR IGNORE INTO campaign_pause_alerts VALUES (?,?,?,?)',
+                              (ev['id'], ev['campaign_id'], reason, time.time()))
+            c.execute('UPDATE campaign_pause_state SET last_event_id=? WHERE id=1', (max_id,))
+            c.commit()
+
+    def send_campaign_pauses(self, c, m):
+        """Deliver queued campaign alerts to every device with notifications on.
+
+        A definite answer from Apple is final. No answer, 429 and 5xx retry with
+        backoff until the alert is a day old, under one collapse ID, so a copy
+        that did arrive is replaced rather than repeated.
+        """
+        with self.lock:
+            c.execute('DELETE FROM campaign_pause_alerts WHERE created<?', (time.time() - CAMPAIGN_ALERT_TTL,))
+            c.commit()
+        for alert in c.execute('SELECT * FROM campaign_pause_alerts ORDER BY event_id').fetchall():
+            key = 'cp-' + hashlib.sha256('campaign-pause:{}:{}'.format(
+                alert['event_id'], alert['campaign_id']).encode()).hexdigest()[:40]
+            for device in c.execute('SELECT id FROM devices WHERE enabled=1').fetchall():
+                with self.lock:
+                    d = c.execute('SELECT * FROM devices WHERE id=? AND enabled=1', (device['id'],)).fetchone()
+                    if d is None:
+                        continue
+                    old = c.execute('SELECT * FROM deliveries WHERE device=? AND message=?',
+                                    (d['id'], key)).fetchone()
+                    if old and (old['state'] != 'retry' or old['retry_at'] > time.time()):
+                        continue
+                    # Already approved again, stopped or deleted: nothing left to ask for.
+                    live = m.execute("SELECT name FROM campaigns WHERE id=? AND status='paused' AND pause_reason=?",
+                                     (alert['campaign_id'], alert['reason'])).fetchone()
+                    if live is None:
+                        c.execute('DELETE FROM campaign_pause_alerts WHERE event_id=?', (alert['event_id'],))
+                        c.commit()
+                        break
+                    attempts = old['attempts'] + 1 if old else 1
+                    # Persist before the network call, with a lease for a crash.
+                    c.execute('INSERT OR REPLACE INTO deliveries VALUES (?,?,?,?,?,?)',
+                              (d['id'], key, 'retry', attempts, time.time() + AGENT_LEASE, time.time()))
+                    c.commit()
+                    try:
+                        status, reason = self.sender(d, key, campaign_pause_payload(
+                            alert['campaign_id'], live['name'], alert['reason']))
+                    except (OSError, ValueError, subprocess.TimeoutExpired):
+                        status, reason = 0, 'helper'
+                    state = 'sent' if status == 200 else 'rejected'
+                    if status in (0, 429) or status >= 500:
+                        state = 'retry'
+                    if status == 410 or reason in ('BadDeviceToken', 'DeviceTokenNotForTopic', 'Unregistered'):
+                        c.execute('UPDATE devices SET enabled=0 WHERE id=?', (d['id'],))
+                        # The alert waits: the phone's next registration delivers it.
+                        state = 'retry'
+                    c.execute('UPDATE deliveries SET state=?,retry_at=?,updated=? WHERE device=? AND message=?',
+                              (state, time.time() + min(900, 30 * 2 ** min(attempts, 5)), time.time(), d['id'], key))
+                    c.commit()
+                    if status == 0:
+                        return  # Offline: don't spend a timeout on every queued alert.
+
     def tick(self):
         if not self.configured() and self.sender == self.send:
             return
@@ -358,6 +470,13 @@ class Notifications:
         # pass: a broken or locked Agent Mode costs one wait, not one per message.
         self._agent_bypass = False
         with self.connect() as c, self.mailbox() as m:
+            try:
+                self.import_campaign_pauses(c, m)
+                self.send_campaign_pauses(c, m)
+            except sqlite3.Error:
+                c.rollback()
+                import sys
+                sys.stderr.write('CXMail campaign pause alerts unavailable; mail notifications continue\n')
             self.import_campaign_replies(c, m)
             self.expire_agent_reservations(c)
             classifications = 0

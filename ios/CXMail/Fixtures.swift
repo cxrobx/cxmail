@@ -479,6 +479,8 @@ extension Fixtures {
         "cmp_retired": ["name": "Open house invitations (first draft)", "status": "stopped", "needs_reapproval": false,
                         "counts": ["total_recipients": 40, "eligible": 38, "pending": 38, "excluded": 2]],
     ]
+    /// Its approval ran out with people still waiting. Added when its link or alert opens.
+    static let expiredCampaign = "cmp_" + String(repeating: "8", count: 32)
     static var campaignOrder = ["cmp_open_house", "cmp_partners", "cmp_newsletter", "cmp_workshop", "cmp_retired"]
 
     static func campaignSummary(_ id: String) -> [String: Any] {
@@ -509,7 +511,7 @@ extension Fixtures {
                         : Date().addingTimeInterval(240)) as Any,
                 "latest_approval": approved ? ["id": 1, "campaign_id": id, "steps_sha256": stepsDigest, "list_sha256": listDigest,
                     "account_id": "outreach", "daily_cap": 30, "min_gap_seconds": 90, "max_gap_seconds": 180, "window_days": "1,2,3,4,5",
-                    "window_start_hour": 8, "window_end_hour": 18, "expires_at": "2026-12-08 09:00:00", "approver_surface": "remote",
+                    "window_start_hour": 8, "window_end_hour": 18, "expires_at": ISO8601DateFormatter().string(from: Date().addingTimeInterval(c["pause_reason"] as? String == "approval_expired" ? -3_600 : 10 * 86_400)), "approver_surface": "remote",
                     "approval_kind": "full", "recipient_count": counts["eligible"] ?? 0, "created_at": "2026-11-24 16:00:00"] as [String: Any] as Any : NSNull() as Any]
     }
 
@@ -608,6 +610,15 @@ extension Fixtures {
                 if !campaignOrder.contains(id) { campaignOrder.append(id) }
                 throw MailError.noCampaignPlan
             }
+            if id == expiredCampaign {
+                if campaigns[id] == nil {
+                    campaigns[id] = ["name": "Winter workshop invites", "status": "paused", "pause_reason": "approval_expired",
+                                     "needs_reapproval": false,
+                                     "counts": ["total_recipients": 80, "eligible": 76, "pending": 61, "active": 15, "excluded": 4, "sends_sent": 15]]
+                    campaignOrder.append(id)
+                }
+                throw MailError.noCampaignPlan
+            }
             if appliedPlans.contains(id) { return ["campaign_id": id, "progress": true] as [String: Any] }
             var plan = try campaignResponse("/api/campaign-plan", q: q, body: nil) as! [String: Any]
             plan["continuing"] = 2
@@ -671,8 +682,9 @@ extension Fixtures {
             guard body?["steps_sha256"] as? String == stepsDigest, body?["list_sha256"] as? String == listDigest
             else { throw MailError.campaignChanged }
             if stagedPlans.contains(id), body?["review_sha256"] as? String != stagedVersion { throw MailError.campaignChanged }
-            campaignApprovals += 1
             let resume = path.hasSuffix("/resume")
+            if resume, campaigns[id]?["pause_reason"] as? String == "approval_expired" { throw MailError.campaignChanged }
+            campaignApprovals += 1
             campaigns[id]?["status"] = resume ? "sending" : "approved"
             campaigns[id]?["needs_reapproval"] = false
             campaigns[id]?["pause_reason"] = nil

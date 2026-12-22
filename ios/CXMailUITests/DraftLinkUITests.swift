@@ -110,6 +110,29 @@ final class DraftLinkUITests: XCTestCase {
         XCTAssertFalse(app.buttons["approveCampaign"].exists)
     }
 
+    /// Tapping the expiry alert lands on approval, never a Resume the mini refuses.
+    func testExpiredCampaignAlertOpensReapproval() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--uitesting", "--reset", "--notification-campaign"]
+        app.launch()
+        let approve = app.buttons["approveCampaign"]
+        XCTAssertTrue(approve.waitForExistence(timeout: 15))
+        XCTAssertTrue(app.navigationBars["Review & approve"].exists)
+        XCTAssertTrue(app.staticTexts["Winter workshop invites"].waitForExistence(timeout: 10))
+        let enabled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true"), object: approve)
+        XCTAssertEqual(XCTWaiter.wait(for: [enabled], timeout: 10), .completed)
+        let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        shot.name = "Expired campaign review"; shot.lifetime = .keepAlways; add(shot)
+        XCTAssertFalse(app.buttons["confirmApproveCampaign"].exists, "Opening it approves nothing")
+        approve.tap()
+        let confirm = app.buttons.matching(identifier: "confirmApproveCampaign").firstMatch
+        XCTAssertTrue(confirm.waitForExistence(timeout: 5)); confirm.tap()
+        XCTAssertTrue(app.staticTexts["Approved"].firstMatch.waitForExistence(timeout: 10))
+        let done = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        done.name = "Expired campaign approved"; done.lifetime = .keepAlways; add(done)
+    }
+
     func testColdCampaignHandoffAndWarmUniversalLink() throws {
         continueAfterFailure = false
         let app = XCUIApplication()

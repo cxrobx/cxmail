@@ -69,6 +69,12 @@ struct RootView: View {
                 let ref = MessageRef(account: "work", folder: "INBOX", uid: 10)
                 if args.contains("--notification-reply") { PushNotifications.shared.pendingAction = .reply(ref) }
                 if args.contains("--notification-proposed-reply") { PushNotifications.shared.pendingAction = .proposedReply(ref) }
+                // ...for tapping an expired campaign's alert.
+                if args.contains("--notification-campaign") {
+                    PushNotifications.shared.pendingAction = PushNotifications.campaignAction(
+                        identifier: UNNotificationDefaultActionIdentifier,
+                        userInfo: ["campaign_id": Fixtures.expiredCampaign])
+                }
                 // ...and for pressing and holding the app icon.
                 if args.contains("--quick-action-message") { QuickActionRouter.shared.pending = .message(ref) }
                 if args.contains("--quick-action-needs-you") { QuickActionRouter.shared.pending = .needsYou }
@@ -199,6 +205,11 @@ struct RootView: View {
             Task { await store.openValidatedSessionURL(sessionURL) }
         case .reviewAgentDraft(let draftId):
             store.openDraft(id: draftId)
+        case .openCampaign(let id):
+            // The same route as the campaign's https link.
+            guard !campaigns.mutating else { return }
+            store.showNeedsSettings = false
+            openPlan(CampaignPlanLink(campaignID: id))
         }
     }
 

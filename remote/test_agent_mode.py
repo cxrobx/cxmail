@@ -33,7 +33,7 @@ from agent_mode import (
     risk_verdict,
     sender_authenticated,
 )
-from notifications import Notifications
+from notifications import Notifications, campaign_pause_payload
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 FIXTURES = os.path.join(HERE, '..', 'specs', 'fixtures', 'agent-mode-validation.json')
@@ -1821,12 +1821,22 @@ func draft(_ id: String) -> String {
     let out = p.forDelivery()
     return out.draftID.map { "\($0)|\(out.draftUID ?? 0)" } ?? "-"
 }
+func campaign(_ json: String) -> String {
+    guard let p = try? JSONDecoder().decode(Payload.self, from: Data(json.utf8)), p.deliverable,
+          let sent = try? JSONSerialization.jsonObject(with: JSONEncoder().encode(p.forDelivery())) as? [String: Any]
+    else { return "-" }
+    return (sent["campaign_id"] as? String ?? "none") + "|" + sent.keys.sorted().joined(separator: ",")
+}
 while let line = readLine() {
     let parts = line.split(separator: " ", maxSplits: 1).map(String.init)
     let value = parts[1].replacingOccurrences(of: "\\n", with: "\n")
+    if parts[0] == "campaign" { print(campaign(parts[1])); continue }
     print(parts[0] == "draft" ? draft(value) : link(value, agent: parts[0] == "agent"))
 }
 """
+        cid = 'cmp_' + 'a' * 32
+        payload = campaign_pause_payload(cid, 'Spring Launch', 'approval_expired')
+        mail = {'account': 'a', 'folder': 'INBOX', 'uid': 1}
         with tempfile.TemporaryDirectory() as d:
             src, exe = os.path.join(d, 'h.swift'), os.path.join(d, 'h')
             with open(src, 'w', encoding='utf-8') as f:
@@ -1847,6 +1857,12 @@ while let line = readLine() {
                 ('draft', '0f8fad5b-d9cb-469f-a165-70867728950e', '0f8fad5b-d9cb-469f-a165-70867728950e|4'),
                 ('draft', '0F8FAD5B-D9CB-469F-A165-70867728950E', '-'),
                 ('draft', '0f8fad5b-d9cb-469f-a165-70867728950e\\n', '-'),
+                # A campaign alert carries its campaign alone; mail alerts are unchanged.
+                ('campaign', json.dumps(payload), cid + '|aps,campaign_id'),
+                ('campaign', json.dumps(dict(payload, campaign_id='cmp_x')), '-'),
+                ('campaign', json.dumps(dict(payload, campaign_id=cid + '\n')), '-'),
+                ('campaign', json.dumps({'aps': payload['aps']}), '-'),
+                ('campaign', json.dumps(dict(payload, **mail)), 'none|account,aps,folder,uid'),
             ]
             stdin = ''.join('{} {}\n'.format(k, u) for k, u, _ in cases)
             out = subprocess.run([exe], input=stdin, text=True, capture_output=True, check=True, timeout=30)

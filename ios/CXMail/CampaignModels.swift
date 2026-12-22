@@ -111,9 +111,17 @@ struct CampaignSummary: Decodable, Hashable, Identifiable, CampaignLimits {
     }
     var needsApproval: Bool { reapproval || (status == "draft" && (stepCount ?? 0) > 0 && tally.eligible > 0) }
     var needsAttention: Bool { needsApproval || pausedByStopRule }
-    /// Approve when a draft or changed; resume when an approved campaign was paused.
+    /// Paused, and its approval no longer covers it. The mini refuses to resume
+    /// this one: only a new approval restarts it.
+    var approvalLapsed: Bool {
+        guard status == "paused" else { return false }
+        if pauseReason == "approval_expired" || pauseReason == "fingerprint_mismatch" { return true }
+        guard let expiry = CampaignFormat.date(latestApproval?.expiresAt) else { return false }
+        return expiry <= .now
+    }
+    /// Approve when a draft, changed or lapsed; resume when an approved campaign was paused.
     var reviewMode: CampaignReviewMode? {
-        if status == "draft" || reapproval { return .approve }
+        if status == "draft" || reapproval || approvalLapsed { return .approve }
         if status == "paused" { return .resume }
         return nil
     }
@@ -352,7 +360,7 @@ enum CampaignRoute: Hashable {
         guard summary.pauseReason != "experiment_review" else { throw MailError.noCampaignPlan }
         var path: [CampaignRoute] = [.campaign(id)]
         if let mode = summary.reviewMode, !summary.isFinished,
-           mode == .resume || summary.needsApproval {
+           mode == .resume || summary.needsApproval || summary.approvalLapsed {
             path.append(.review(id, mode))
         }
         return path

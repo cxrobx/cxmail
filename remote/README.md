@@ -369,6 +369,20 @@ mail out of the combined inbox. Other mail there stays silent. An unsubscribe
 later unread inbox reply in that thread alerts too; campaign-created watches
 expire after 30 days without removing user-created Notify Me watches.
 
+**Campaign approval expiry**: when the runner pauses a campaign because its
+approval ran out (`approval_expired`), or because it changed after approval
+(`fingerprint_mismatch`), every phone with notifications on gets one alert that
+names it. Tapping opens the campaign for a new approval, the same place as
+`https://<link host>/campaigns/<id>`. The worker reads `campaign_paused` events
+with `actor='runner'`, so a pause by a person, an agent or a stop rule is silent.
+It keeps its own event watermark (`campaign_pause_state`), starting at the newest
+event on first run, and queues alerts in `campaign_pause_alerts`. Each event
+alerts once per device. If Apple can't be reached it retries for a day under one
+collapse ID, and it drops the alert if the campaign is approved again first.
+The runner checks expiry on every 30-second tick, before the sending window, so
+the alert follows the expiry by about a minute at any hour, on any day. The mini
+must be awake; CXMail's window needn't be open.
+
 Trusted addresses notify without inference. Other mail reuses current Luna
 Decisions `v2` verdicts or invokes `remote notification-verdict` on the signed
 helper for a cached plain-text body. It uses the existing Rust triage gate

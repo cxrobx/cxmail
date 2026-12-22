@@ -11,13 +11,16 @@ struct Payload: Codable {
         var category: String?
         enum CodingKeys: String, CodingKey { case alert, sound, category; case threadID = "thread-id" }
     }
-    var aps: APS; let account: String; let folder: String; let uid: Int
+    var aps: APS
+    /// An email alert names its message; a campaign alert names its campaign instead.
+    let account: String?; let folder: String?; let uid: Int?
     var agentRunID: String?
     var agentStatus: String?
     var sessionURL: String?
     var draftFolder: String?
     var draftUID: Int?
     var draftID: String?
+    var campaignID: String?
 
     enum CodingKeys: String, CodingKey {
         case aps, account, folder, uid
@@ -27,6 +30,7 @@ struct Payload: Codable {
         case draftFolder = "draft_folder"
         case draftUID = "draft_uid"
         case draftID = "draft_id"
+        case campaignID = "campaign_id"
     }
 
     private static let allowedCategories: Set<String> = [
@@ -65,9 +69,24 @@ struct Payload: Codable {
         return raw
     }
 
+    private var refersToMail: Bool {
+        guard let account, let folder, let uid else { return false }
+        return !account.isEmpty && !folder.isEmpty && uid > 0 && uid <= Int(UInt32.max)
+    }
+
+    /// The campaign a tap opens. An alert is about one thing, so never beside an email.
+    var campaign: String? {
+        guard account == nil, folder == nil, uid == nil, let campaignID,
+              campaignID.range(of: "^cmp_[0-9a-f]{32}\\z", options: .regularExpression) != nil else { return nil }
+        return campaignID
+    }
+
+    /// An alert must open something: a complete email reference or a valid campaign.
+    var deliverable: Bool { (account != nil && folder != nil && uid != nil) || campaign != nil }
+
     func forDelivery() -> Payload {
         var payload = self
-        let refersToMail = !account.isEmpty && !folder.isEmpty && uid > 0 && uid <= Int(UInt32.max)
+        payload.campaignID = campaign
         if let requested = aps.category, Self.allowedCategories.contains(requested) {
             payload.aps.category = requested
         } else {
@@ -103,6 +122,7 @@ Task {
         guard ["development", "production"].contains(input.environment),
               input.token.range(of: "^[0-9a-f]{32,512}\\z", options: .regularExpression) != nil,
               // APNs rejects a collapse id over 64 bytes (BadCollapseId).
+              input.payload.deliverable,
               !input.collapse.isEmpty, input.collapse.utf8.count <= 64 else { exit(1) }
         let key = try P256.Signing.PrivateKey(pemRepresentation: String(contentsOfFile: config.keyPath, encoding: .utf8))
         let header = b64(try JSONSerialization.data(withJSONObject: ["alg": "ES256", "kid": config.keyID]))
@@ -116,7 +136,9 @@ Task {
         request.setValue("app.cxmail.remote", forHTTPHeaderField: "apns-topic")
         request.setValue("alert", forHTTPHeaderField: "apns-push-type")
         request.setValue("10", forHTTPHeaderField: "apns-priority")
-        request.setValue(String(Int(Date().timeIntervalSince1970) + 3600), forHTTPHeaderField: "apns-expiration")
+        // A phone that is off for the morning should still learn its campaign stopped.
+        let lifetime = input.payload.campaign == nil ? 3600 : 86_400
+        request.setValue(String(Int(Date().timeIntervalSince1970) + lifetime), forHTTPHeaderField: "apns-expiration")
         request.setValue(input.collapse, forHTTPHeaderField: "apns-collapse-id")
         request.httpBody = try JSONEncoder().encode(input.payload.forDelivery())
         let (data, response) = try await URLSession.shared.data(for: request)

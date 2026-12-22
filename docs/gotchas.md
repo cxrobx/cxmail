@@ -1446,6 +1446,20 @@ Pinned by `parser::tests::mobile_draft_edit_keeps_formatting`, `prose_with_image
 
 Pattern: `crates/cxmail-email/src/email/parser.rs` (`editable_draft_html`, `replace_draft_prose`), `ios/CXMail/RichText.swift`, `ios/CXMail/RichTextEditor.swift`.
 
+### 72. A lapsed campaign can only be approved again, never resumed
+
+**Symptom:** A campaign paused as `approval_expired` offered "Review & resume" on the iPhone. The mini refused every attempt ("approval has expired; re-approve the campaign to continue"), and the app showed the refusal as "this campaign changed", so nothing on the phone could restart it. Found on 2026-12-22 while adding the expiry push, before any alert had led there.
+
+**Why:** Expiry pauses the campaign without setting `needs_reapproval`, and the phone chose Approve or Resume from that flag alone. `resume_campaign` also refuses `fingerprint_mismatch` pauses, and hand-paused campaigns whose approval has run out since.
+
+**Guards:**
+- iOS `CampaignSummary.approvalLapsed` covers all three and makes `reviewMode` `.approve`. The desktop checks `pause_reason` for `approval_expired`.
+- `/api/campaign-change` answers "no plan" for a lapsed experiment, so the link opens the ordinary approval screen, not progress.
+- The phone alert (`remote/notifications.py` `import_campaign_pauses`) is keyed on the event `pause_in_tx` writes: `campaign_paused`, `actor='runner'`, `{"reason": ...}`. Renaming any of these silences it without an error.
+- The APNs helper accepts either a complete email reference or a `campaign_id`. Rebuild `cxmail-apns` whenever `remote/apns.swift` changes, or the worker's payload is refused.
+
+Pinned by `expired_approval_logs_one_runner_pause_outside_the_sending_window` (cxmail-db), the campaign alert tests in `remote/test_notifications.py`, `ApnsHelperLinks`, and iOS `testLapsedApprovalAsksForApprovalNotResume` / `testExpiredCampaignAlertOpensReapproval`.
+
 ## Lifecycle Management
 
 - **SUPERSEDED**: When a gotcha is resolved, mark it: `## #N: [Title] ~~SUPERSEDED~~`
