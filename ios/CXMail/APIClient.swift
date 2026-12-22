@@ -51,6 +51,8 @@ final class APIClient {
               var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false) else { throw MailError.configuration }
         components.path = path
         components.queryItems = query.isEmpty ? nil : query
+        // URLComponents leaves "+" bare, and the mini reads a bare "+" as a space.
+        components.percentEncodedQuery = components.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
         guard let url = components.url else { throw MailError.configuration }
         var request = URLRequest(url: url)
         // The mini's preview/send subprocess can run for 120s; MCP calls for 90s.

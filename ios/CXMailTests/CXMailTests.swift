@@ -264,6 +264,15 @@ final class CXMailTests: XCTestCase {
             XCTAssertNil(MessageLink.parse(try XCTUnwrap(URL(string: bad), bad)), bad)
         }
     }
+    func testAPlusInALinkReachesTheMiniAsAPlus() throws {
+        let link = try XCTUnwrap(MessageLink.parse(messageURL))
+        let url = try XCTUnwrap(api().request("/api/message-link", query: link.query).url)
+        let sent = try XCTUnwrap(URLComponents(url: url, resolvingAgainstBaseURL: false))
+        let raw = try XCTUnwrap(sent.percentEncodedQuery)
+        XCTAssertFalse(raw.contains("+"), raw)
+        XCTAssertTrue(raw.contains("id=plan%2Bnotes"), raw); XCTAssertTrue(raw.contains("account=me%2Btag"), raw)
+        XCTAssertEqual(sent.queryItems, link.query)
+    }
     func testMessageLinkKeepsAnOpenComposerOnThisIPhoneAndOpensTheEmail() async throws {
         let store = MailStore(api: api(), cache: cache())
         store.newDraft()
