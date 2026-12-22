@@ -220,6 +220,14 @@ Selection, composer and chat state sit above layout changes.
 bash scripts/verify.sh <compact-duo-simulator-udid> <ipad-simulator-udid>
 ```
 
+Each suite is built once, then tested in batches of about 5 to 8 minutes. Every
+batch queues again in the xcodebuild guard, so other work can use the simulator
+slot in between. A profile still gets one log and one merged result bundle. New
+compact tests run automatically. Add new wide tests to
+`simulator-policy.json`. When a batch is reported as too long, move tests in
+`scripts/simulator_batches.py`. Set `CXMAIL_UNSPLIT=1` to run each suite in one go.
+Test the script itself with `/usr/bin/python3 -m unittest discover -s scripts/tests`.
+
 The compact suite covers reading rendered HTML, reply recovery after relaunch,
 compose/review/confirmed-send, stale-draft refusal, Chat permission denial,
 search, empty and offline states, rotation, and a fictional fixed-width email’s
