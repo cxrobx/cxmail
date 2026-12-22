@@ -71,6 +71,23 @@ final class CXMailUITests: XCTestCase {
         XCTAssertTrue(app.alerts.staticTexts["Opened a thread in T3 on the mini."].waitForExistence(timeout: 8))
     }
 
+    func testCopyIDFromTheInboxMenuConfirmsAndClears() {
+        XCUIDevice.shared.orientation = .portrait
+        launch()
+        let row = app.buttons["message-10"]
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        row.coordinate(withNormalizedOffset: CGVector(dx: 0.60, dy: 0.65)).press(forDuration: 1)
+        let action = app.buttons["Copy ID"].firstMatch
+        XCTAssertTrue(action.waitForExistence(timeout: 5))
+        capture("Copy ID in the message menu")
+        action.tap()
+        let copied = app.descendants(matching: .any)["copiedID"].firstMatch
+        XCTAssertTrue(copied.waitForExistence(timeout: 5))
+        capture("Copied an email ID")
+        XCTAssertTrue(copied.waitForNonExistence(timeout: 8), "The confirmation clears itself")
+        XCTAssertEqual(app.alerts.count, 0)
+    }
+
     func testNotificationProposedReplyFillsTheReplyComposer() {
         XCUIDevice.shared.orientation = .portrait
         launch(["--notification-proposed-reply"])

@@ -203,6 +203,7 @@ struct ReaderView: View {
                 Button(message.read ? "Mark unread" : "Mark read", systemImage: "envelope.badge") { Task { if await store.action(message.read ? "unread" : "read", message) { self.message?.read.toggle() } } }
                 Button("Move to…", systemImage: "folder") { move = true }
                 Button("Open in Session", systemImage: "arrow.up.forward.app") { store.requestSession(for: ref) }
+                Button("Copy ID", systemImage: "number") { Task { await store.copyID(of: ref) } }
                 Button("Move to Trash", systemImage: "trash", role: .destructive) { trash = true }
             } label: { Image(systemName: "ellipsis").frame(maxWidth: .infinity, minHeight: 44) }.accessibilityLabel("Message actions")
         }.buttonStyle(.plain).labelStyle(.iconOnly).font(.title3).foregroundStyle(Color.accentColor).padding(.horizontal, 8).padding(.vertical, 4)
@@ -296,6 +297,7 @@ struct MailActions: View {
             Button("Open in Session", systemImage: "arrow.up.forward.app") {
                 store.requestSession(for: message.ref)
             }
+            Button("Copy ID", systemImage: "number") { Task { await store.copyID(of: message.ref) } }
             Button("Run Agent Mode", systemImage: "sparkles") {
                 Task { await store.runAgentMode(for: message.ref) }
             }

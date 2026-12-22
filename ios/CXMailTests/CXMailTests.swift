@@ -177,6 +177,35 @@ final class CXMailTests: XCTestCase {
         XCTAssertNil(store.pendingDraftLink)
         XCTAssertEqual(Fixtures.sent, beforeSent)
     }
+    /// A tapped link may sync mail in on the mini. Revision checks, which also
+    /// run just before a send, must stay a plain lookup.
+    func testOnlyATappedLinkAsksTheMiniToFetch() async throws {
+        let store = MailStore(api: api(), cache: cache())
+        store.receiveDraftLink(URL(string: "cxmail://draft/\(linkID)")!)
+        await store.resolvePendingDraftLink()
+        XCTAssertEqual(Fixtures.lastLinkQuery, ["id": linkID, "fetch": "1"])
+        store.receiveMessageLink(try XCTUnwrap(MessageLink.parse(messageURL)))
+        await store.resolvePendingMessageLink()
+        XCTAssertEqual(Fixtures.lastLinkQuery["fetch"], "1")
+        XCTAssertEqual(Fixtures.lastLinkQuery["kind"], "message")
+        // The mini gives up after about 28 seconds; the phone has to wait longer.
+        XCTAssertGreaterThan(APIClient.timeout(for: "/api/draft-link"), 40)
+        XCTAssertGreaterThan(APIClient.timeout(for: "/api/message-link"), 40)
+    }
+    func testCopyIDPutsTheMinisLineOnTheClipboard() async {
+        let store = MailStore(api: api(), cache: cache())
+        let ref = MessageRef(account: "work", folder: "INBOX", uid: 10)
+        await store.copyID(of: ref)
+        XCTAssertEqual(UIPasteboard.general.string, "cx-7k3qf2a · Jordan Lee: “A good place to pick this up”")
+        XCTAssertEqual(store.copiedID, "cx-7k3qf2a"); XCTAssertNil(store.mutationFeedback)
+        // No ID: the clipboard keeps what it had, and the reason shows.
+        Fixtures.emailIDUnavailable = true
+        defer { Fixtures.emailIDUnavailable = false }
+        UIPasteboard.general.string = "mine"
+        await store.copyID(of: ref)
+        XCTAssertEqual(UIPasteboard.general.string, "mine")
+        XCTAssertNil(store.copiedID); XCTAssertEqual(store.mutationFeedback?.contains("has no ID"), true)
+    }
     func testReceivingTheSameLinkStartsAFreshResolutionRequest() {
         let store = MailStore(api: api(), cache: cache())
         let url = URL(string: "cxmail://draft/\(linkID)")!

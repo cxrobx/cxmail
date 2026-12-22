@@ -4,7 +4,10 @@ import UIKit
 
 /// Fiction-only, in-process transport. UI tests can never touch a real mailbox.
 @MainActor enum Fixtures {
-    static var draftLinkDelay: Duration = .zero
+    static var draftLinkDelay: Duration = ProcessInfo.processInfo.arguments.contains("--slow-draft-link") ? .seconds(8) : .zero
+    static var emailIDUnavailable = false
+    /// What the last tapped link asked the mini for.
+    static var lastLinkQuery: [String: String] = [:]
     static var draftLinkUnavailable = false
     static var draftLinkUID = 20
     static var messageLinkUnavailable = false
@@ -217,7 +220,11 @@ import UIKit
                 "uncited": false
             ]
         case "/api/folders": result = [["name": "Archive", "label": "Archive", "type": "archive"], ["name": "Projects", "label": "Projects", "type": "other"]]
+        case "/api/email-id":
+            if emailIDUnavailable { throw MailError.server("This one has no ID. Only sent and received email has one.") }
+            result = ["code": "cx-7k3qf2a", "text": "cx-7k3qf2a · Jordan Lee: “A good place to pick this up”"]
         case "/api/message-link":
+            lastLinkQuery = q
             if ProcessInfo.processInfo.arguments.contains("--message-link-unavailable") || messageLinkUnavailable { throw URLError(.notConnectedToInternet) }
             result = MessageRef(account: "work", folder: "INBOX", uid: q["kind"] == "thread" ? 11 : 10).payload
         case "/api/draft-status", "/api/draft-link":
@@ -231,6 +238,7 @@ import UIKit
                 if supersededDrafts.contains(ref) { throw MailError.draftUnavailable }
                 if path == "/api/draft-status" { result = ref.payload; break }
             }
+            if q["uid"] == nil { lastLinkQuery = q }
             if draftLinkUnavailable || args.contains("--draft-link-unavailable") { throw URLError(.notConnectedToInternet) }
             var uid = draftLinkUID
             if args.contains("--newer-revision") {

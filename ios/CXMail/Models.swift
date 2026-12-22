@@ -33,6 +33,12 @@ struct MessageRef: Codable, Hashable, Identifiable {
     var payload: [String: Any] { ["account": account, "folder": folder, "uid": uid] }
 }
 
+/// `/api/email-id`: the short ID, and the whole line Copy ID puts on the clipboard.
+struct EmailID: Codable, Hashable {
+    var code: String
+    var text: String
+}
+
 struct SenderAuthentication: Codable, Hashable {
     var status: String
     var domain: String?

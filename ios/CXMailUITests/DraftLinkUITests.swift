@@ -113,6 +113,17 @@ final class DraftLinkUITests: XCTestCase {
         app.buttons["dismissMessageLink"].tap()
         XCTAssertTrue(app.buttons["retryMessageLink"].waitForNonExistence(timeout: 5))
     }
+    func testASlowDraftLinkSaysItIsFetchingAndCanBeCancelled() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--uitesting", "--reset", "--slow-draft-link", "--draft-link", "cxmail://draft/\(id)"]
+        app.launch()
+        XCTAssertTrue(app.staticTexts["Fetching draft…"].waitForExistence(timeout: 15))
+        let shot = XCTAttachment(screenshot: app.screenshot()); shot.name = "Fetching a linked draft"; shot.lifetime = .keepAlways; add(shot)
+        app.buttons["cancelLink"].tap()
+        XCTAssertTrue(app.staticTexts["Fetching draft…"].waitForNonExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["sendReviewedDraft"].waitForExistence(timeout: 8), "A cancelled link must not open later")
+        XCTAssertFalse(app.buttons["retryDraftLink"].exists)
+    }
     func testOfflineLinkOffersRetryAndDismissal() {
         let app = XCUIApplication()
         app.launchArguments = ["--uitesting", "--reset", "--draft-link-unavailable", "--draft-link", "cxmail://draft/\(id)"]

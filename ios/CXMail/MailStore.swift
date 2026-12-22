@@ -93,6 +93,8 @@ final class MailStore {
     var lastMailboxRefresh: Date? { snapshot.listDates?[listKey] }
     var notice: String?
     var mutationFeedback: String?
+    /// The code Copy ID just put on the clipboard, while its confirmation shows.
+    var copiedID: String?
     private(set) var deferredActions: [DeferredMailAction] = []
     private var committingActions = Set<String>()
     private var undoTask: Task<Void, Never>?
@@ -173,6 +175,19 @@ final class MailStore {
         rows = snapshot.lists[listKey] ?? []
         expandedAccountFoldersKey = Self.accountFolderStorageKey(fixture: api.fixture)
         expandedAccountFolders = Set(UserDefaults.standard.stringArray(forKey: expandedAccountFoldersKey) ?? [])
+    }
+    /// Copy ID: `cx-7k3qf2a · Dana: “Subject here”`, for pasting into any agent
+    /// session. The mini builds the whole line. The code is derived there and the
+    /// sender and subject are cleaned there, so nothing is added on the phone.
+    func copyID(of ref: MessageRef) async {
+        do {
+            let id: EmailID = try await api.get("/api/email-id", query: ref.query)
+            UIPasteboard.general.string = id.text
+            mutationFeedback = nil; copiedID = id.code
+        } catch {
+            guard !Self.isCancellation(error) else { return }
+            copiedID = nil; mutationFeedback = "Couldn’t copy the ID. \(friendly(error))"
+        }
     }
     func requestSession(for ref: MessageRef) {
         sessionPrompt = ""
@@ -313,7 +328,8 @@ final class MailStore {
         let selection = selected; let currentTab = tab; let currentAccount = account
         do {
             // Look the draft up first, so a failed lookup leaves the open window alone.
-            let ref: MessageRef = try await api.get("/api/draft-link", query: [.init(name: "id", value: id)])
+            // `fetch`: if the mini lacks it, it syncs that mail in before answering.
+            let ref: MessageRef = try await api.get("/api/draft-link", query: [.init(name: "id", value: id), .init(name: "fetch", value: "1")])
             guard token == draftLinkGeneration, pendingDraftLink == id, !Task.isCancelled else { return }
             guard selected == selection, tab == currentTab, account == currentAccount else {
                 draftLinkError = "Your selection changed. Try again when you’re ready to open the linked draft."
@@ -356,7 +372,7 @@ final class MailStore {
         let selection = selected; let currentTab = tab; let currentAccount = account
         do {
             // Look the email up first, so a failed lookup leaves the open window alone.
-            let ref: MessageRef = try await api.get("/api/message-link", query: link.query)
+            let ref: MessageRef = try await api.get("/api/message-link", query: link.query + [.init(name: "fetch", value: "1")])
             guard token == messageLinkGeneration, pendingMessageLink == link, !Task.isCancelled else { return }
             guard selected == selection, tab == currentTab, account == currentAccount else {
                 messageLinkError = "Your selection changed. Try again when you’re ready to open the linked email."

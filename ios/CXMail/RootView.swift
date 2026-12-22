@@ -33,7 +33,7 @@ struct RootView: View {
         .environment(campaigns)
         .environment(proposals)
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            if !store.deferredActions.isEmpty || store.mutationFeedback != nil || store.needsUndo != nil {
+            if !store.deferredActions.isEmpty || store.mutationFeedback != nil || store.copiedID != nil || store.needsUndo != nil {
                 MailActionFeedback(store: store)
             }
         }
@@ -47,7 +47,7 @@ struct RootView: View {
             }
             if store.pendingDraftLink != nil {
                 VStack(alignment: .leading, spacing: 8) {
-                    if store.resolvingDraftLink { ProgressView("Opening linked draft…") }
+                    if store.resolvingDraftLink { LinkProgress(noun: "draft") { store.dismissDraftLink() } }
                     else {
                         Text(store.draftLinkError ?? "A linked draft is ready to open.").font(.subheadline)
                         HStack {
@@ -59,7 +59,7 @@ struct RootView: View {
             }
             if store.pendingMessageLink != nil {
                 VStack(alignment: .leading, spacing: 8) {
-                    if store.resolvingMessageLink { ProgressView("Opening linked email…") }
+                    if store.resolvingMessageLink { LinkProgress(noun: "email") { store.dismissMessageLink() } }
                     else {
                         Text(store.messageLinkError ?? "A linked email is ready to open.").font(.subheadline)
                         HStack {
