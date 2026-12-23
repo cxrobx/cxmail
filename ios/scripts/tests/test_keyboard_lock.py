@@ -22,12 +22,12 @@ class KeyboardLockTests(unittest.TestCase):
 
     def test_concurrent_restores(self):
         matrix = (SCRIPTS/"verify.sh").read_text().split("xcodegen generate\n")[1].split("/usr/bin/python3 ../remote")[0]
-        matrix = 'set -euo pipefail\nCOMPACT=a WIDE=b OUT=out\n' + matrix
+        matrix = 'set -euo pipefail\nDUO=a OUT=out\n' + matrix
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             (root/"scripts").symlink_to(SCRIPTS)
             for name,body in [("defaults",'if [[ $1 == read ]]; then cat pref; else echo "$5" >pref; fi'),
-                              ("xcodebuild",'echo "$PPID" >>events; echo "Test Case \'-[A.B testC]\' passed (0.001 seconds)."')]:
+                              ("xcodebuild",'echo "$PPID" >>events; sleep 0.2; echo "$PPID" >>events; echo "Test Case \'-[A.B testC]\' passed (0.001 seconds)."')]:
                 stub=root/name
                 stub.write_text("#!/bin/bash\n"+body+"\n")
                 stub.chmod(0o700)

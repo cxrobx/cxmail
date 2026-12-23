@@ -1,19 +1,18 @@
 #!/usr/bin/env python3
-"""Split verify.sh's simulator suites into batches that each queue separately.
+"""Split verify.sh's simulator suite into batches that each queue separately.
 
-  plan [--unsplit] PROFILE        one batch per line: name, then xcodebuild filters (tabs)
-  quick PROFILE TEST...           the same for a quick check: unit tests and the named UI tests
+  plan [--unsplit]                one batch per line: name, then xcodebuild filters (tabs)
+  quick TEST...                   the same for a quick check: unit tests and the named UI tests
   covered FILE                    exit 1 if sending, sign-in or storage code has no full pass in FILE
-  passed FILE                     record that the full suites passed with this code
+  passed FILE                     record that the full suite passed with this code
   check LOG OFFSET NAME FILTERS   summarize one batch's log; exit 1 if no test ran
 
-The batches always add up to the unsplit selection. Compact's last batch is
-"everything else", so a new test runs without being listed here. Wide's last batch
-is the rest of the allowlist in simulator-policy.json.
+The batches always add up to the unsplit selection. "rest" is everything not named in another
+batch, so a new test runs without being listed here.
 
-A quick check goes on the phone before the full suites finish (Chris, 2026-12-22). Code
-that sends mail, signs in or stores data still needs the full suites first, so `covered`
-compares it with the versions that passed them.
+A quick check goes on the phone before the full suite finishes (Chris, 2026-12-22). Code
+that sends mail, signs in or stores data still needs the full suite first, so `covered`
+compares it with the versions that passed it.
 """
 import hashlib
 import json
@@ -21,44 +20,36 @@ from pathlib import Path
 import re
 import sys
 
-UI = 'CXMailUITests/CXMailUITests/'
 CAMPAIGNS = 'CXMailUITests/CampaignsUITests'
-DRAFT_LINKS = 'CXMailUITests/DraftLinkUITests'
-# Wide-window tests that compact must not run.
-COMPACT_SKIPS = [
-    UI + 'testSearchKeyboardInActualWideWindow',
-    UI + 'testWideSearchKeepsKeyboardAndTypedQuery',
-    UI + 'testExactOpenDuoViewport',
-    UI + 'testPortraitInboxDrawer',
-    UI + 'testDockChatResizeAndPopOut',
-    CAMPAIGNS + '/testCampaignsSplitInOpenDuoWindow',
-    CAMPAIGNS + '/testDeleteInOpenDuoWindowClearsDetail',
-]
+PROPOSALS = 'CXMailUITests/SendProposalsUITests'
 TARGET_SECONDS = 150
 LONG_SECONDS = 180
 
 
-def timings(profile):
-    # Successful Dec 22 runs, with newer measurements taking precedence.
-    return json.loads(Path(__file__).with_name('simulator_timings.json').read_text())[profile]
+def ui_tests():
+    """Every UI test as target/class/name."""
+    tests = []
+    for path in sorted((Path(__file__).resolve().parents[1]/'CXMailUITests').glob('*.swift')):
+        kind = None
+        for line in path.read_text().splitlines():
+            kind = (re.search(r'class (\w+): XCTestCase', line) or [None, kind])[1]
+            found = re.match(r'\s*(?:@MainActor )?func (test\w+)\(', line)
+            if found:
+                tests.append('/'.join(['CXMailUITests', kind, found[1]]))
+    return tests
 
 
-def estimate(name, history):
-    # A class selector stays intact to keep automatically covering new methods.
-    return sum(t for key, t in history.items() if key == name or key.startswith(name + '/')) or 25
+def timings():
+    # Seconds per test, from successful runs.
+    return json.loads(Path(__file__).with_name('simulator_timings.json').read_text())
 
 
 def groups(names, history):
-    """Keep related tests together. Never split one XCTest or a whole-class allowlist entry."""
-    # On the headless iPad the docking and search cases sometimes spend
-    # minutes waiting for animation notifications. Let other tests finish first.
-    outliers = [UI + 'testSearchKeyboardInActualWideWindow', UI + 'testDockChatResizeAndPopOut']
+    """Fill batches in order. Never split one test."""
     batches = []
     elapsed = 0
     for name in names:
-        if name in outliers:
-            continue
-        seconds = estimate(name, history)
+        seconds = history.get(name, 25)
         if not batches or elapsed + seconds > TARGET_SECONDS:
             batches.append([])
             elapsed = 0
@@ -66,36 +57,10 @@ def groups(names, history):
         elapsed += seconds
     # A separate start for a handful of seconds usually costs more than the tests.
     if len(batches) > 1 and elapsed < 30 and elapsed + sum(
-            estimate(n, history) for n in batches[-2]) <= LONG_SECONDS:
+            history.get(n, 25) for n in batches[-2]) <= LONG_SECONDS:
         tail = batches.pop()
         batches[-1].extend(tail)
-    yield from batches
-    for name in outliers:
-        if name in names:
-            yield [name]
-
-
-def timed_plan(profile):
-    history = timings(profile)
-    if profile == 'wide':
-        # A class on the allowlist must remain a class. A fixed method list
-        # would silently omit future additions to that class.
-        allowed = wide_allowlist()
-        items = sorted(allowed, key=lambda n: (n.count('/'), n))
-        return [('wide-%02d' % i, only(batch))
-                for i, batch in enumerate(groups(items, history), 1)]
-    proposals = 'CXMailUITests/SendProposalsUITests'
-    items = [n for n in sorted(history) if n not in COMPACT_SKIPS and not n.startswith(proposals + '/')]
-    items.sort(key=lambda n: not n.startswith(CAMPAIGNS + '/'))
-    batches = list(groups(items, history))
-    # Unit tests, future tests and the final group run via one catch-all.
-    # Never mix -only-testing and -skip-testing in the same command.
-    plan = [('proposals', only([proposals]))]
-    taken = [proposals]
-    for i, batch in enumerate(batches[:-1]):
-        plan.append(('campaigns' if i == 0 else 'compact-%02d' % (i+1), only(batch)))
-        taken.extend(batch)
-    return plan + [('rest', skip(COMPACT_SKIPS + taken))]
+    return batches
 
 
 # Code a quick check must not cover on its own. A new file counts too if it does any of SENSITIVE.
@@ -103,11 +68,6 @@ def timed_plan(profile):
 SENSITIVE_FILES = re.compile(r'(APIClient|AgentMode|ChatStore|Composer|Campaign|SendProposal|ScheduledSends|Mail(Store|Cache)|Models|Draft|'
                              r'Push|Photo|RichText|CXMailApp).*[.]swift$|[.]entitlements$')
 SENSITIVE = re.compile(r'\b(URLRequest|URLSession|FileManager|SecItem\w*|ASWebAuthentication\w*)\b')
-
-
-def wide_allowlist():
-    policy = json.loads((Path(__file__).resolve().parents[1] / 'simulator-policy.json').read_text())
-    return policy['profiles']['wide']['only_testing']
 
 
 def only(names):
@@ -118,34 +78,29 @@ def skip(names):
     return ['-skip-testing:' + name for name in names]
 
 
-def plan(profile, unsplit=False):
-    if profile == 'compact':
-        if unsplit:
-            return [('all', skip(COMPACT_SKIPS))]
-        return timed_plan(profile)
-    if profile != 'wide':
-        raise SystemExit('Unknown profile: ' + profile)
+def plan(unsplit=False):
     if unsplit:
-        return [('all', only(wide_allowlist()))]
-    return timed_plan(profile)
+        return [('all', [])]
+    history = timings()
+    items = [n for n in sorted(history) if not n.startswith(PROPOSALS + '/')]
+    items.sort(key=lambda n: not n.startswith(CAMPAIGNS + '/'))
+    batches = [('proposals', only([PROPOSALS]))]
+    taken = [PROPOSALS]
+    # Unit tests, future tests and the final group run via one catch-all.
+    # Never mix -only-testing and -skip-testing in the same command.
+    for i, batch in enumerate(groups(items, history)[:-1]):
+        batches.append(('campaigns' if i == 0 else 'mail-%02d' % i, only(batch)))
+        taken.extend(batch)
+    return batches + [('rest', skip(taken))]
 
 
-def quick_plan(profile, wanted):
-    """Unit tests and the named UI tests on compact. Wide runs only the tests that need it."""
-    tests, kind = {}, None
-    for path in sorted((Path(__file__).resolve().parents[1]/'CXMailUITests').glob('*.swift')):
-        for line in path.read_text().splitlines():
-            kind = (re.search(r'class (\w+): XCTestCase', line) or [None, kind])[1]
-            found = re.match(r'\s*(?:@MainActor )?func (test\w+)\(', line)
-            if found:
-                tests[found[1]] = '/'.join(['CXMailUITests', kind, found[1]])
+def quick_plan(wanted):
+    """Unit tests and the named UI tests."""
+    tests = {name.rsplit('/', 1)[1]: name for name in ui_tests()}
     unknown = [name for name in wanted if name not in tests]
     if unknown or not wanted:
         raise SystemExit('Name the UI tests for the screens that changed. Not found: ' + (', '.join(unknown) or 'none given'))
-    names = [tests[name] for name in wanted if (tests[name] in COMPACT_SKIPS) == (profile == 'wide')]
-    if profile == 'compact':
-        return [('quick', only(['CXMailTests'] + names))]
-    return [('quick', only(names))] if names else []
+    return [('quick', only(['CXMailTests'] + [tests[name] for name in wanted]))]
 
 
 def sensitive_digest(app=None):
@@ -196,18 +151,18 @@ def check(log, offset, name, filters):
             missing = True
             print('  {} did not run. Check for a rename, removal or interrupted batch.'.format(wanted))
     if name != 'all' and seconds > LONG_SECONDS:
-        print('  warning: {} is over {}s; check scripts/simulator_timings.json and any indivisible selections'.format(
+        print('  warning: {} is over {}s; check scripts/simulator_timings.json and any long test'.format(
             name, LONG_SECONDS))
     return int(missing and name != 'all')
 
 
 def main(args):
     if args[:1] == ['plan']:
-        for name, filters in plan(args[-1], '--unsplit' in args):
+        for name, filters in plan('--unsplit' in args):
             print('\t'.join([name] + filters))
         return 0
-    if args[:1] == ['quick'] and len(args) >= 2:
-        for name, filters in quick_plan(args[1], args[2:]):
+    if args[:1] == ['quick']:
+        for name, filters in quick_plan(args[1:]):
             print('\t'.join([name] + filters))
         return 0
     if args[:1] == ['covered'] and len(args) == 2:

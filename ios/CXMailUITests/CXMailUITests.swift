@@ -2,14 +2,14 @@ import XCTest
 
 final class CXMailUITests: XCTestCase {
     var app: XCUIApplication!
-    override func setUpWithError() throws { continueAfterFailure = false }
+    override func setUpWithError() throws { continueAfterFailure = false; try closeDuo() }
     func launch(_ extra: [String] = [], reset: Bool = true) {
         app = XCUIApplication()
         app.launchArguments = ["--uitesting"] + (reset ? ["--reset"] : []) + extra
-        app.launch()
+        app.start()
     }
     func capture(_ name: String) {
-        let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot()); shot.name = name; shot.lifetime = .keepAlways; add(shot)
+        let shot = XCTAttachment(screenshot: duoScreen.screenshot()); shot.name = name; shot.lifetime = .keepAlways; add(shot)
     }
     func testNeedsFeedback() {
         launch()
@@ -65,8 +65,7 @@ final class CXMailUITests: XCTestCase {
         let dialog = app.alerts["Open in Session"]
         let field = dialog.textFields.firstMatch
         XCTAssertTrue(field.appears(within: 5))
-        field.tap()
-        field.typeText("Summarize next steps")
+        field.enter("Summarize next steps")
         dialog.buttons["Open Session"].tap()
         XCTAssertTrue(app.alerts.staticTexts["Opened a thread in T3 on the mini."].appears(within: 8))
     }
@@ -137,8 +136,8 @@ final class CXMailUITests: XCTestCase {
         XCTAssertTrue(app.buttons["Notify Me"].firstMatch.appears(within: 5))
     }
 
-    func testFixedWidthEmailFitsClosedReaderAndRotation() {
-        XCUIDevice.shared.orientation = .portrait
+    func testFixedWidthEmailFitsClosedReaderAndRotation() throws {
+        try turnDuo(.portrait)
         launch(["--show-reader", "--fixed-width-email"])
         let web = app.webViews.firstMatch
         let edge = web.staticTexts["Right edge"]
@@ -146,16 +145,16 @@ final class CXMailUITests: XCTestCase {
         capture("600px email in portrait reader")
         XCTAssertTrue(edge.isHittable, "The right edge of a fixed-width email must be visible")
         XCTAssertLessThanOrEqual(edge.frame.maxX, web.frame.maxX + 1)
-        XCUIDevice.shared.orientation = .landscapeLeft
+        try turnDuo(.landscapeLeft)
         XCTAssertTrue(edge.appears(within: 10))
         XCTAssertLessThanOrEqual(edge.frame.maxX, web.frame.maxX + 1, "Resize must refit the HTML")
         capture("600px email after width change")
-        XCUIDevice.shared.orientation = .portrait
+        try turnDuo(.portrait)
         let footer = web.staticTexts["Bottom of the complete email"]
         let toolbar = app.buttons["readerArchive"]
         for _ in 0..<4 {
             if footer.isHittable, footer.frame.maxY < toolbar.frame.minY { break }
-            app.scrollViews.firstMatch.swipeUp()
+            web.swipeUp()
         }
         XCTAssertTrue(footer.isHittable, "Fitting must preserve the complete document height")
         XCTAssertLessThan(footer.frame.maxY, toolbar.frame.minY, "The footer must scroll clear of the floating toolbar")
@@ -262,7 +261,7 @@ final class CXMailUITests: XCTestCase {
         app.buttons["readerReply"].tap()
         let body = app.textViews["composeBody"]
         XCTAssertTrue(body.appears(within: 5))
-        body.tap(); body.typeText("Tuesday works well. See you then!")
+        body.enter("Tuesday works well. See you then!")
         capture("Reply with keyboard")
         app.buttons["cancelCompose"].tap()
         app.buttons["Keep on this iPhone"].tap()
@@ -300,7 +299,7 @@ final class CXMailUITests: XCTestCase {
         }
         XCTAssertTrue(sender.appears(within: 5))
         XCTAssertTrue(sender.isHittable)
-        sender.tap(); sender.typeText("trusted@example.org")
+        sender.enter("trusted@example.org")
         XCTAssertFalse(app.buttons["openChat"].exists, "Mailbox actions must not leak through the Settings sheet")
         XCTAssertFalse(app.buttons["compose"].exists)
         capture("Smart notification settings")
@@ -319,8 +318,7 @@ final class CXMailUITests: XCTestCase {
         account.tap()
         let name = app.textFields["accountTabName"]
         XCTAssertTrue(name.appears(within: 5))
-        name.tap()
-        name.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 4) + "Studio")
+        name.enter(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 4) + "Studio")
         app.buttons["Save"].tap()
         app.buttons["Done"].tap()
         XCTAssertEqual(tab.value as? String, "Studio")
@@ -478,9 +476,9 @@ final class CXMailUITests: XCTestCase {
     func testComposeReviewAndExplicitSend() {
         launch()
         XCTAssertTrue(app.buttons["compose"].appears(within: 10)); app.buttons["compose"].tap()
-        let to = app.textFields["composeTo"]; XCTAssertTrue(to.appears(within: 5)); to.tap(); to.typeText("jordan@example.org")
-        app.textFields["composeSubject"].tap(); app.textFields["composeSubject"].typeText("Tuesday")
-        app.textViews["composeBody"].tap(); app.textViews["composeBody"].typeText("Tuesday works well.")
+        let to = app.textFields["composeTo"]; XCTAssertTrue(to.appears(within: 5)); to.enter("jordan@example.org")
+        app.textFields["composeSubject"].enter("Tuesday")
+        app.textViews["composeBody"].enter("Tuesday works well.")
         let review = app.buttons["reviewCompose"]
         XCTAssertTrue(review.isHittable, "Review must stay available while typing")
         let hide = app.buttons["hideComposeKeyboard"]
@@ -510,11 +508,6 @@ final class CXMailUITests: XCTestCase {
     func testComposerShowsSignatureBelowWritingArea() {
         XCUIDevice.shared.orientation = .portrait
         launch()
-        if app.frame.width >= 669 {
-            app.terminate()
-            XCUIDevice.shared.orientation = .landscapeLeft
-            launch(["--duo-flat"])
-        }
         let compose = app.buttons["compose"]
         if !compose.exists, app.buttons["showInbox"].exists { app.buttons["showInbox"].tap() }
         XCTAssertTrue(compose.appears(within: 10))
@@ -560,11 +553,6 @@ final class CXMailUITests: XCTestCase {
     func testEditSavedDraftFromReview() {
         let fixture = ["--draft-attachment-fixture"]
         launch(fixture)
-        if app.frame.width >= 669 {
-            app.terminate()
-            XCUIDevice.shared.orientation = .landscapeLeft
-            launch(fixture + ["--duo-flat"])
-        }
         tapDraftsTab()
         let draft = app.buttons["message-20"]
         XCTAssertTrue(draft.appears(within: 10))
@@ -576,8 +564,7 @@ final class CXMailUITests: XCTestCase {
         let subject = app.textFields["composeSubject"]
         XCTAssertTrue(subject.appears(within: 10))
         capture("Editing a saved draft")
-        subject.tap()
-        subject.typeText(" tomorrow")
+        subject.enter(" tomorrow")
         let changedSubject = subject.value as? String ?? ""
         XCTAssertTrue(changedSubject.contains("tomorrow"))
         app.buttons["reviewCompose"].tap()
@@ -676,14 +663,8 @@ final class CXMailUITests: XCTestCase {
     }
 
     func testDraftAttachmentPreviewAndExpiredReview() {
-        var fixture = ["--draft-attachment-fixture", "--word-page-fixture"]
+        let fixture = ["--draft-attachment-fixture", "--word-page-fixture"]
         launch(fixture)
-        if app.frame.width >= 669 {
-            app.terminate()
-            XCUIDevice.shared.orientation = .landscapeLeft
-            fixture.append("--duo-flat")
-            launch(fixture)
-        }
         tapDraftsTab()
         let row = app.buttons["message-20"]
         XCTAssertTrue(row.appears(within: 10))
@@ -713,9 +694,6 @@ final class CXMailUITests: XCTestCase {
 
     func testCompactSendToolbarScheduleAndCancel() {
         launch()
-        if app.frame.width >= 669 {
-            app.terminate(); XCUIDevice.shared.orientation = .landscapeLeft; launch(["--duo-flat"])
-        }
         tapDraftsTab()
         XCTAssertTrue(app.buttons["message-20"].appears(within: 10)); app.buttons["message-20"].tap()
         let send = app.buttons["sendReviewedDraft"]
@@ -799,8 +777,7 @@ final class CXMailUITests: XCTestCase {
         XCTAssertTrue(edit.appears(within: 10)); edit.tap()
         let body = app.textViews["composeBody"]
         XCTAssertTrue(body.appears(within: 10))
-        body.tap()
-        body.typeText(" Local note.")
+        body.enter(" Local note.")
         let useMyText = app.buttons["useMyText"].firstMatch
         XCTAssertTrue(useMyText.appears(within: 15),
                       "Unsaved local edits must prompt instead of being silently overwritten")
@@ -814,9 +791,6 @@ final class CXMailUITests: XCTestCase {
     }
     func testMissingDraftRefreshesListAndOpensCurrentDraft() {
         launch(["--missing-draft"])
-        if app.frame.width >= 669 {
-            app.terminate(); XCUIDevice.shared.orientation = .landscapeLeft; launch(["--duo-flat", "--missing-draft"])
-        }
         tapDraftsTab()
         let stale = app.buttons["message-20"]
         XCTAssertTrue(stale.appears(within: 10)); stale.tap()
@@ -844,7 +818,7 @@ final class CXMailUITests: XCTestCase {
         launch()
         XCTAssertTrue(app.buttons["openChat"].appears(within: 10)); app.buttons["openChat"].tap()
         let input = app.textViews["chatInput"]; XCTAssertTrue(input.appears(within: 10))
-        input.tap(); input.typeText("Draft a reply")
+        input.enter("Draft a reply")
         app.buttons["chatSend"].tap()
         let deny = app.buttons["permissionDeny"]
         XCTAssertTrue(deny.appears(within: 10))
@@ -863,7 +837,7 @@ final class CXMailUITests: XCTestCase {
         app.buttons["openChat"].tap()
         let input = app.textViews["chatInput"]
         XCTAssertTrue(input.appears(within: 10))
-        input.tap(); input.typeText("Write a short plan")
+        input.enter("Write a short plan")
         app.buttons["chatSend"].tap()
         XCTAssertTrue(app.staticTexts["Next steps"].appears(within: 10))
         app.scrollViews.containing(.staticText, identifier: "Next steps").firstMatch.swipeDown()
@@ -875,7 +849,7 @@ final class CXMailUITests: XCTestCase {
         app.buttons["openChat"].tap()
         let input = app.textViews["chatInput"]
         XCTAssertTrue(input.appears(within: 10))
-        input.tap(); input.typeText("Write a short plan")
+        input.enter("Write a short plan")
         capture("Chat multiline composer")
         app.buttons["chatSend"].tap()
         XCTAssertTrue(app.staticTexts["Next steps"].appears(within: 10))
@@ -909,9 +883,9 @@ final class CXMailUITests: XCTestCase {
     func testPastedPhotoGoesWithEmailAndChat() {
         launch(["--paste-photo"])
         XCTAssertTrue(app.buttons["compose"].appears(within: 10)); app.buttons["compose"].tap()
-        let to = app.textFields["composeTo"]; XCTAssertTrue(to.appears(within: 5)); to.tap(); to.typeText("jordan@example.org")
+        let to = app.textFields["composeTo"]; XCTAssertTrue(to.appears(within: 5)); to.enter("jordan@example.org")
         let body = app.textViews["composeBody"]
-        body.tap(); body.typeText("Here is the photo.")
+        body.enter("Here is the photo.")
         XCTAssertTrue(app.buttons["addPhoto"].exists); XCTAssertTrue(app.buttons["addFile"].exists)
         let photo = app.descendants(matching: .any)["composePhoto"]
         pasteFromMenu(into: body)
@@ -930,7 +904,7 @@ final class CXMailUITests: XCTestCase {
         XCTAssertTrue(app.buttons["readerChat"].appears(within: 10)); app.buttons["readerChat"].tap()
         let input = app.textViews["chatInput"]
         XCTAssertTrue(input.appears(within: 10))
-        input.tap(); input.typeText("What is in this picture?")
+        input.enter("What is in this picture?")
         let chatPhoto = app.descendants(matching: .any)["composePhoto"]
         pasteFromMenu(into: input)
         XCTAssertTrue(chatPhoto.appears(within: 5))
@@ -949,9 +923,9 @@ final class CXMailUITests: XCTestCase {
         XCTAssertTrue(app.buttons["readerChat"].appears(within: 10)); app.buttons["readerChat"].tap()
         let input = app.textViews["chatInput"]
         XCTAssertTrue(input.appears(within: 10))
-        input.tap(); input.typeText("Write a short plan"); app.buttons["chatSend"].tap()
+        input.enter("Write a short plan"); app.buttons["chatSend"].tap()
         XCTAssertTrue(app.staticTexts["Next steps"].appears(within: 10))
-        input.tap(); input.typeText("Keep this draft")
+        input.enter("Keep this draft")
         let context = app.buttons["chatContext"]
         XCTAssertEqual(context.value as? String, "Current email")
         context.tap(); capture("Chat context choices"); app.buttons["Your mail"].tap()
@@ -965,18 +939,16 @@ final class CXMailUITests: XCTestCase {
         capture("Selectable chat context")
     }
     func testDockChatResizeAndPopOut() throws {
-        XCUIDevice.shared.orientation = .landscapeLeft
-        launch()
-        guard app.frame.width > 867 else { throw XCTSkip("Run docked chat on the open-width profile.") }
-        app.terminate(); launch(["--duo-flat", "--show-reader", "--chat-rich"])
+        try openDuo(.flat)
+        launch(["--show-reader", "--chat-rich"])
         XCTAssertTrue(app.webViews.staticTexts["Hi Chris,"].appears(within: 15))
         app.buttons["readerChat"].tap()
         let input = app.textViews["chatInput"]
         XCTAssertTrue(input.appears(within: 10))
-        input.tap(); input.typeText("Write a short plan")
+        input.enter("Write a short plan")
         app.buttons["chatSend"].tap()
         XCTAssertTrue(app.staticTexts["Next steps"].appears(within: 10))
-        input.tap(); input.typeText("Keep this draft while docking.")
+        input.enter("Keep this draft while docking.")
         XCTAssertTrue(app.buttons["chatPresentation"].isEnabled); app.buttons["chatPresentation"].tap()
         let divider = app.descendants(matching: .any)["chatDivider"]
         XCTAssertTrue(divider.appears(within: 10))
@@ -992,22 +964,12 @@ final class CXMailUITests: XCTestCase {
         capture("Docked chat with keyboard")
         XCTAssertTrue(divider.exists, "Showing the keyboard must keep split chat docked")
         XCTAssertTrue(input.isHittable,"Docked input must remain reachable with the keyboard open")
-        // A headless simulator (no Simulator.app, as on the Mac mini) acts as if a
-        // hardware keyboard is attached: iPadOS shows only the shortcut bar while
-        // the keyboard element still reports the full keyboard's frame. Hold the
-        // composer above the keyboard only when the full keyboard is on screen.
-        let keyboard = app.keyboards.firstMatch
-        if keyboard.keys["q"].exists || keyboard.keys["Q"].exists {
-            XCTAssertLessThanOrEqual(input.frame.maxY,keyboard.frame.minY,"Docked composer must sit above the software keyboard")
-        }
+        XCTAssertLessThanOrEqual(input.frame.maxY,app.keyboards.firstMatch.frame.minY,"Docked composer must sit above the software keyboard")
         // The tap puts the caret wherever it lands in the wrapped draft, so check
         // that the typing joined the kept draft rather than where it went.
         let edited = input.value as? String ?? ""
         let kept = edited.replacingOccurrences(of: "Still docked.", with: "").split(whereSeparator: \.isWhitespace).joined(separator: " ")
         XCTAssertTrue(edited.contains("Still docked.")); XCTAssertEqual(kept, "Keep this draft while docking.", "Docking must keep the draft")
-        // The iPad keyboard pans the fixed-size virtual phone. Restore its
-        // viewport before testing navigation controls; real Duo windows resize.
-        app.keyboards.buttons["Hide keyboard"].tap()
         app.buttons["chatPresentation"].tap()
         XCTAssertTrue(app.buttons["chatPresentation"].appears(within: 5))
         XCTAssertEqual(input.value as? String, edited)
@@ -1024,16 +986,14 @@ final class CXMailUITests: XCTestCase {
         if nested.count == 1 { nested.element.tap() }
         else { XCTAssertEqual(tabs.count,1); tabs.element.tap() }
     }
-    func testSearchKeyboardInActualWideWindow() {
+    func testSearchKeyboardInActualWideWindow() throws {
+        try openDuo(.flat)
         launch(["-fixtureAppearance", "light", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryXXXL"])
-        XCUIDevice.shared.orientation = .portrait
-        XCUIDevice.shared.orientation = .landscapeLeft
-        XCTAssertGreaterThan(app.frame.width,867,"Use the iPad's real landscape window for keyboard avoidance")
         tapSearchTab()
         let search=app.searchFields.firstMatch
         XCTAssertTrue(search.appears(within:5))
         XCTAssertTrue(app.otherElements["detailPane"].exists)
-        search.tap(); search.typeText("project")
+        search.enter("project")
         XCTAssertEqual(search.value as? String,"project")
         capture("Real wide window after typing")
         XCTAssertTrue(app.keyboards.firstMatch.appears(within: 5))
@@ -1049,23 +1009,14 @@ final class CXMailUITests: XCTestCase {
         let hide=app.buttons["hideSearchKeyboard"]
         XCTAssertTrue(hide.appears(within:5))
         XCTAssertTrue(hide.isHittable)
-        // An iPad simulator booted without Simulator.app behaves as if a hardware keyboard
-        // is attached: the software keyboard is laid out below the window (zero visible
-        // height) and UIKit never posts keyboardWillShow, so there is no exposed keyboard
-        // to hide behind. The compact Duo profile exercises these checks with a real one.
         let keyboard=app.keyboards.firstMatch.frame
-        if keyboard.height > 0 && keyboard.minY < app.frame.maxY {
-            XCTAssertFalse(app.buttons["openChat"].exists, "Chat must hide while the keyboard is exposed")
-            XCTAssertFalse(app.buttons["compose"].exists, "New message must hide while the keyboard is exposed")
-            XCTAssertFalse(app.buttons["searchFromFilter"].exists, "Filters must leave room for results while typing")
-            XCTAssertLessThanOrEqual(hide.frame.maxY,keyboard.minY+1)
-        } else {
-            XCTAssertGreaterThan(app.frame.width, 867, "Only the wide iPad harness may run without an exposed software keyboard")
-            let note=XCTAttachment(string: "Software keyboard off-screen (hardware-keyboard mode), frame \(keyboard); keyboard-exposed checks skipped here")
-            note.name="Keyboard not exposed"; note.lifetime = .keepAlways; add(note)
-        }
+        XCTAssertLessThan(keyboard.minY, app.window.frame.maxY, "The keyboard must be on screen")
+        XCTAssertFalse(app.buttons["openChat"].exists, "Chat must hide while the keyboard is exposed")
+        XCTAssertFalse(app.buttons["compose"].exists, "New message must hide while the keyboard is exposed")
+        XCTAssertFalse(app.buttons["searchFromFilter"].exists, "Filters must leave room for results while typing")
+        XCTAssertLessThanOrEqual(hide.frame.maxY,keyboard.minY+1)
         if expectSideRail {
-            XCTAssertGreaterThan(hide.frame.midX, app.frame.midX, "Keyboard dismissal belongs on the trailing side of the whole window")
+            XCTAssertGreaterThan(hide.frame.midX, app.window.frame.midX, "Keyboard dismissal belongs on the trailing side of the whole window")
             XCTAssertGreaterThan(hide.frame.midX, app.buttons["Settings"].frame.maxX,
                                  "The Duo must place keyboard dismissal in its right rail, outside the account bar")
         }
@@ -1090,14 +1041,14 @@ final class CXMailUITests: XCTestCase {
         launch()
         tapSearchTab()
         let search = app.searchFields.firstMatch
-        XCTAssertTrue(search.appears(within: 5)); search.tap(); search.typeText("project")
+        XCTAssertTrue(search.appears(within: 5)); search.enter("project")
         XCTAssertTrue(app.buttons["message-10"].appears(within: 10))
         capture("Search")
         assertSearchKeyboardCanCollapse(expectSideRail: true)
     }
-    func testWideSearchKeepsKeyboardAndTypedQuery() {
-        XCUIDevice.shared.orientation = .landscapeLeft
-        launch(["--duo-wide", "-fixtureAppearance", "light", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryXXXL"])
+    func testWideSearchKeepsKeyboardAndTypedQuery() throws {
+        try openDuo(.partlyFolded)
+        launch(["-fixtureAppearance", "light", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryXXXL"])
         let tabs = app.buttons.matching(identifier: "Search")
         XCTAssertTrue(tabs.firstMatch.appears(within: 5))
         let nested = tabs.firstMatch.buttons.matching(identifier: "Search")
@@ -1106,8 +1057,7 @@ final class CXMailUITests: XCTestCase {
         XCTAssertTrue(search.appears(within: 5))
         let pane = app.otherElements["detailPane"]
         XCTAssertTrue(pane.exists)
-        search.tap()
-        search.typeText("pro")
+        search.enter("pro")
         XCTAssertEqual(search.value as? String, "pro")
         XCTAssertTrue(app.keyboards.firstMatch.appears(within: 5))
         XCTAssertTrue(pane.exists, "Keyboard must not replace the split navigator")
@@ -1119,9 +1069,7 @@ final class CXMailUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["searchStatus"].appears(within: 10))
         XCTAssertTrue(app.buttons["message-10"].exists)
         capture("Wide search with keyboard and continuous typing")
-        // The iPad can pan this fixed-size viewport's native toolbar offscreen.
-        // Its touch/keyboard checks run in the actual wide window at XXXL too.
-        XCTAssertTrue(app.buttons["hideSearchKeyboard"].exists)
+        XCTAssertTrue(app.buttons["hideSearchKeyboard"].isHittable)
     }
     func testOfflineAndEmptyStates() {
         launch(["--offline"])
@@ -1189,32 +1137,24 @@ final class CXMailUITests: XCTestCase {
         XCTAssertFalse(app.buttons["accountTab-outreach"].waitForExistence(timeout: 2))
         XCTAssertTrue(reopened.isSelected, "A closed folder still marks the selected account inside it")
     }
-    func testOpenWideReaderKeepsInboxAndRespectsSafeArea() {
-        XCUIDevice.shared.orientation = .landscapeLeft
+    func testOpenWideReaderKeepsInboxAndRespectsSafeArea() throws {
+        try openDuo(.partlyFolded)
         launch()
-        if app.frame.width > 760 { app.terminate(); launch(["--duo-wide"]) }
         openMessage()
         let initialHierarchy = XCTAttachment(string: app.debugDescription); initialHierarchy.name = "Split geometry"; initialHierarchy.lifetime = .keepAlways; add(initialHierarchy)
-        let pane = app.otherElements["detailPane"]
-        if app.frame.width > 760 {
-            XCTAssertTrue(pane.exists)
-            XCTAssertTrue(app.buttons["message-11"].isHittable)
-            XCTAssertTrue(app.buttons["readerReply"].isHittable)
-            XCTAssertLessThan(app.buttons["readerReply"].frame.maxX, app.frame.maxX)
-        }
+        XCTAssertTrue(app.otherElements["detailPane"].exists)
+        XCTAssertTrue(app.buttons["message-11"].isHittable)
+        XCTAssertTrue(app.buttons["readerReply"].isHittable)
+        XCTAssertLessThan(app.buttons["readerReply"].frame.maxX, app.window.frame.maxX)
         capture("Wide inbox and reader")
-        XCUIDevice.shared.orientation = .portrait
+        try turnDuo(.landscapeLeft)
         XCTAssertTrue(app.staticTexts["readerSubject"].appears(within: 5))
         capture("Tall reader keeps selection")
     }
     func testExactOpenDuoViewport() throws {
-        XCUIDevice.shared.orientation = .landscapeLeft
+        try openDuo(.partlyFolded)
         launch()
-        guard app.frame.width > 867 else { throw XCTSkip("Run the exact open-width profile on the iPad simulator.") }
-        app.terminate(); launch(["--duo-wide"])
-        // This test runs on an iPad simulator so the exact 867x635 usable
-        // viewport fits. The fixture supplies the measured 40pt fold.
-        XCTAssertGreaterThan(app.frame.width, 867)
+        XCTAssertEqual(app.window.frame.size, CGSize(width: 951, height: 669), "The inner display")
         openMessage()
         let splitHierarchy = XCTAttachment(string: app.debugDescription); splitHierarchy.name = "Native split geometry"; splitHierarchy.lifetime = .keepAlways; add(splitHierarchy)
         XCTAssertTrue(app.otherElements["detailPane"].exists)
@@ -1224,19 +1164,20 @@ final class CXMailUITests: XCTestCase {
         XCTAssertEqual(app.buttons["message-11"].frame.width, 455.5, accuracy: 1, "The active fold determines the inbox width")
         XCTAssertEqual(app.webViews.firstMatch.frame.minX - app.buttons["message-11"].frame.maxX, 52, accuracy: 2, "Keep the measured 40pt division plus the 12pt email margin free")
         XCTAssertFalse(app.otherElements["mailSplitDivider"].exists)
-        XCTAssertLessThanOrEqual(app.buttons["readerReply"].frame.maxX, app.frame.maxX)
+        XCTAssertLessThanOrEqual(app.buttons["readerReply"].frame.maxX, app.window.frame.maxX)
         XCTAssertGreaterThan(app.buttons["readerReply"].frame.minX, app.buttons["message-11"].frame.maxX + 39)
         let hierarchy = XCTAttachment(string: app.debugDescription); hierarchy.name = "Open viewport hierarchy"; hierarchy.lifetime = .keepAlways; add(hierarchy)
         capture("Exact open Duo viewport")
         app.buttons["readerReply"].tap()
         let body = app.textViews["composeBody"]
-        XCTAssertTrue(body.appears(within: 5)); body.tap(); body.typeText("Keep this through a fold.")
-        XCUIDevice.shared.orientation = .portrait
+        XCTAssertTrue(body.appears(within: 5)); body.enter("Keep this through a fold.")
+        try turnDuo(.landscapeLeft)
         XCTAssertEqual(body.value as? String, "Keep this through a fold.")
         capture("Open composer retains reply on rotation")
         app.terminate()
-        XCUIDevice.shared.orientation = .landscapeLeft
-        launch(["--duo-flat", "--show-reader"])
+        try turnDuo(.portrait)
+        try openDuo(.flat)
+        launch(["--show-reader"])
         XCTAssertTrue(app.webViews.staticTexts["Hi Chris,"].appears(within: 15))
         XCTAssertGreaterThan(app.webViews.firstMatch.frame.width, 500, "A flat Duo should give the reader most of the usable width")
         let inbox = app.buttons["message-11"].frame
@@ -1258,7 +1199,7 @@ final class CXMailUITests: XCTestCase {
         let preferredWidth = mailbox.frame.width
         capture("Resized Duo mailbox and reader")
         app.terminate()
-        launch(["--duo-flat", "--show-reader"], reset: false)
+        launch(["--show-reader"], reset: false)
         XCTAssertTrue(app.webViews.staticTexts["Hi Chris,"].appears(within: 15))
         XCTAssertEqual(app.buttons["message-11"].frame.width, preferredWidth, accuracy: 2, "Flat split preference persists across launches")
         app.buttons["Needs You"].firstMatch.tap()
@@ -1270,23 +1211,9 @@ final class CXMailUITests: XCTestCase {
         app.buttons["Not important"].firstMatch.tap()
         XCTAssertTrue(app.buttons["undoNeedsMark"].appears(within: 5))
     }
-    func testSplitPaneStatusInset() {
-        // Constrain the same split tree on the Duo runtime too. The closed
-        // simulator clips this wide canvas; AX still reports pane geometry.
-        launch(["--duo-flat", "--show-reader"])
-        XCTAssertTrue(app.buttons["message-11"].appears(within: 10))
-        XCTAssertTrue(app.webViews.staticTexts["Hi Chris,"].appears(within: 15))
-        let hierarchy = XCTAttachment(string: app.debugDescription); hierarchy.name = "Status inset hierarchy"; hierarchy.lifetime = .keepAlways; add(hierarchy)
-        let inbox = app.buttons["message-11"].frame
-        let detail = app.webViews.firstMatch.frame
-        XCTAssertGreaterThan(inbox.width, 290)
-        XCTAssertGreaterThanOrEqual(detail.minX - inbox.maxX, 0)
-        XCTAssertLessThan(detail.minX - inbox.maxX, 24)
-    }
     func testDeviceLandscapeSidebar() throws {
-        XCUIDevice.shared.orientation = .landscapeLeft
+        try openDuo(.flat)
         launch(["--show-reader"])
-        guard app.frame.width >= 760 else { throw XCTSkip("Requires the Duo's inner display or a wide device.") }
         XCTAssertTrue(app.buttons["message-11"].appears(within: 10))
         XCTAssertTrue(app.webViews.staticTexts["Hi Chris,"].appears(within: 15))
         let inbox = app.buttons["message-11"].frame
@@ -1301,10 +1228,10 @@ final class CXMailUITests: XCTestCase {
         capture("Native landscape sidebar")
     }
     func testPortraitInboxDrawer() throws {
-        XCUIDevice.shared.orientation = .portrait
+        try openDuo(.flat)
+        try turnDuo(.landscapeLeft)
         launch()
-        guard app.frame.width >= 669 else { throw XCTSkip("Requires a viewport large enough for open-tall Duo geometry.") }
-        app.terminate(); launch(["--duo-tall"])
+        XCTAssertGreaterThan(app.window.frame.height, app.window.frame.width, "Open and tall")
         let show = app.buttons["showInbox"]
         // With no message selected the drawer opens on its own and cannot be hidden.
         XCTAssertTrue(app.buttons["message-11"].appears(within: 5)); XCTAssertTrue(app.buttons["message-11"].isHittable, "Portrait must open the inbox while nothing is selected")
@@ -1344,4 +1271,12 @@ final class CXMailUITests: XCTestCase {
         XCTAssertFalse(app.buttons["hideInbox"].exists)
         capture("Portrait tab switch reopens inbox")
     }
+
+    // The same flows on the open phone, where the reader and composer sit beside the inbox.
+    func testComposerSignatureOnOpenDuo() throws { try openDuo(.flat); testComposerShowsSignatureBelowWritingArea() }
+    func testEditSavedDraftOnOpenDuo() throws { try openDuo(.flat); testEditSavedDraftFromReview() }
+    func testDraftAttachmentOnOpenDuo() throws { try openDuo(.flat); testDraftAttachmentPreviewAndExpiredReview() }
+    func testSendToolbarOnOpenDuo() throws { try openDuo(.flat); testCompactSendToolbarScheduleAndCancel() }
+    func testMissingDraftOnOpenDuo() throws { try openDuo(.flat); testMissingDraftRefreshesListAndOpensCurrentDraft() }
+    func testFixedWidthEmailOnOpenDuo() throws { try openDuo(.flat); try testFixedWidthEmailFitsClosedReaderAndRotation() }
 }

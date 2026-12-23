@@ -9,6 +9,10 @@ SOURCE = Path(__file__).resolve().parents[1] / 'simulator_policy.py'
 spec = importlib.util.spec_from_file_location('policy', SOURCE)
 p = importlib.util.module_from_spec(spec); spec.loader.exec_module(p)
 POLICY = p.load(SOURCE.parents[1] / 'simulator-policy.json')
+# The validator also serves projects with a second, restricted profile. CXMail has only the Duo.
+TWO = dict(POLICY, profiles=dict(POLICY['profiles'], wide={
+    'description': 'a tablet', 'device_type': 'com.apple.CoreSimulator.SimDeviceType.iPad-Pro-11-inch-M4-8GB',
+    'only_testing': ['Fiction/WideTests']}))
 DUO = 'AAAAAAAA-1111-2222-3333-444444444444'
 PRO = 'BBBBBBBB-1111-2222-3333-444444444444'
 PAD = 'CCCCCCCC-1111-2222-3333-444444444444'
@@ -29,10 +33,14 @@ class PolicyTests(unittest.TestCase):
         with self.assertRaisesRegex(p.PolicyError,'selected iPhone Duo.*iPhone-18-Pro'):
             p.validate(POLICY,'compact',PRO,data())
 
-    def test_wide_requires_ipad(self):
-        self.assertIn('wide',p.validate(POLICY,'wide',PAD,data()))
+    def test_cxmail_has_only_the_duo(self):
+        self.assertEqual(list(POLICY['profiles']), ['compact'])
+        with self.assertRaises(p.PolicyError): p.validate(POLICY,'compact',PAD,data())
+
+    def test_second_profile_requires_its_own_device(self):
+        self.assertIn('wide',p.validate(TWO,'wide',PAD,data()))
         for profile,uid in [('wide',DUO),('compact',PAD)]:
-            with self.assertRaises(p.PolicyError): p.validate(POLICY,profile,uid,data())
+            with self.assertRaises(p.PolicyError): p.validate(TWO,profile,uid,data())
 
     def test_name_booted_missing_unknown_profile_rejected(self):
         for profile,uid in [('compact','booted'),('compact','iPhone Duo'),('compact','DDDDDDDD-1111-2222-3333-444444444444'),('oops',DUO)]:
@@ -68,11 +76,17 @@ class PolicyTests(unittest.TestCase):
         script=(SOURCE.parent/'verify.sh').read_text()
         self.assertLess(script.index('scripts/simulator_policy.py'),script.index('defaults read'))
         self.assertLess(script.index('scripts/simulator_policy.py'),script.index('xcodegen generate'))
-        self.assertIn('CX_IOS_SIMULATOR_PROFILE="$PROFILE" xcodebuild',script)
+        self.assertLess(script.index('export CX_IOS_SIMULATOR_PROFILE=compact'),script.index('scripts/simulator_policy.py'))
 
-    def test_wide_explicit_profile(self):
-        with patch.dict(p.os.environ,{'CX_IOS_SIMULATOR_PROFILE':'wide'}):
-            self.assertEqual(len(p.check_xcodebuild(['test','-only-testing:CXMailUITests/CXMailUITests/testExactOpenDuoViewport','-destination','platform=iOS Simulator,id='+PAD],str(SOURCE.parents[1]),data())),1)
+    def check_two(self,filters,environment):
+        with tempfile.TemporaryDirectory() as folder:
+            (Path(folder)/'simulator-policy.json').write_text(json.dumps(TWO))
+            return p.check_xcodebuild(['test','-destination','id='+PAD]+filters,folder,data(),environment=environment)
+
+    def test_second_profile_is_explicit(self):
+        only=['-only-testing:Fiction/WideTests/testOne']
+        self.assertEqual(len(self.check_two(only,{'CX_IOS_SIMULATOR_PROFILE':'wide'})),1)
+        with self.assertRaises(p.PolicyError): self.check_two(only,{})
 
     def test_id_only_pro_and_mixed_destinations_are_rejected(self):
         cwd=str(SOURCE.parents[1])
@@ -86,12 +100,9 @@ class PolicyTests(unittest.TestCase):
         with self.assertRaises(p.PolicyError):
             p.check_xcodebuild(['test','-destination','id=unknown'],str(SOURCE.parents[1]),data())
 
-    def test_wide_cannot_run_full_or_unrelated_tests(self):
-        for filters in [[],['-only-testing:CXMailUITests/CXMailUITests/testInboxReaderReplyRecovery']]:
-            with self.assertRaises(p.PolicyError):
-                p.check_xcodebuild(['test','-destination','id='+PAD]+filters,str(SOURCE.parents[1]),data(),environment={'CX_IOS_SIMULATOR_PROFILE':'wide'})
-        d=data();d['devices'][next(iter(d['devices']))][2]['deviceTypeIdentifier']='com.apple.CoreSimulator.SimDeviceType.iPad-mini-A17-Pro'
-        with self.assertRaises(p.PolicyError): p.validate(POLICY,'wide',PAD,d)
+    def test_second_profile_cannot_run_full_or_unrelated_tests(self):
+        for filters in [[],['-only-testing:Fiction/OtherTests']]:
+            with self.assertRaises(p.PolicyError): self.check_two(filters,{'CX_IOS_SIMULATOR_PROFILE':'wide'})
 
     def test_malformed_profile_returns_actionable_error(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -110,7 +121,7 @@ class PolicyTests(unittest.TestCase):
         bad=[[],{'version':1,'project':'bad','profiles':{'compact':{}}}]
         for field in ['only_testing']:
             for value in [[], 'a-test', [12]]:
-                conf=copy.deepcopy(POLICY);conf['profiles']['wide'][field]=value;bad.append(conf)
+                conf=copy.deepcopy(TWO);conf['profiles']['wide'][field]=value;bad.append(conf)
         for field in ['context','references']:
             conf=copy.deepcopy(POLICY);conf[field]='not a list';bad.append(conf)
         with tempfile.TemporaryDirectory() as directory:

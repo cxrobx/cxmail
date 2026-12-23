@@ -217,42 +217,44 @@ Selection, composer and chat state sit above layout changes.
 ## Verification
 
 ```sh
-bash scripts/verify.sh <compact-duo-simulator-udid> <ipad-simulator-udid>
-CXMAIL_QUICK="testNeedsFeedback testExactOpenDuoViewport" bash scripts/verify.sh <the same two>
+bash scripts/verify.sh [iphone-duo-simulator-udid]
+CXMAIL_QUICK="testNeedsFeedback testExactOpenDuoViewport" bash scripts/verify.sh
 ```
 
 The second form is the quick check before a phone install: the unit tests and the
-named UI tests. The iPad runs only if a named test needs the open-Duo window. Install
-after it passes, then run the first form straight away. The quick check refuses to run
-if code that sends mail, signs in or stores data differs from every version the full
-suites have passed on this Mac. Run the first form before installing then. The files
-are listed in `SENSITIVE_FILES` in `scripts/simulator_batches.py`.
+named UI tests. Install after it passes, then run the first form straight away. The
+quick check refuses to run if code that sends mail, signs in or stores data differs
+from every version the full suite has passed on this Mac. Run the first form before
+installing then. The files are listed in `SENSITIVE_FILES` in
+`scripts/simulator_batches.py`.
 
-On the mini, running `bash scripts/verify.sh` without arguments selects the shared
-Duo and wide iPad with `cx-sim-pool`. Passing explicit IDs keeps those devices.
-Each suite is built once. The planner targets 150 seconds of tests per batch
-using recorded XCTest times. Startup, queueing and individual long tests can
-extend a turn. A wide whole-class selector stays together to include new methods.
-The wide keyboard search and docking tests run separately at the end because
-XCTest sometimes waits several minutes for animation notifications. Each
-batch queues again in the xcodebuild guard, so other work can use the simulator
-slot in between. With an empty queue, the mini can reuse a simulator the previous
-batch started. A profile still gets one log and one merged result bundle. New
-compact tests run automatically. Add new wide tests to
-`simulator-policy.json`. When a batch is reported as too long, refresh its measured seconds in
-`scripts/simulator_timings.json`. Set `CXMAIL_UNSPLIT=1` to run each suite in one go.
+Everything runs on one iPhone Duo simulator from one build. There is no iPad run:
+nobody uses CXMail on one. Without an ID, the mini uses its shared Duo from
+`cx-sim-pool`. Each test starts with the phone closed. A test for the open layouts
+calls `openDuo(.flat)` or `openDuo(.partlyFolded)` before launching the app, which
+turns the simulator's own hinge (`CXMailUITests/UITestDuo.swift`). It sends the event
+Device Hub sends, because XCTest's own hinge control doesn't work in the iOS 27.2
+simulator. `turnDuo(.landscapeLeft)` turns it on its side. The MacBook Pro can take
+every batch.
+
+The planner targets 150 seconds of tests per batch using recorded XCTest times.
+Startup, queueing and individual long tests can extend a turn. Each batch queues
+again in the xcodebuild guard, so other work can use the simulator slot in between.
+With an empty queue, the mini can reuse a simulator the previous batch started. The
+run gets one log and one merged result bundle. New tests run automatically. When a
+batch is reported as too long, refresh its measured seconds in
+`scripts/simulator_timings.json`. Set `CXMAIL_UNSPLIT=1` to run the suite in one go.
 Test the script itself with `/usr/bin/python3 -m unittest discover -s scripts/tests`.
 
-The compact suite covers reading rendered HTML, reply recovery after relaunch,
+The closed-phone tests cover reading rendered HTML, reply recovery after relaunch,
 compose/review/confirmed-send, stale-draft refusal, Chat permission denial,
 search, empty and offline states, rotation, and a fictional fixed-width email’s
-right edge and footer. Native WebKit tests assert fitted bounds, unchanged
-responsive/wide scaling, disabled email scripts and the image CSP. The separate iPad run constrains
-the host to the Duo's 951×669 wide or 669×951 tall window and injects the measured
-side/top and bottom safe areas, plus the active 40-point fold in the wide profile.
-The iPad retains its own system chrome. Tests compare actual rendered email bounds;
-native navigation backgrounds can extend behind both columns. This is a controlled
-geometry test, not a claim of physical hinge automation.
+right edge and footer. The open-phone tests cover both panes flat, partly folded and
+on its side, docked chat, search, Campaigns, and the reader, composer and draft flows
+whose layout changes there. Native WebKit tests assert fitted bounds, unchanged
+responsive/wide scaling, disabled email scripts and the image CSP. Tests compare
+actual rendered email bounds; native navigation backgrounds can extend behind both
+columns.
 Unit tests cover API boundaries, identity, recipient handling, timeout contracts,
 cache persistence, optimistic rollback, no automatic send retries and chat events.
 Fixture API shapes are taken from `remote/server.py`, `remote/test_server.py` and

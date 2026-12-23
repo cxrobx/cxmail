@@ -17,15 +17,20 @@ phone caches. Preserve unrelated drafts, local composer recovery and a newer
 selection made during refresh. Connection failures and digest mismatches retain
 the draft; never guess a replacement by subject or transfer send approval to it.
 
-Before a phone install, run `scripts/verify.sh` on compact Duo + wide iPad
-simulators with `CXMAIL_QUICK` set to the UI tests for the screens that changed.
+Before a phone install, run `scripts/verify.sh` with `CXMAIL_QUICK` set to the UI
+tests for the screens that changed. It uses one iPhone Duo simulator, closed and open.
+For an open layout, call `openDuo(.flat)` or `openDuo(.partlyFolded)` before launching
+the app. Never use `XCUIHinge` or `.hinge` in a test: the iOS 27.2 simulator ignores it,
+and none of the tests would load in the MacBook Pro's older Xcode. Turn the phone with
+`turnDuo`, measure and swipe `app.window`, and photograph `duoScreen`. Don't add iPad runs.
 Install, then run it in full straight away, and fix and reinstall if it finds
 something. The script refuses the quick check for sending, sign-in and storage
 code that no full run has passed with: run it in full before installing. Fixtures
 are fiction-only and in-process; real mail must never be mutated by tests. Assert
 rendered HTML, not just that the reader screen exists.
 In UI tests wait with `appears(within:)`, never `waitForExistence`, which costs a
-second even when the element is already on screen.
+second even when the element is already on screen. Launch with `app.start()`, which
+caps XCTest's animation wait at 10 seconds, and type with `field.enter(...)`.
 Keep primary actions in the safe content area: the Duo's side-rail hit testing
 can misroute taps to the inbox underneath (caught by chat-open UI regression).
 
@@ -59,7 +64,7 @@ envelope (including matching-nonce MCP safety fences and server-note metadata),
 and returns `body_error` for a failed fetch. Keep the uncached HTML,
 plain-only, empty-body, failure/retry and missing-snippet density regressions.
 
-The exact-width test is a geometry harness, not physical hinge automation.
+The open tests turn the simulator's hinge. Hinge movement on a real phone is a manual check.
 Include the asymmetric external safe area in open-window fixtures. Compare
 rendered WKWebView bounds for pane spacing: a native split navigator's background
 and scroll view can span both columns while its content is correctly inset.

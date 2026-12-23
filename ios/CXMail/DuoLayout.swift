@@ -39,13 +39,7 @@ extension GeometryProxy {
         .resolve(width: size.width, height: size.height, fold: mailFold)
     }
     var mailFold: CGRect? {
-        var fold: CGRect?
-        #if DEBUG
-        if ProcessInfo.processInfo.arguments.contains("--uitesting") && ProcessInfo.processInfo.arguments.contains("--duo-wide") {
-            fold = CGRect(x: 455.5, y: 0, width: 40, height: 635)
-        }
-        #endif
-        if #available(iOS 27.1, *), fold == nil { fold = reservedRegions(kind: .division).first?.frame }
-        return fold
+        if #available(iOS 27.1, *) { return reservedRegions(kind: .division).first?.frame }
+        return nil
     }
 }

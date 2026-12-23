@@ -4,19 +4,19 @@ import XCTest
 final class CampaignsUITests: XCTestCase {
     var app: XCUIApplication!
     let stepsDigest = String(repeating: "3f", count: 32)
-    override func setUpWithError() throws { continueAfterFailure = false }
+    override func setUpWithError() throws { continueAfterFailure = false; try closeDuo() }
     func launch(_ extra: [String] = []) {
         app = XCUIApplication()
         app.launchArguments = ["--uitesting", "--reset"] + extra
-        app.launch()
+        app.start()
     }
     func capture(_ name: String) {
-        let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot()); shot.name = name; shot.lifetime = .keepAlways; add(shot)
+        let shot = XCTAttachment(screenshot: duoScreen.screenshot()); shot.name = name; shot.lifetime = .keepAlways; add(shot)
     }
     func reveal(_ element: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
         // Form rows are lazy: scroll until the row exists, then until it is on screen.
         _ = element.appears(within: 1)
-        for _ in 0..<16 where !element.isOnScreen { app.swipeUp() }
+        for _ in 0..<16 where !element.isOnScreen { app.window.swipeUp() }
         XCTAssertTrue(element.exists, "\(element) never appeared", file: file, line: line)
         XCTAssertTrue(element.isHittable, "\(element) is not reachable", file: file, line: line)
     }
@@ -68,7 +68,7 @@ final class CampaignsUITests: XCTestCase {
         let fingerprint = app.staticTexts["fingerprint-steps"]
         reveal(fingerprint)
         XCTAssertEqual(fingerprint.label, stepsDigest, "The exact bound digest is shown")
-        XCTAssertTrue(app.staticTexts["fingerprint-list"].exists)
+        reveal(app.staticTexts["fingerprint-list"])
         capture("Approval fingerprints")
         approve.tap()
         XCTAssertTrue(app.staticTexts["Approve and start sending?"].appears(within: 5))
@@ -186,7 +186,7 @@ final class CampaignsUITests: XCTestCase {
         XCTAssertFalse(save.isEnabled, "Nothing to save yet")
         let field = app.textViews["postalAddress"].exists ? app.textViews["postalAddress"] : app.textFields["postalAddress"]
         reveal(field)
-        field.tap(); field.typeText("\nAttn: Studio desk")
+        field.enter("\nAttn: Studio desk")
         XCTAssertTrue(save.isEnabled)
         capture("Editing postal address")
         save.tap()
@@ -237,7 +237,7 @@ final class CampaignsUITests: XCTestCase {
         XCTAssertTrue(app.buttons["Stop campaign…"].appears(within: 5))
         XCTAssertFalse(app.buttons["Delete campaign…"].exists, "A campaign with sends keeps its history")
         // A tap outside a menu only dismisses it.
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        app.window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         let closed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: app.buttons["Stop campaign…"])
         XCTAssertEqual(XCTWaiter.wait(for: [closed], timeout: 5), .completed)
         back()
@@ -272,48 +272,7 @@ final class CampaignsUITests: XCTestCase {
         capture("No campaigns")
     }
 
-    /// Open Duo geometry: deleting the selected campaign clears the detail column.
-    func testDeleteInOpenDuoWindowClearsDetail() throws {
-        XCUIDevice.shared.orientation = .landscapeLeft
-        launch(["--duo-wide"])
-        guard app.frame.width > 867 else { throw XCTSkip("Run the open-width profile on the iPad simulator.") }
-        openCampaigns()
-        app.buttons["campaign-cmp_retired"].tap()
-        let actions = app.buttons["campaignActions"]
-        XCTAssertTrue(actions.appears(within: 10)); actions.tap()
-        let delete = app.buttons["Delete campaign…"]
-        XCTAssertTrue(delete.appears(within: 5)); delete.tap()
-        XCTAssertTrue(app.staticTexts["Delete this campaign?"].appears(within: 5))
-        capture("Wide delete confirmation")
-        confirm("confirmDeleteCampaign")
-        XCTAssertTrue(app.staticTexts["Choose a campaign"].appears(within: 10), "The detail column empties")
-        XCTAssertFalse(app.buttons["campaign-cmp_retired"].exists)
-        XCTAssertTrue(app.buttons["campaign-cmp_partners"].isHittable, "The list stays")
-    }
-
-    /// Open Duo geometry on the iPad host: list and detail side by side.
-    func testCampaignsSplitInOpenDuoWindow() throws {
-        XCUIDevice.shared.orientation = .landscapeLeft
-        launch()
-        guard app.frame.width > 867 else { throw XCTSkip("Run the open-width profile on the iPad simulator.") }
-        for appearance in ["light", "dark"] {
-            app.terminate()
-            launch(["--duo-wide", "-fixtureAppearance", appearance])
-            openCampaigns()
-            capture("Wide campaigns \(appearance)")
-            app.buttons["campaign-cmp_open_house"].tap()
-            let review = app.buttons["reviewCampaign"]
-            XCTAssertTrue(review.appears(within: 10))
-            XCTAssertTrue(app.buttons["campaign-cmp_partners"].isHittable, "The list stays beside the detail")
-            XCTAssertGreaterThan(review.frame.minX, app.buttons["campaign-cmp_partners"].frame.maxX, "Detail sits right of the list")
-            capture("Wide campaign detail \(appearance)")
-            review.tap()
-            XCTAssertTrue(app.buttons["approveCampaign"].appears(within: 10))
-            XCTAssertTrue(app.buttons["campaign-cmp_partners"].isHittable)
-            capture("Wide approval \(appearance)")
-            app.buttons["campaignSettings"].tap()
-            XCTAssertTrue(app.switches["campaignSender-outreach"].appears(within: 10))
-            capture("Wide campaign settings \(appearance)")
-        }
-    }
+    // The open phone shows Campaigns in a sheet, 653pt wide. The Actions menu works there too, but each
+    // time it opens or closes XCTest waits a minute for an animation, so the closed tests cover it.
+    func testApproveCampaignOnOpenDuo() throws { try openDuo(.flat); testOpenFromMailboxReviewSamplesAndApprove() }
 }

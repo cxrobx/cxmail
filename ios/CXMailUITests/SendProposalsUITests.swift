@@ -16,14 +16,14 @@ final class SendProposalsUITests: XCTestCase {
         "Taylor Brooks <taylor@example.net>",
         "notes@example.com",
     ]
-    override func setUpWithError() throws { continueAfterFailure = false }
+    override func setUpWithError() throws { continueAfterFailure = false; try closeDuo() }
     func launch(_ extra: [String] = []) {
         app = XCUIApplication()
         app.launchArguments = ["--uitesting", "--reset"] + extra
-        app.launch()
+        app.start()
     }
     func capture(_ name: String) {
-        let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot()); shot.name = name; shot.lifetime = .keepAlways; add(shot)
+        let shot = XCTAttachment(screenshot: duoScreen.screenshot()); shot.name = name; shot.lifetime = .keepAlways; add(shot)
     }
     func reveal(_ element: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
         // Form rows are lazy: an off-screen row is absent, not just unhittable, so search both ways.
