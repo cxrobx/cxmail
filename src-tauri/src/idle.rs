@@ -277,42 +277,20 @@ pub(crate) async fn mini_sync(
     // One sync of a folder at a time in this process (`fetch_missing::gate`).
     let gate = crate::fetch_missing::gate(account_id, folder);
     let turn = gate.enter().await;
-    let mut prepared = {
-        let conn = state.db.safe_lock();
-        match sync::prepare_folder_sync(&conn, account_id, folder) {
-            Ok(p) => p,
-            Err(e) => {
-                log::warn!("IDLE mini_sync: prepare failed for {}: {}", email, e);
-                return;
+    let start = sync::start_folder_sync(session, &state.db, account_id, folder, sync::NewStart::Allowed).await;
+    let sync::FolderStart { plan, existing_uids, was_reset, .. } = match start {
+        Ok(start) => {
+            if start.started_over {
+                let kept = start.kept.as_deref();
+                crate::commands::messages::announce_new_start(app, account_id, email, folder, kept);
             }
+            start
         }
-    };
-
-    let plan = match sync::select_and_plan(session, folder, &prepared.sync_state).await {
-        Ok(p) => p,
         Err(e) => {
-            log::warn!("IDLE mini_sync: select_and_plan failed for {}: {}", email, e);
+            log::warn!("IDLE mini_sync: could not start for {}: {}", email, e);
             return;
         }
     };
-
-    let was_reset = {
-        let conn = state.db.safe_lock();
-        match sync::apply_reset_if_needed(&conn, account_id, folder, &plan) {
-            Ok(r) => r,
-            Err(e) => {
-                log::warn!("IDLE mini_sync: reset failed for {}: {}", email, e);
-                return;
-            }
-        }
-    };
-    if was_reset {
-        // Keep in-memory snapshot in sync with the now-empty cache so per-batch
-        // new-mail filtering doesn't suppress legitimate notifications.
-        prepared.existing_uids.clear();
-    }
-
-    let existing_uids = prepared.existing_uids;
     let mut total_new = 0usize;
     // Every UID this sync added, read or not: their bodies are prefetched
     // below on this same session, so the phone never logs in to open them.
@@ -341,7 +319,7 @@ pub(crate) async fn mini_sync(
                 folder,
                 &batch_headers,
                 end_uid,
-                plan.uidvalidity,
+                &plan,
             ) {
                 log::warn!(
                     "IDLE mini_sync: apply_header_batch {}..{} failed for {}: {}",
@@ -395,8 +373,7 @@ pub(crate) async fn mini_sync(
             account_id,
             folder,
             final_last_uid,
-            plan.uidvalidity,
-            plan.uidnext,
+            &plan,
         ) {
             log::warn!("IDLE mini_sync: finalize failed for {}: {}", email, e);
             return;
@@ -428,7 +405,7 @@ pub(crate) async fn mini_sync(
 
     let reconciliation_plan = {
         let conn = state.db.safe_lock();
-        match sync::prepare_reconciliation(&conn, account_id, folder, sync::SyncMode::Limited) {
+        match sync::prepare_reconciliation(&conn, account_id, folder, sync::SyncMode::Limited, &plan) {
             Ok(plan) => plan,
             Err(e) => {
                 log::warn!(

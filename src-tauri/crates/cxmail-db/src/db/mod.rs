@@ -23,6 +23,7 @@ pub mod message_links;
 pub mod messages;
 pub mod needs_you;
 pub mod nudges;
+pub mod old_mail;
 pub mod rules;
 pub mod reply_read;
 pub mod pending_flags;

@@ -65,6 +65,7 @@ pub async fn create_folder(
     account_id: String,
     folder_name: String,
 ) -> Result<Vec<db::folders::FolderRow>, AppError> {
+    db::old_mail::check_on_server(&folder_name)?;
     let account = {
         let conn = state.db.safe_lock();
         db::accounts::get_by_id(&conn, &account_id)?
@@ -103,6 +104,7 @@ pub async fn delete_folder(
     account_id: String,
     folder_name: String,
 ) -> Result<Vec<db::folders::FolderRow>, AppError> {
+    db::old_mail::check_on_server(&folder_name)?;
     let account = {
         let conn = state.db.safe_lock();
         db::accounts::get_by_id(&conn, &account_id)?
@@ -130,6 +132,8 @@ pub async fn rename_folder(
     old_name: String,
     new_name: String,
 ) -> Result<Vec<db::folders::FolderRow>, AppError> {
+    db::old_mail::check_on_server(&old_name)?;
+    db::old_mail::check_on_server(&new_name)?;
     let account = {
         let conn = state.db.safe_lock();
         db::accounts::get_by_id(&conn, &account_id)?

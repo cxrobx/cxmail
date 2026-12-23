@@ -303,17 +303,18 @@ pub async fn save_draft(
 
     let uid = imap::find_uid_by_message_id(&mut session, &drafts_folder, &message_id_header).await?;
     crate::draft_watch::note_own_revision(&account_id, &drafts_folder, uid);
+    let may_store = draft_local::may_store(&mut session, &state.db, &account_id, &drafts_folder).await;
     let _ = imap::disconnect(session, &account.email).await;
 
     // Persist the freshly-APPENDed draft into the local cache so it shows up
     // in search immediately (the FTS triggers index the insert). IMAP is
     // still the source of truth — if this fails the next Drafts sync
     // reconciles state.
-    persist_draft_to_local(&state, &account_id, &drafts_folder, uid, raw.as_bytes());
+    persist_draft_to_local(&state, &account_id, &drafts_folder, uid, raw.as_bytes(), may_store);
     {
         let conn = state.db.safe_lock();
         if let Err(e) =
-            db::drafts::link(&conn, &draft_id, &account_id, &drafts_folder, uidvalidity, uid)
+            db::drafts::link(&conn, &draft_id, &account_id, &drafts_folder, uidvalidity, uid, Some(&message_id_header))
         {
             log::warn!("save_draft: drafts row for {} not written: {}", draft_id, e);
         }
@@ -339,9 +340,10 @@ fn persist_draft_to_local(
     folder: &str,
     uid: u32,
     raw: &[u8],
+    may_store: bool,
 ) {
     let conn = state.db.safe_lock();
-    if let Err(e) = draft_local::persist_local_draft(&conn, account_id, folder, uid, raw) {
+    if let Err(e) = draft_local::persist_local_draft(&conn, account_id, folder, uid, raw, may_store) {
         log::warn!(
             "save/edit_draft: local DB write failed for UID {} in {}: {}",
             uid, folder, e
@@ -390,10 +392,13 @@ pub async fn edit_draft(
         folder.clone()
     };
 
-    let existing = {
+    let (existing, stored) = {
         let conn = state.db.safe_lock();
         db::draft_cleanup::ensure_current(&conn, &account_id, &old_folder, uid)?;
-        db::drafts::find_by_uid(&conn, &account_id, &old_folder, uid)?
+        (
+            db::drafts::find_by_uid(&conn, &account_id, &old_folder, uid)?,
+            db::old_mail::message_ids(&conn, &account_id, &old_folder, &[uid])?,
+        )
     };
     let draft_id = existing
         .as_ref()
@@ -437,6 +442,7 @@ pub async fn edit_draft(
         &draft_id,
         &claim_token,
         claimed,
+        &stored,
     )
     .await;
     if result.is_err() && claimed {
@@ -464,6 +470,7 @@ async fn replace_draft_revision(
     draft_id: &str,
     claim_token: &str,
     claimed: bool,
+    stored: &[(u32, Option<String>)],
 ) -> Result<SavedDraftRef, AppError> {
     let mut session = imap::connect_for_account(account).await?;
 
@@ -483,11 +490,29 @@ async fn replace_draft_revision(
     // A draft this Mac has no row for (synced before v60, or opened before the
     // sync linked it) still carries its real id on the server; use that, so
     // the check below and the cleanup after see every revision of it.
-    let draft_id: String = if claimed {
-        draft_id.to_string()
-    } else {
-        scan.draft_id_of(uid).unwrap_or(draft_id).to_string()
+    //
+    // Unless a new mailbox has another draft there (gotcha #75): that one keeps
+    // its id and its place, and this one is saved next to it.
+    let known = claimed.then_some(draft_id);
+    let ours = match draft_revisions::is_same_draft(&mut session, &scan, uid, known, stored).await {
+        Ok(ours) => ours,
+        Err(e) => {
+            let _ = imap::disconnect(session, &account.email).await;
+            return Err(e);
+        }
     };
+    let kept = draft_revisions::id_to_keep(&scan, uid, known, ours).map(str::to_string);
+    let claimed = if claimed && kept.is_none() {
+        let released = db::drafts::release(&state.db.safe_lock(), draft_id, claim_token);
+        if let Err(e) = released {
+            let _ = imap::disconnect(session, &account.email).await;
+            return Err(e);
+        }
+        false
+    } else {
+        claimed
+    };
+    let draft_id = kept.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
     let draft_id = draft_id.as_str();
     let revisions = scan.revisions(draft_id).to_vec();
     if let draft_revisions::Resolution::Moved { current } =
@@ -497,7 +522,7 @@ async fn replace_draft_revision(
         {
             let conn = state.db.safe_lock();
             if let Err(e) =
-                db::drafts::link(&conn, draft_id, account_id, old_folder, scan.uidvalidity, current)
+                db::drafts::link(&conn, draft_id, account_id, old_folder, scan.uidvalidity, current, scan.name_of(current))
             {
                 log::warn!("edit_draft: linking newer revision {current} of {draft_id}: {e}");
             }
@@ -533,10 +558,11 @@ async fn replace_draft_revision(
     // old-UID delete. From here on the old revision is the duplicate.
     {
         let conn = state.db.safe_lock();
+        let name = Some(message_id_header.as_str());
         let moved = if claimed {
-            db::drafts::advance(&conn, draft_id, claim_token, uidvalidity, new_uid)
+            db::drafts::advance(&conn, draft_id, claim_token, uidvalidity, new_uid, name)
         } else {
-            db::drafts::link(&conn, draft_id, account_id, drafts_folder, uidvalidity, new_uid)
+            db::drafts::link(&conn, draft_id, account_id, drafts_folder, uidvalidity, new_uid, name)
         };
         if let Err(e) = moved {
             log::warn!(
@@ -546,10 +572,12 @@ async fn replace_draft_revision(
         }
     }
 
+    let may_store = draft_local::may_store(&mut session, &state.db, account_id, drafts_folder).await;
+
     // Now retire the old revision, plus any older revision of this draft a
     // cross-machine race left behind (T666), so Drafts holds one copy.
     // Never anything at or above `new_uid`: that is a newer writer's.
-    let to_retire = draft_revisions::superseded(&revisions, uid, new_uid);
+    let to_retire = draft_revisions::superseded(&revisions, ours.then_some(uid), new_uid);
     let retired = draft_revisions::retire(&mut session, old_folder, &to_retire).await;
     if retired.len() != to_retire.len() {
         log::warn!(
@@ -564,7 +592,7 @@ async fn replace_draft_revision(
     // the search row in the same transaction), then persist the new one.
     {
         let conn = state.db.safe_lock();
-        if let Err(e) = db::messages::delete_uids(&conn, account_id, old_folder, &retired) {
+        if let Err(e) = draft_revisions::evict(&conn, account_id, old_folder, &retired) {
             log::warn!(
                 "edit_draft: local DB delete of old UID {} in {} failed: {}",
                 uid, old_folder, e
@@ -572,7 +600,7 @@ async fn replace_draft_revision(
         }
     }
 
-    persist_draft_to_local(state, account_id, drafts_folder, new_uid, raw.as_bytes());
+    persist_draft_to_local(state, account_id, drafts_folder, new_uid, raw.as_bytes(), may_store);
 
     log::info!(
         "Draft UID {} replaced with UID {} in {} (draft {}) for {}",
@@ -637,15 +665,17 @@ pub async fn fetch_outgoing_attachments(
         return Ok(cached.into_iter().map(to_outgoing).collect());
     }
 
-    let account = {
+    let (account, stored) = {
         let conn = state.db.safe_lock();
-        db::accounts::get_by_id(&conn, &account_id)?
-            .ok_or_else(|| AppError::NotFound("Account not found".to_string()))?
+        let account = db::accounts::get_by_id(&conn, &account_id)?
+            .ok_or_else(|| AppError::NotFound("Account not found".to_string()))?;
+        (account, db::old_mail::message_ids(&conn, &account_id, &folder, &[uid])?)
     };
 
     let mut session = imap::connect_for_account(&account).await?;
-    let _ = imap::select_folder(&mut session, &folder).await?;
-    let raw_body = imap::fetch_body(&mut session, uid).await?;
+    // Caches them, so the NEXT open of this draft is local: this is the path
+    // drafts saved before v59 (or by another client) take once.
+    let blobs = draft_local::download_files(&mut session, &state.db, &account_id, &folder, uid, &stored).await;
     // The bytes are in hand; the LOGOUT is hygiene, not part of the answer.
     // Awaiting it here put its 5 s timeout on the critical path of every open.
     let email = account.email.clone();
@@ -653,17 +683,7 @@ pub async fn fetch_outgoing_attachments(
         let _ = imap::disconnect(session, &email).await;
     });
 
-    let blobs = draft_local::draft_blobs_from_raw(&raw_body);
-    // Back-fill the cache so the NEXT open of this draft is local — this is
-    // the path drafts saved before v59 (or by another client) take once.
-    {
-        let conn = state.db.safe_lock();
-        if let Err(e) = db::draft_blobs::replace(&conn, &account_id, &folder, uid, &blobs) {
-            log::warn!(
-                "fetch_outgoing_attachments: could not cache attachment bytes for uid {uid}: {e}"
-            );
-        }
-    }
+    let blobs = blobs?;
     log::info!(
         "fetch_outgoing_attachments: account={} folder={} uid={} -> {} attachment(s) (fetched from IMAP)",
         account_id,

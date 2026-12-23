@@ -3,6 +3,7 @@ import { cn } from "@/lib/utils";
 import { useMailStore } from "@/stores/mailStore";
 import { api } from "@/lib/tauri";
 import { Inbox, Send, FileText, Trash2, AlertTriangle, Archive, Star, Folder, ChevronRight, Plus, Pencil } from "lucide-react";
+import { getFolderDisplayName, OLD_MAIL } from "@/lib/folderNames";
 import type { Folder as FolderType } from "@/types/email";
 
 const FOLDER_ICONS: Record<string, typeof Inbox> = {
@@ -13,22 +14,15 @@ const FOLDER_ICONS: Record<string, typeof Inbox> = {
   spam: AlertTriangle,
   archive: Archive,
   starred: Star,
+  [OLD_MAIL]: Archive,
 };
 
-const SORT_ORDER = ["inbox", "drafts", "sent", "starred", "archive", "spam", "trash"];
+const SORT_ORDER = ["inbox", "drafts", "sent", "starred", "archive", "spam", "trash", OLD_MAIL];
 
 interface FolderNode {
   folder: FolderType | null; // null for virtual parent nodes
   label: string;
   children: FolderNode[];
-}
-
-function getFolderDisplayName(folder: FolderType): string {
-  if (folder.display_name) return folder.display_name;
-  const name = folder.name;
-  if (name === "INBOX") return "Inbox";
-  if (name.startsWith("[Gmail]/")) return name.replace("[Gmail]/", "");
-  return name;
 }
 
 /** Get the leaf segment of a folder name for display in nested context */

@@ -75,6 +75,12 @@ pub struct MessageBodyRow {
     pub cid_resolved: bool,
 }
 
+/// A transaction, or None when the caller has one open already: a sync writes
+/// all it learned in one go.
+fn own_transaction(conn: &Connection) -> rusqlite::Result<Option<rusqlite::Transaction<'_>>> {
+    conn.is_autocommit().then(|| conn.unchecked_transaction()).transpose()
+}
+
 pub fn insert_batch(
     conn: &Connection,
     account_id: &str,
@@ -100,9 +106,9 @@ pub fn insert_batch(
         &str,
     )],
 ) -> Result<(), AppError> {
-    let tx = conn.unchecked_transaction()?;
+    let tx = own_transaction(conn)?;
     {
-        let mut stmt = tx.prepare(
+        let mut stmt = conn.prepare(
             "INSERT OR IGNORE INTO messages (account_id, folder_name, uid, subject, from_name, from_email, date, snippet, flags, message_id, in_reply_to, reference_ids, is_read, is_flagged, has_attachments, size_bytes, list_unsubscribe, list_unsubscribe_post, thread_root_id, to_list, cc_list, short_id)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)",
         )?;
@@ -155,7 +161,9 @@ pub fn insert_batch(
             ])?;
         }
     }
-    tx.commit()?;
+    if let Some(tx) = tx {
+        tx.commit()?;
+    }
     Ok(())
 }
 
@@ -1495,14 +1503,14 @@ pub fn apply_server_flags(
     folder_name: &str,
     flags: &[(u32, bool, bool)],
 ) -> Result<u32, AppError> {
-    let tx = conn.unchecked_transaction()?;
+    let tx = own_transaction(conn)?;
     let mut changed = 0u32;
     {
-        let mut select = tx.prepare(
+        let mut select = conn.prepare(
             "SELECT is_read, is_flagged FROM messages
              WHERE account_id = ?1 AND folder_name = ?2 AND uid = ?3",
         )?;
-        let mut update = tx.prepare(
+        let mut update = conn.prepare(
             "UPDATE messages SET is_read = ?1, is_flagged = ?2
              WHERE account_id = ?3 AND folder_name = ?4 AND uid = ?5",
         )?;
@@ -1528,7 +1536,9 @@ pub fn apply_server_flags(
             }
         }
     }
-    tx.commit()?;
+    if let Some(tx) = tx {
+        tx.commit()?;
+    }
     Ok(changed)
 }
 
@@ -2054,17 +2064,19 @@ pub fn delete_uids(
     folder_name: &str,
     uids: &[u32],
 ) -> Result<u32, AppError> {
-    let tx = conn.unchecked_transaction()?;
+    let tx = own_transaction(conn)?;
     let mut deleted = 0u32;
     {
-        let mut stmt = tx.prepare(
+        let mut stmt = conn.prepare(
             "DELETE FROM messages WHERE account_id = ?1 AND folder_name = ?2 AND uid = ?3",
         )?;
         for uid in uids {
             deleted += stmt.execute(params![account_id, folder_name, uid])? as u32;
         }
     }
-    tx.commit()?;
+    if let Some(tx) = tx {
+        tx.commit()?;
+    }
     Ok(deleted)
 }
 

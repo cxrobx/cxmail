@@ -1,4 +1,5 @@
 import { useState, useCallback, useLayoutEffect, useRef } from "react";
+import { messageKey } from "@/lib/folderRuns";
 import { api } from "@/lib/tauri";
 import { MessageSquare, Loader2, RefreshCw } from "lucide-react";
 
@@ -14,12 +15,12 @@ interface SmartRepliesProps {
 // A new selection gets fresh state during render, before any effect can
 // run. An old async completion can never populate the next message's UI.
 export default function SmartReplies(props: SmartRepliesProps) {
-  const identity = JSON.stringify([props.accountId, props.folder, props.uid]);
+  const identity = messageKey(props.accountId, props.folder, props.uid);
   return <MessageSmartReplies key={identity} {...props} />;
 }
 
 function MessageSmartReplies({ accountId, folder, uid, onSelectReply }: SmartRepliesProps) {
-  const cacheKey = JSON.stringify([accountId, folder, uid]);
+  const cacheKey = messageKey(accountId, folder, uid);
   const [replies, setReplies] = useState<string[]>(() => replyCache.get(cacheKey) ?? []);
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);

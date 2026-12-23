@@ -84,6 +84,7 @@ import { fetchDraftReload } from "@/lib/draftReload";
 import AIAssistPanel, { type AssistLaunch } from "./AIAssistPanel";
 import { findPlaceholders, type DraftSnapshot } from "@/lib/draftValidation";
 import { parseRecipientInput } from "@/lib/recipientInput";
+import { FOLDER_STARTED_OVER, type FolderPlace } from "@/lib/folderRuns";
 import FollowupPopover from "./FollowupPopover";
 import { useDockDrag } from "@/hooks/useDockDrag";
 import { formatPresetDate } from "@/components/shared/DateTimePickerMenu";
@@ -122,6 +123,9 @@ interface ComposeModalProps {
   replyContext?: { accountId: string; folder: string; uid: number; review?: ThreadReview };
   suggestedReplyText?: string;
   draftContext?: { accountId: string; folder: string; uid: number };
+  /** The server no longer has that draft (`windowStore.forgetDrafts`), so the
+   * next save makes a new one. */
+  draftGone?: boolean;
   /** True when reopening a draft whose Message-ID was minted by CXMail (`@cxmail.app`). */
   isCxMailDraft?: boolean;
   /** Visual surface for the modal. "docked" = bottom-right card (default),
@@ -220,6 +224,7 @@ export default function ComposeModal({
   replyContext,
   suggestedReplyText,
   draftContext,
+  draftGone,
   isCxMailDraft,
   composeSurface = "docked",
   onPopOut,
@@ -323,7 +328,7 @@ export default function ComposeModal({
   const [followupRemindAt, setFollowupRemindAt] = useState<string | null>(null);
   const [attachments, setAttachments] = useState<OutgoingAttachment[]>(defaultAttachments ?? []);
   const [draftContextState, setDraftContextState] = useState<SavedDraftRef | null>(
-    draftContext ? { folder: draftContext.folder, uid: draftContext.uid } : null,
+    draftContext && !draftGone ? { folder: draftContext.folder, uid: draftContext.uid } : null,
   );
   // Set when Chat edits this draft while the user has unsaved local changes:
   // holds the pending envelope so the conflict banner can offer Reload / Keep mine.
@@ -407,6 +412,9 @@ export default function ComposeModal({
   draftContextStateRef.current = draftContextState;
   const resolvedAccountIdRef = useRef<string | undefined>(resolvedAccountId);
   resolvedAccountIdRef.current = resolvedAccountId;
+  // The account that draft is saved in. A change of From leaves it there until
+  // `leaveOldAccount` has run, and its UID means nothing in the new account.
+  const draftAccountRef = useRef<string | undefined>(draftContext?.accountId ?? resolvedAccountId);
   // Read by the send-as load effect, which depends on the account id alone:
   // `replyContext` is a fresh object on every parent render, and re-running
   // that effect would re-resolve the reply default over a choice already made.
@@ -421,7 +429,7 @@ export default function ComposeModal({
   const onDraftRefChangeRef = useRef(onDraftRefChange);
   onDraftRefChangeRef.current = onDraftRefChange;
   useEffect(() => {
-    onDraftRefChangeRef.current?.(draftContextState, resolvedAccountId);
+    onDraftRefChangeRef.current?.(draftContextState, draftAccountRef.current);
   }, [draftContextState, resolvedAccountId]);
 
   useEffect(() => {
@@ -806,11 +814,37 @@ export default function ComposeModal({
     if (!signatureInsertedRef.current) return;
     if (initialDraftSnapshotRef.current !== null) return;
     initialDraftSnapshotRef.current = hashDraft(buildOutgoingEmail());
-    if (draftContext) {
+    if (draftContext && !draftGone) {
       lastSavedHashRef.current = initialDraftSnapshotRef.current;
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [editor, signatureHtml, signatureLoaded]);
+
+  // After a change of From: take the draft out of the account it was saved in.
+  // Runs on the save queue, where a save that was queued before the change may
+  // get to it first. A revision from another device that nobody has looked at
+  // yet stays until it's decided which one to keep; that saves again.
+  const leaveOldAccount = useCallback(async () => {
+    if (mcpReloadPendingRef.current) return;
+    const ref = draftContextStateRef.current;
+    const owner = draftAccountRef.current;
+    if (!ref || owner === resolvedAccountIdRef.current) return;
+    draftContextStateRef.current = null;
+    setDraftContextState(null);
+    lastSavedHashRef.current = null;
+    if (!owner) return;
+    try {
+      await api.messages.delete(owner, ref.folder, [ref.uid]);
+      window.dispatchEvent(new CustomEvent("cxmail:refresh-messages"));
+    } catch (e) {
+      console.error("Failed to remove draft from previous account:", e);
+      useUIStore.getState().addToast({
+        type: "error",
+        message: "Couldn't remove the draft from the previous account",
+        duration: 4000,
+      });
+    }
+  }, []);
 
   // Serial save queue. Each call chains a closure that runs after all earlier saves
   // complete. The closure snapshots `latestDraftRef` at execution time and skips
@@ -845,6 +879,7 @@ export default function ComposeModal({
         // result over a newer revision discovered while IMAP was in flight.
         const revision = reloadRequestRef.current;
         const snap = latestDraftRef.current;
+        await leaveOldAccount();
         if (!snap) { console.debug("saveOrEdit: skip — no snapshot"); return; }
         if (!hasMeaningfulContent(snap)) { console.debug("saveOrEdit: skip — empty content"); return; }
         const currentHash = hashDraft(snap.outgoing);
@@ -879,6 +914,7 @@ export default function ComposeModal({
 
           // Write the ref synchronously so a chained save sees the new UID.
           draftContextStateRef.current = ref;
+          draftAccountRef.current = accountId;
           setDraftContextState(ref);
           lastSavedHashRef.current = currentHash;
           result = ref;
@@ -984,6 +1020,27 @@ export default function ComposeModal({
     return () => { editor.off("update", clear); };
   }, [editor, assistLaunch]);
 
+  // Drafts started again on the server (gotcha #75): this draft isn't there any
+  // more, and its UID is about to be somebody else's. Without it, Discard leaves
+  // the server alone and the next save makes a new draft.
+  useEffect(() => {
+    const onStartedOver = (event: Event) => {
+      const { accountId, folder } = (event as CustomEvent<FolderPlace>).detail;
+      if (accountId !== draftAccountRef.current || folder !== draftContextStateRef.current?.folder) return;
+      draftContextStateRef.current = null;
+      setDraftContextState(null);
+      lastSavedHashRef.current = null;
+      if (!mcpReloadPendingRef.current) return;
+      // Nor is the other revision this window was waiting for, or asking about.
+      ++reloadRequestRef.current;
+      mcpReloadPendingRef.current = false;
+      setMcpUpdate(null);
+      scheduleAutosave();
+    };
+    window.addEventListener(FOLDER_STARTED_OVER, onStartedOver);
+    return () => window.removeEventListener(FOLDER_STARTED_OVER, onStartedOver);
+  }, [scheduleAutosave]);
+
   // Reconnect-without-typing: when the browser comes back online, kick a save if
   // the latest hash diverges from the last saved one.
   useEffect(() => {
@@ -1088,7 +1145,7 @@ export default function ComposeModal({
       if (!env) return;
       const ctx = draftContextStateRef.current;
       if (!ctx) return; // new compose with no saved draft yet — nothing to match
-      if (env.account_id !== resolvedAccountIdRef.current) return;
+      if (env.account_id !== draftAccountRef.current) return;
       // Only draft-updated carries old_uid; draft-created has none (guards
       // against a brand-new draft matching a not-yet-saved compose modal).
       if (typeof env.old_uid !== "number") return;
@@ -1156,7 +1213,8 @@ export default function ComposeModal({
       await saveQueueRef.current;
       if (reloadRequestRef.current !== expected || !latestDraftRef.current || !resolvedAccountIdRef.current) return;
       const copy = latestDraftRef.current.outgoing;
-      const result = await api.compose.saveDraft(resolvedAccountIdRef.current, copy);
+      const accountId = resolvedAccountIdRef.current;
+      const result = await api.compose.saveDraft(accountId, copy);
       window.dispatchEvent(new CustomEvent("cxmail:refresh-messages"));
       if (reloadRequestRef.current !== expected) {
         setSendError("Your copy was saved. Another revision arrived during the save.");
@@ -1164,6 +1222,7 @@ export default function ComposeModal({
       }
       ++reloadRequestRef.current;
       draftContextStateRef.current = result;
+      draftAccountRef.current = accountId;
       setDraftContextState(result);
       lastSavedHashRef.current = hashDraft(copy);
       mcpReloadPendingRef.current = false;
@@ -1303,8 +1362,7 @@ export default function ComposeModal({
   const handleFromChange = useCallback(
     async (newId: string, addressEmail?: string) => {
       setShowFromMenu(false);
-      const oldAccountId = resolvedAccountId;
-      if (!newId || newId === oldAccountId) return;
+      if (!newId || newId === resolvedAccountId) return;
       setFromOverrideId(newId);
       // The previous account's alias must not carry over. `resolveFrom` already
       // ignores an address belonging to another account, but leaving it set
@@ -1336,30 +1394,9 @@ export default function ComposeModal({
         console.error("Failed to swap signature for From change:", e);
       }
 
-      // Draft migration — chained on the serial save queue so it can't race an
-      // in-flight autosave. Delete the old account's autosaved draft, then clear
-      // the draft context + saved hash so the next autosave creates the draft
-      // fresh in the new account's Drafts folder.
-      const migrate = saveQueueRef.current.then(async () => {
-        const ref = draftContextStateRef.current;
-        if (!ref) return;
-        if (oldAccountId) {
-          try {
-            await api.messages.delete(oldAccountId, ref.folder, [ref.uid]);
-            window.dispatchEvent(new CustomEvent("cxmail:refresh-messages"));
-          } catch (e) {
-            console.error("Failed to remove draft from previous account:", e);
-            useUIStore.getState().addToast({
-              type: "error",
-              message: "Couldn't remove the draft from the previous account",
-              duration: 4000,
-            });
-          }
-        }
-        draftContextStateRef.current = null;
-        setDraftContextState(null);
-        lastSavedHashRef.current = null;
-      });
+      // Chained on the serial save queue so it can't race an in-flight
+      // autosave. The next autosave creates the draft in the new account.
+      const migrate = saveQueueRef.current.then(leaveOldAccount);
       saveQueueRef.current = migrate.catch(() => {});
       await migrate.catch(() => {});
       // Guarantee a follow-up save even when nothing else changes (e.g. neither
@@ -1368,6 +1405,7 @@ export default function ComposeModal({
     },
     [
       composeSigContext,
+      leaveOldAccount,
       resolveContextualSignature,
       resolvedAccountId,
       scheduleAutosave,
@@ -1460,6 +1498,7 @@ export default function ComposeModal({
       if (replyContext?.review) await checkReview(replyContext);
       if (mcpReloadPendingRef.current || reload !== reloadRequestRef.current ||
           incompleteRef.current || resolvedAccountIdRef.current !== resolvedAccountId ||
+          (draftContextStateRef.current && draftAccountRef.current !== resolvedAccountId) ||
           (latestDraftRef.current && (
             outgoing.from_email !== latestDraftRef.current.outgoing.from_email ||
             outgoing.attachments !== latestDraftRef.current.outgoing.attachments ||
@@ -1607,8 +1646,8 @@ export default function ComposeModal({
     finalizedRef.current = true;
     // Prefer the autosaved UID over the original draftContext if autosave landed
     // before finalization. After draining, draftContextStateRef holds the latest.
-    const ctx = draftContextStateRef.current
-      ? { accountId: resolvedAccountId!, folder: draftContextStateRef.current.folder, uid: draftContextStateRef.current.uid }
+    const ctx = draftContextStateRef.current && draftAccountRef.current
+      ? { accountId: draftAccountRef.current, folder: draftContextStateRef.current.folder, uid: draftContextStateRef.current.uid }
       : null;
     if (ctx) {
       try {

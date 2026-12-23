@@ -67,6 +67,18 @@ pub fn enqueue(
         return Ok(());
     }
     let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    if super::old_mail::is_old(folder) {
+        // No server has this folder, so the change is only ours to keep.
+        let sql = match flag {
+            Flag::Seen => "UPDATE messages SET is_read=?4 WHERE account_id=?1 AND folder_name=?2 AND uid=?3",
+            Flag::Star => "UPDATE messages SET is_flagged=?4 WHERE account_id=?1 AND folder_name=?2 AND uid=?3",
+        };
+        for uid in uids {
+            tx.execute(sql, params![account, folder, uid, desired])?;
+        }
+        tx.commit()?;
+        return Ok(());
+    }
     let epoch: Option<u32> = tx.query_row(
         "SELECT (SELECT uidvalidity FROM sync_state WHERE account_id=?1 AND folder_name=?2)",
         params![account, folder],
@@ -149,6 +161,15 @@ pub fn current(conn: &Connection, change: &Change) -> Result<bool, AppError> {
 pub fn acknowledge(conn: &Connection, change: &Change) -> Result<(), AppError> {
     conn.execute("UPDATE pending_flags SET acknowledged=unixepoch() WHERE account_id=?1 AND folder_name=?2 AND uidvalidity=?3 AND uid=?4 AND revision=?5",
         params![change.account,change.folder,change.epoch,change.uid,change.revision])?;
+    Ok(())
+}
+
+/// Forget one change that turned out to be about another email.
+pub fn withdraw(conn: &Connection, change: &Change) -> Result<(), AppError> {
+    conn.execute(
+        "DELETE FROM pending_flags WHERE account_id=?1 AND folder_name=?2 AND uidvalidity=?3 AND uid=?4 AND revision=?5",
+        params![change.account, change.folder, change.epoch, change.uid, change.revision],
+    )?;
     Ok(())
 }
 

@@ -299,3 +299,18 @@ describe("inline hits", () => {
     expect(screen.getByText("FRESH")).toBeInTheDocument();
   });
 });
+
+it("lists a folder with old mail by the name people see", async () => {
+  useMailStore.setState({
+    foldersByAccount: {
+      "acc-1": [
+        { id: 1, account_id: "acc-1", name: "CXMail old mail 1", display_name: "Old Inbox", folder_type: "old" },
+        { id: 2, account_id: "acc-1", name: "[Gmail]/Trash", display_name: null, folder_type: "trash" },
+      ] as never,
+    },
+  });
+  await renderPalette();
+  fireEvent.change(paletteInput(), { target: { value: "old inbox" } });
+  expect(await screen.findByText("Old Inbox")).toBeTruthy();
+  expect(screen.queryByText(/CXMail old mail/)).toBeNull();
+});

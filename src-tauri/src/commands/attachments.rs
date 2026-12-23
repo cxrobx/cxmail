@@ -72,34 +72,46 @@ fn file_label(raw: &str) -> String {
     }
 }
 
-pub(super) fn mailbox_epoch(
+/// What a message must still be on the server for its files to be the ones
+/// listed here: in the same mailbox, and the same email (gotcha #75).
+#[derive(PartialEq)]
+pub(super) struct Expected {
+    epoch: u32,
+    stored: Vec<(u32, Option<String>)>,
+}
+
+pub(super) fn expected_at(
     c: &rusqlite::Connection,
     account_id: &str,
     folder: &str,
     uid: u32,
-) -> Result<u32, AppError> {
-    db::sync_state::get(c, account_id, folder)?
+) -> Result<Expected, AppError> {
+    let epoch = db::sync_state::get(c, account_id, folder)?
         .and_then(|state| state.uidvalidity)
         .filter(|v| *v != 0 && uid != 0)
-        .ok_or_else(|| AppError::General("Sync this folder before opening attachments.".into()))
+        .ok_or_else(|| AppError::General("Sync this folder before opening attachments.".into()))?;
+    Ok(Expected { epoch, stored: db::old_mail::message_ids(c, account_id, folder, &[uid])? })
 }
 
 pub(super) async fn fetch_message(
     account: &db::accounts::Account,
     folder: &str,
     uid: u32,
-    epoch: u32,
+    expected: &Expected,
     for_indexing: bool,
 ) -> Result<Vec<u8>, AppError> {
     use crate::email::imap;
     const LIMIT: usize = 80 * 1024 * 1024;
+    db::old_mail::check_on_server(folder)?;
     let mut session = imap::connect_for_account(account).await?;
     let fetched = async {
         let mailbox = session
             .examine(folder)
             .await
             .map_err(|e| AppError::Imap(e.to_string()))?;
-        if mailbox.uid_validity != Some(epoch) {
+        if mailbox.uid_validity != Some(expected.epoch)
+            || !imap::other_emails(&mut session, &expected.stored).await?.is_empty()
+        {
             return Err(AppError::General(
                 "The mailbox changed. Reopen the message.".into(),
             ));
@@ -134,7 +146,7 @@ pub async fn download_attachment(
     uid: u32,
     attachment_index: usize,
 ) -> Result<bool, AppError> {
-    let (account, meta, validity) = {
+    let (account, meta, expected) = {
         let c = state.open_read_conn()?;
         let account = db::accounts::get_by_id(&c, &account_id)?
             .filter(|a| a.is_active)
@@ -143,8 +155,8 @@ pub async fn download_attachment(
             .into_iter()
             .nth(attachment_index)
             .ok_or_else(|| AppError::NotFound("Attachment not found".into()))?;
-        let validity = mailbox_epoch(&c, &account_id, &folder, uid)?;
-        (account, meta, validity)
+        let expected = expected_at(&c, &account_id, &folder, uid)?;
+        (account, meta, expected)
     };
     let name = file_label(meta.filename.as_deref().unwrap_or("attachment"));
     let dest = tokio::task::spawn_blocking(move || {
@@ -158,7 +170,7 @@ pub async fn download_attachment(
     let path = dest
         .into_path()
         .map_err(|_| AppError::General("Choose a local file.".into()))?;
-    let raw = fetch_message(&account, &folder, uid, validity, false).await?;
+    let raw = fetch_message(&account, &folder, uid, &expected, false).await?;
     tokio::task::spawn_blocking(move || {
         let bytes = std::panic::catch_unwind(|| {
             parser::received_attachment(
@@ -282,7 +294,7 @@ pub async fn inspect_attachment(
 ) -> Result<usize, AppError> {
     let (epoch, id, meta) = {
         let c = state.open_read_conn()?;
-        let epoch = mailbox_epoch(&c, &account_id, &folder, uid)?;
+        let epoch = expected_at(&c, &account_id, &folder, uid)?.epoch;
         let id = db::intelligence::message_id(&c, &account_id, &folder, uid)?;
         let meta = db::messages::get_attachments(&c, &account_id, &folder, uid)?
             .into_iter()

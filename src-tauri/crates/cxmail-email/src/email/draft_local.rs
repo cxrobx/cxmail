@@ -8,10 +8,13 @@
 //! sync cycle reconciles state.
 
 use crate::db;
+use crate::email::{imap, sync};
 use crate::email::parser::{self, ParsedMessage};
 use crate::error::AppError;
+use crate::LockExt;
 use rusqlite::Connection;
 use std::panic::AssertUnwindSafe;
+use std::sync::Mutex;
 
 /// The header that carries a draft's stable identity through IMAP (v60,
 /// `db::drafts`). Every writer of a draft's MIME sets it; the folder sync
@@ -21,6 +24,29 @@ use std::panic::AssertUnwindSafe;
 /// degrade to "not found", never to a wrong match.
 pub const DRAFT_ID_HEADER: &str = "X-CXMail-Draft-Id";
 
+/// May the draft that was just saved to `folder` be stored here? Not next to the
+/// drafts of the mailbox before this one: it would agree with the server, and
+/// speak for the others when the next sync asks (gotcha #75). That sync sets
+/// them aside and brings this one in. The same goes when the server won't say.
+pub async fn may_store<S: imap::ImapIo>(
+    session: &mut async_imap::Session<S>,
+    db: &Mutex<Connection>,
+    account_id: &str,
+    folder: &str,
+) -> bool {
+    match sync::is_same_mailbox(session, db, account_id, folder).await {
+        Ok(true) => true,
+        Ok(false) => {
+            log::warn!("{folder} is another mailbox on the server, so the draft saved there waits for the next sync");
+            false
+        }
+        Err(e) => {
+            log::warn!("The draft saved in {folder} waits for the next sync: {e}");
+            false
+        }
+    }
+}
+
 /// Parse `raw` and persist a header row + body + address lists + attachments
 /// for a newly-created draft. The v40 FTS triggers index the insert
 /// automatically — no separate search write is needed (or possible; the
@@ -28,12 +54,14 @@ pub const DRAFT_ID_HEADER: &str = "X-CXMail-Draft-Id";
 ///
 /// `raw` is the RFC822 bytes that were just APPENDed to the IMAP server.
 /// `uid` is the UID the server assigned (obtained via UID SEARCH).
+/// `may_store` is what [`may_store`] said. After a no the draft is only parsed.
 pub fn persist_local_draft(
     conn: &Connection,
     account_id: &str,
     folder: &str,
     uid: u32,
     raw: &[u8],
+    may_store: bool,
 ) -> Result<ParsedMessage, AppError> {
     // Parser can panic on hostile MIME (see Gotcha #9). Drafts we just built
     // shouldn't trigger it, but the wrap keeps a malformed signature/HTML from
@@ -73,6 +101,10 @@ pub fn persist_local_draft(
     let snippet_str = parsed.snippet.clone();
     let has_attachments = !parsed.attachments.is_empty();
 
+    if !may_store {
+        return Ok(parsed);
+    }
+
     {
         let row = (
             uid,
@@ -99,6 +131,14 @@ pub fn persist_local_draft(
             cc_json.as_str(),
         );
         db::messages::insert_batch(conn, account_id, folder, &[row])?;
+    }
+    // It doesn't replace a row that is already at this UID. One with another
+    // Message-ID is from the mailbox before this one, and what follows would
+    // write this draft over its text.
+    let stored = db::messages::message_id_at(conn, account_id, folder, uid)?.flatten();
+    if stored.as_deref().and_then(normalize_message_id) != message_id_norm {
+        log::warn!("another email is stored at UID {uid} of {folder}, so the draft saved there waits for the next sync");
+        return Ok(parsed);
     }
 
     if let Err(e) = db::messages::insert_body(
@@ -158,6 +198,33 @@ pub fn draft_blobs_from_raw(raw: &[u8]) -> Vec<db::draft_blobs::DraftBlob> {
             data,
         })
         .collect()
+}
+
+/// Download the files of the draft at `uid` and cache them. `stored` is its row
+/// when it was opened (`old_mail::message_ids`): another draft's files must not
+/// end up in it, which is what a UID in a replaced mailbox would give (gotcha
+/// #75).
+pub async fn download_files<S: imap::ImapIo>(
+    session: &mut async_imap::Session<S>,
+    db: &Mutex<Connection>,
+    account_id: &str,
+    folder: &str,
+    uid: u32,
+    stored: &[(u32, Option<String>)],
+) -> Result<Vec<db::draft_blobs::DraftBlob>, AppError> {
+    imap::select_folder(session, folder).await?;
+    if !imap::other_emails(session, stored).await?.is_empty() {
+        return Err(AppError::NotFound("The server has another draft in this place now. Refresh the folder.".into()));
+    }
+    let blobs = draft_blobs_from_raw(&imap::fetch_body(session, uid).await?);
+    let conn = db.safe_lock();
+    let same = db::old_mail::message_ids(&conn, account_id, folder, &[uid]).is_ok_and(|now| now == stored);
+    if same {
+        if let Err(e) = db::draft_blobs::replace(&conn, account_id, folder, uid, &blobs) {
+            log::warn!("could not cache attachment bytes for draft UID {uid}: {e}");
+        }
+    }
+    Ok(blobs)
 }
 
 #[cfg(test)]
@@ -224,7 +291,7 @@ AAAAHGZ0eXA=\r\n\
     #[test]
     fn persist_local_draft_caches_real_attachment_bytes_but_not_inline_images() {
         let conn = schema_conn();
-        persist_local_draft(&conn, "acct", "[Gmail]/Drafts", 739, RAW_DRAFT_WITH_ATTACHMENT)
+        persist_local_draft(&conn, "acct", "[Gmail]/Drafts", 739, RAW_DRAFT_WITH_ATTACHMENT, true)
             .expect("persist must succeed");
 
         let blobs = db::draft_blobs::get(&conn, "acct", "[Gmail]/Drafts", 739).unwrap();
@@ -234,7 +301,7 @@ AAAAHGZ0eXA=\r\n\
         assert_eq!(blobs[0].data, vec![0x00, 0x00, 0x00, 0x1c, 0x66, 0x74, 0x79, 0x70]);
 
         // A prose-only draft writes nothing here.
-        persist_local_draft(&conn, "acct", "[Gmail]/Drafts", 740, RAW_DRAFT).unwrap();
+        persist_local_draft(&conn, "acct", "[Gmail]/Drafts", 740, RAW_DRAFT, true).unwrap();
         assert!(db::draft_blobs::get(&conn, "acct", "[Gmail]/Drafts", 740).unwrap().is_empty());
 
         // And the autosave UID churn evicts: edit_draft deletes the old row.
@@ -251,7 +318,7 @@ AAAAHGZ0eXA=\r\n\
     fn persist_local_draft_is_searchable() {
         let conn = schema_conn();
 
-        let parsed = persist_local_draft(&conn, "acct", "[Gmail]/Drafts", 500, RAW_DRAFT)
+        let parsed = persist_local_draft(&conn, "acct", "[Gmail]/Drafts", 500, RAW_DRAFT, true)
             .expect("persist must succeed — a nested transaction here is the bug");
         assert_eq!(
             parsed.subject.as_deref(),
@@ -294,5 +361,98 @@ AAAAHGZ0eXA=\r\n\
             hits.iter().any(|h| h.uid == 500),
             "the freshly-persisted draft must be FTS-searchable, got {hits:?}"
         );
+    }
+
+    /// Gotcha #75: the number the server gave this draft can still be another
+    /// draft's here, from the mailbox before, and that is the only copy.
+    #[test]
+    fn a_saved_draft_is_not_written_over_another_one() {
+        const DRAFTS: &str = "[Gmail]/Drafts";
+        let conn = schema_conn();
+        let theirs = std::str::from_utf8(RAW_DRAFT_WITH_ATTACHMENT).unwrap().replace("draft-test-2", "theirs");
+        persist_local_draft(&conn, "acct", DRAFTS, 2, theirs.as_bytes(), true).unwrap();
+        let all = || {
+            conn.query_row(
+                "SELECT m.subject || m.message_id || m.to_list || m.snippet || b.plain_text
+                     || (SELECT group_concat(filename) FROM attachments a WHERE a.message_uid = m.uid)
+                     || (SELECT group_concat(filename) FROM draft_attachment_blobs d WHERE d.message_uid = m.uid)
+                 FROM messages m JOIN message_bodies b USING (account_id, folder_name, uid) WHERE m.uid = 2",
+                [],
+                |r| r.get::<_, String>(0),
+            )
+            .unwrap()
+        };
+        let before = all();
+        assert!(before.contains("whole loop") && before.contains("Walkthrough"), "{before}");
+        assert!(persist_local_draft(&conn, "acct", DRAFTS, 2, RAW_DRAFT, true).is_ok(), "the server has it, so it is saved");
+        assert_eq!(all(), before);
+        // The same one again is no stranger.
+        assert!(persist_local_draft(&conn, "acct", DRAFTS, 2, theirs.replace("whole loop", "WHOLE LOOP").as_bytes(), true).is_ok());
+        assert!(all().contains("WHOLE LOOP"));
+    }
+
+    /// Gotcha #75: among the drafts of a replaced mailbox the new one would pass
+    /// for proof that it isn't replaced.
+    #[test]
+    fn a_draft_that_may_not_be_stored_is_only_parsed() {
+        let conn = schema_conn();
+        let parsed = persist_local_draft(&conn, "acct", "[Gmail]/Drafts", 3, RAW_DRAFT, false).unwrap();
+        assert!(parsed.subject.unwrap().contains("Brightloom"));
+        assert!(db::messages::get_uids_for_folder(&conn, "acct", "[Gmail]/Drafts").unwrap().is_empty());
+    }
+
+    /// Gotcha #75: the files of the draft that has this number now must not go
+    /// out with the one that was opened.
+    #[tokio::test]
+    async fn a_draft_gets_its_own_files_or_none() {
+        use crate::email::body_fetch::tests::wire;
+        const DRAFTS: &str = "[Gmail]/Drafts";
+        // (Message-ID there, does the folder start again meanwhile?, files, cached)
+        for (there, restarts, files, cached) in [
+            ("<draft-test-2@cxmail.app>", false, Some(1), 1),
+            ("<theirs@heron.example>", false, None, 0),
+            ("<draft-test-2@cxmail.app>", true, Some(1), 0),
+        ] {
+            let path = std::env::temp_dir().join(format!("cxmail-draft-files-{}-{}.db", std::process::id(), uuid::Uuid::new_v4()));
+            let conn = Connection::open(&path).unwrap();
+            crate::db::schema::initialize(&conn).unwrap();
+            conn.execute_batch(
+                "INSERT INTO accounts (id, email, provider, imap_host, smtp_host)
+                     VALUES ('acct', 'me@kestrel.example', 'gmail', 'imap.example', 'smtp.example');
+                 INSERT INTO messages (account_id, folder_name, uid, date, message_id)
+                     VALUES ('acct', '[Gmail]/Drafts', 5, '2026-08-25T04:43:25Z', '<draft-test-2@cxmail.app>');",
+            )
+            .unwrap();
+            let stored = crate::db::old_mail::message_ids(&conn, "acct", DRAFTS, &[5]).unwrap();
+            let other = Mutex::new(Connection::open(&path).unwrap());
+            let (mut session, _) = wire(move |cmd| {
+                let mut out = Vec::new();
+                if cmd.starts_with("SELECT") {
+                    out.push("* OK [UIDVALIDITY 1] ok".into());
+                    out.push("* OK [UIDNEXT 9] ok".into());
+                } else if cmd.contains("MESSAGE-ID") {
+                    let head = format!("Message-ID: {there}\r\n\r\n");
+                    out.push(format!("* 1 FETCH (UID 5 BODY[HEADER.FIELDS (MESSAGE-ID)] {{{}}}\r\n{head})", head.len()));
+                } else if cmd.starts_with("UID FETCH") {
+                    if restarts {
+                        let sql = "UPDATE messages SET message_id = '<theirs@heron.example>'";
+                        other.safe_lock().execute(sql, []).unwrap();
+                    }
+                    let raw = std::str::from_utf8(RAW_DRAFT_WITH_ATTACHMENT).unwrap();
+                    out.push(format!("* 1 FETCH (UID 5 BODY[] {{{}}}\r\n{raw})", raw.len()));
+                }
+                out.push("{tag} OK done".into());
+                out
+            })
+            .await;
+            let db = Mutex::new(conn);
+            let got = download_files(&mut session, &db, "acct", DRAFTS, 5, &stored).await;
+            assert_eq!(got.ok().map(|f| f.len()), files, "{there} {restarts}");
+            assert_eq!(crate::db::draft_blobs::get(&db.safe_lock(), "acct", DRAFTS, 5).unwrap().len(), cached, "{there} {restarts}");
+            drop(db);
+            for ext in ["", "-wal", "-shm"] {
+                let _ = std::fs::remove_file(format!("{}{ext}", path.display()));
+            }
+        }
     }
 }

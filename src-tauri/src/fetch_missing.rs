@@ -34,6 +34,7 @@
 use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
@@ -72,6 +73,8 @@ pub struct Gate {
     running: tokio::sync::Mutex<()>,
     /// When the last sync that completed cleanly STARTED.
     last_good_start: Mutex<Option<Instant>>,
+    /// The next sync is to read the whole folder again.
+    everything: AtomicBool,
 }
 
 pub struct GateGuard<'a> {
@@ -86,6 +89,18 @@ impl Gate {
     pub async fn enter(&self) -> GateGuard<'_> {
         let held = tokio::time::timeout(GATE_WAIT, self.running.lock()).await.ok();
         GateGuard { gate: self, started: Instant::now(), _held: held }
+    }
+
+    /// Have the next sync read the whole folder, not only what is new. Kept
+    /// here rather than in the database, where winding the folder back would
+    /// take away what the sync first tells a replaced mailbox by (gotcha #75).
+    pub fn ask_for_everything(&self) {
+        self.everything.store(true, Ordering::Relaxed);
+    }
+
+    /// Was that asked? Only the first to ask gets a yes.
+    pub fn everything_asked(&self) -> bool {
+        self.everything.swap(false, Ordering::Relaxed)
     }
 
     async fn wait_until_free(&self) {
@@ -212,7 +227,7 @@ fn search_folders(
                 Some("archive") => 0,
                 Some("trash") => 2,
                 Some("spam") => 3,
-                Some("inbox" | "sent" | "drafts") => return None,
+                Some("inbox" | "sent" | "drafts" | db::old_mail::FOLDER_TYPE) => return None,
                 _ if gmail => return None,
                 _ => 1,
             };
@@ -430,7 +445,7 @@ async fn sync_account(
                 return Ok(());
             }
             let session = opened(&mut open, &account).await?;
-            locate_message(&state, &account, &job.search_in, id, session).await?;
+            locate_message(&state, app, &account, &job.search_in, id, session).await?;
         }
         Ok(())
     }
@@ -543,7 +558,7 @@ pub async fn fetch_missing_mail(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::atomic::AtomicUsize;
 
     fn job(n: usize) -> Job {
         Job { account_id: format!("a{n}"), email: format!("a{n}@x.example"), folders: vec!["Drafts".into()], ids: vec![], search_in: vec![] }
@@ -685,6 +700,17 @@ mod tests {
         assert!(gate.synced_since(requested));
     }
 
+    /// "Force full sync" is a wish for the next sync, and one sync grants it.
+    #[test]
+    fn everything_is_read_once_per_wish() {
+        let gate = Gate::default();
+        assert!(!gate.everything_asked());
+        gate.ask_for_everything();
+        gate.ask_for_everything();
+        assert!(gate.everything_asked());
+        assert!(!gate.everything_asked());
+    }
+
     #[tokio::test(start_paused = true)]
     async fn a_failed_sync_answers_nobody() {
         let gate = Gate::default();
@@ -740,8 +766,8 @@ mod tests {
     #[test]
     fn drafts_look_in_the_most_recently_used_account_first_and_refused_logins_last() {
         let conn = mailbox();
-        db::drafts::link(&conn, "old", "one", "Drafts", 1, 1).unwrap();
-        db::drafts::link(&conn, "new", "three", "Drafts", 1, 1).unwrap();
+        db::drafts::link(&conn, "old", "one", "Drafts", 1, 1, None).unwrap();
+        db::drafts::link(&conn, "new", "three", "Drafts", 1, 1, None).unwrap();
         conn.execute("UPDATE drafts SET updated_at = '2020-01-01T00:00:00.000Z' WHERE draft_id = 'old'", [])
             .unwrap();
         let target = Target::Draft("missing".into());
@@ -807,18 +833,18 @@ mod tests {
             conn.execute("INSERT INTO folders (account_id, name, folder_type) VALUES ('two', ?1, ?2)", [name, kind]).unwrap();
         }
         let draft = Target::Draft("d1".into());
-        db::drafts::link(&conn, "d1", "two", "Trash", 1, 4).unwrap();
+        db::drafts::link(&conn, "d1", "two", "Trash", 1, 4, None).unwrap();
         assert!(!draft.is_here(&conn, None).unwrap());
-        db::drafts::link(&conn, "d1", "two", "Drafts", 1, 5).unwrap();
+        db::drafts::link(&conn, "d1", "two", "Drafts", 1, 5, None).unwrap();
         assert!(!draft.is_here(&conn, None).unwrap(), "this Mac has never read that folder");
         db::sync_state::upsert_success(&conn, "two", "Drafts", 5, 1).unwrap();
         assert!(draft.is_here(&conn, None).unwrap());
         // Renumbered: UID 5 may be another draft now, until a sync finds this one.
-        db::sync_state::reset_for_uidvalidity_change(&conn, "two", "Drafts").unwrap();
+        conn.execute("UPDATE sync_state SET uidvalidity = NULL WHERE account_id = 'two'", []).unwrap();
         assert!(!draft.is_here(&conn, None).unwrap());
         db::sync_state::upsert_success(&conn, "two", "Drafts", 9, 2).unwrap();
         assert!(!draft.is_here(&conn, None).unwrap());
-        db::drafts::link(&conn, "d1", "two", "Drafts", 2, 9).unwrap();
+        db::drafts::link(&conn, "d1", "two", "Drafts", 2, 9, None).unwrap();
         assert!(draft.is_here(&conn, None).unwrap());
     }
 
@@ -830,7 +856,7 @@ mod tests {
         let jobs = plan(&conn, &code, None, None, false, |_| false).unwrap().jobs;
         assert!(jobs.iter().all(|j| j.ids.is_empty() && j.search_in.is_empty()), "a hash alone can't be searched for");
 
-        for (name, kind) in [("INBOX", "inbox"), ("Drafts", "drafts"), ("Junk", "spam"), ("Trash", "trash"), ("Clients", "other"), ("Archive", "archive")] {
+        for (name, kind) in [("INBOX", "inbox"), ("Drafts", "drafts"), ("Junk", "spam"), ("Trash", "trash"), ("Clients", "other"), ("CXMail old mail 1", db::old_mail::FOLDER_TYPE), ("Archive", "archive")] {
             conn.execute("INSERT INTO folders (account_id, name, folder_type) VALUES ('three', ?1, ?2)", [name, kind]).unwrap();
         }
         conn.execute(

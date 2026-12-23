@@ -7,8 +7,8 @@ use crate::email::{
     gcal::{Conferencing, EventPatch, GcalClient, NewEvent, SendUpdates},
     imap, loose_text, parser, smtp, zoom_sync,
 };
+use crate::email::moving;
 use crate::email::body_fetch::{At, MailAction};
-use futures::StreamExt;
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{
@@ -945,6 +945,12 @@ pub struct SendCalendarInvitesParams {
     pub event_id: i64,
     #[schemars(description = "Must be true after the user reviews the full attendee list.")]
     pub confirmed: Option<bool>,
+}
+
+/// The answer of an action on an email that had left before it was asked for. No
+/// error: a second tap on the phone gets here, and what it wanted is so.
+fn already_left(folder: &str, uid: u32) -> String {
+    format!("UID {uid} is no longer in {folder} on the mail server, so there was nothing left to do.")
 }
 
 /// The address a draft goes out FROM, and the signature that belongs to it.
@@ -3491,6 +3497,32 @@ impl CxMailMcp {
         self.claimed.clone()
     }
 
+    /// Run `action` on the server for the email at `uid`, once that is sure to be
+    /// the one stored here. False when it had already left and nothing was sent.
+    /// `failed` goes in front of what the server says. Uses the account's held
+    /// session (gotcha #69): no login per action.
+    async fn act_on_email(
+        &self,
+        account: &db::accounts::Account,
+        folder: &str,
+        uid: u32,
+        action: MailAction<'_>,
+        failed: &str,
+    ) -> Result<bool, McpError> {
+        use super::codes;
+        let means = codes::what_is_meant(&self.open_db()?, &account.id, folder, uid)?;
+        if !codes::confirm_on_server(&codes::Live, || self.open_db(), account, folder, uid, means).await? {
+            return Ok(false);
+        }
+        let expect = codes::expected();
+        let at = At { folder, uid, expect: expect.as_deref() };
+        crate::email::body_fetch::shared()
+            .act(account, at, action)
+            .await
+            .map_err(|e| McpError::internal_error(format!("{failed}{e}"), None))?;
+        Ok(true)
+    }
+
     fn get_account(
         &self,
         conn: &rusqlite::Connection,
@@ -4392,7 +4424,10 @@ impl CxMailMcp {
                     "{} | {} | {} ({} unread)",
                     account.email,
                     f.name,
-                    f.folder_type.as_deref().unwrap_or("other"),
+                    match (f.folder_type.as_deref().unwrap_or("other"), &f.display_name) {
+                        (db::old_mail::FOLDER_TYPE, Some(shown)) => format!("{shown}, kept on this Mac only"),
+                        (kind, _) => kind.to_string(),
+                    },
                     f.unread_count
                 ));
             }
@@ -5249,6 +5284,7 @@ impl CxMailMcp {
         let (uidvalidity, _) = imap::select_folder(&mut session, drafts_folder)
             .await
             .map_err(|e| McpError::internal_error(format!("{e}"), None))?;
+        let looking = std::sync::Mutex::new(self.open_db()?);
         // `\Seen \Draft` matches the Tauri save_draft path so drafts don't
         // show as unread and the RFC 3501 \Draft marker is set.
         session
@@ -5266,6 +5302,8 @@ impl CxMailMcp {
             .map_err(|e| {
                 McpError::internal_error(format!("UID lookup after APPEND failed: {}", e), None)
             })?;
+        let may_store =
+            crate::email::draft_local::may_store(&mut session, &looking, &account.id, drafts_folder).await;
         let _ = imap::disconnect(session, &account.email).await;
 
         // Persist locally so MCP search_emails finds the draft immediately.
@@ -5278,6 +5316,7 @@ impl CxMailMcp {
             drafts_folder,
             uid,
             raw.as_bytes(),
+            may_store,
         ) {
             log::warn!(
                 "MCP compose_draft: local cache write failed for UID {}: {}",
@@ -5291,6 +5330,7 @@ impl CxMailMcp {
             drafts_folder,
             uidvalidity,
             uid,
+            Some(&message_id_header),
         ) {
             log::warn!(
                 "MCP compose_draft: drafts row for {} not written: {}",
@@ -5582,6 +5622,11 @@ impl CxMailMcp {
         let source_folder = row.as_ref().map_or(drafts_folder, |r| r.folder_name.as_str());
         db::draft_cleanup::ensure_current(&conn, &params.account_id, source_folder, old_uid)
             .map_err(|e| McpError::invalid_params(e.to_string(), None))?;
+        // Everything the IMAP section needs from the DB, read here: the
+        // handler future must stay `Send`, and `&Connection` is not. Above the
+        // claim, which an error here would leave behind.
+        let stored_draft = db::old_mail::message_ids(&conn, &params.account_id, source_folder, &[old_uid])
+            .map_err(|e| McpError::internal_error(format!("DB error: {e}"), None))?;
         let claim_token = uuid::Uuid::new_v4().to_string();
         let (draft_id, old_folder, row_uidvalidity, claimed) = match row {
             Some(row) => {
@@ -5619,17 +5664,12 @@ impl CxMailMcp {
                 false,
             ),
         };
-        // Everything the IMAP section needs from the DB, read here: the
-        // handler future must stay `Send`, and `&Connection` is not.
-        let local_row_present =
-            db::messages::get_by_uid(&conn, &params.account_id, &old_folder, old_uid)
-                .ok()
-                .flatten()
-                .is_some();
+        let message_id_bare = format!("{}@cxmail.app", uuid::Uuid::new_v4());
+        let message_id_header = format!("<{}>", message_id_bare);
 
         // ── IMAP — releases the claim on any failure ────────────────────
         let imap_outcome: Result<
-            (u32, u32, Result<(), String>, String, u32, Vec<u32>),
+            (u32, u32, Result<(), String>, String, u32, Vec<crate::email::draft_revisions::Retired>, bool),
             McpError,
         > = async {
             let mut session = imap::connect_for_account(&account)
@@ -5697,13 +5737,24 @@ impl CxMailMcp {
                         .map_err(|e| {
                             McpError::internal_error(format!("Draft preflight failed: {}", e), None)
                         })?;
-                    if !on_server {
+                    // And that it is this draft, not one a new mailbox has
+                    // there (gotcha #75).
+                    let known = (claimed || !addressed_by_uid).then_some(draft_id.as_str());
+                    let ours = on_server
+                        && crate::email::draft_revisions::is_same_draft(
+                            &mut session, &scan, old_uid, known, &stored_draft,
+                        )
+                        .await
+                        .map_err(|e| {
+                            McpError::internal_error(format!("Draft preflight failed: {}", e), None)
+                        })?;
+                    if !ours {
                         let _ = imap::disconnect(session, &account.email).await;
                         return Err(stale_draft_error(
                             old_uid,
                             &old_folder,
                             &account.email,
-                            local_row_present,
+                            !stored_draft.is_empty(),
                         ));
                     }
                     old_uid
@@ -5726,8 +5777,6 @@ impl CxMailMcp {
             }
             let styled_html = crate::email::inline_styles::apply_inline_font_styles(&html_body);
 
-            let message_id_bare = format!("{}@cxmail.app", uuid::Uuid::new_v4());
-            let message_id_header = format!("<{}>", message_id_bare);
 
             // Plain email strings → recipient lists (no display name from MCP params).
             let to_recipients = |addrs: &[String]| -> Vec<smtp::EmailRecipient> {
@@ -5796,6 +5845,7 @@ impl CxMailMcp {
             let (uidvalidity, _) = imap::select_folder(&mut session, drafts_folder)
                 .await
                 .map_err(|e| McpError::internal_error(format!("{e}"), None))?;
+            let looking = std::sync::Mutex::new(self.open_db()?);
             session
                 .append(
                     drafts_folder,
@@ -5816,6 +5866,9 @@ impl CxMailMcp {
                         )
                     })?;
 
+            let may_store =
+                crate::email::draft_local::may_store(&mut session, &looking, &account.id, drafts_folder).await;
+
             // Retire the old revision, in the folder it lived in. `UID EXPUNGE`
             // removes exactly this UID; a mailbox-wide EXPUNGE would also purge
             // anything another client had marked `\\Deleted` there.
@@ -5823,19 +5876,19 @@ impl CxMailMcp {
             // race left behind, so Drafts ends with one copy. Never anything at
             // or above `new_uid`: that is a newer writer's.
             let to_retire =
-                crate::email::draft_revisions::superseded(&revisions, target_uid, new_uid);
+                crate::email::draft_revisions::superseded(&revisions, Some(target_uid), new_uid);
             let retired =
                 crate::email::draft_revisions::retire(&mut session, &old_folder, &to_retire).await;
-            let old_removed: Result<(), String> = if retired.contains(&target_uid) {
+            let old_removed: Result<(), String> = if retired.iter().any(|(gone, _)| *gone == target_uid) {
                 Ok(())
             } else {
                 Err("UID STORE/EXPUNGE refused (see the log)".to_string())
             };
             let _ = imap::disconnect(session, &account.email).await;
-            Ok((new_uid, uidvalidity, old_removed, raw, target_uid, retired))
+            Ok((new_uid, uidvalidity, old_removed, raw, target_uid, retired, may_store))
         }
         .await;
-        let (new_uid, uidvalidity, old_removed, raw, target_uid, retired) = match imap_outcome {
+        let (new_uid, uidvalidity, old_removed, raw, target_uid, retired, may_store) = match imap_outcome {
             Ok(v) => v,
             Err(e) => {
                 if claimed {
@@ -5851,7 +5904,7 @@ impl CxMailMcp {
         // within the generation, so a writer that outlived an expired claim
         // cannot drag the pointer backwards.
         let pointed = if claimed {
-            db::drafts::advance(&conn, &draft_id, &claim_token, uidvalidity, new_uid)
+            db::drafts::advance(&conn, &draft_id, &claim_token, uidvalidity, new_uid, Some(&message_id_header))
         } else {
             db::drafts::link(
                 &conn,
@@ -5860,6 +5913,7 @@ impl CxMailMcp {
                 drafts_folder,
                 uidvalidity,
                 new_uid,
+                Some(&message_id_header),
             )
         };
         if let Err(e) = pointed {
@@ -5886,7 +5940,7 @@ impl CxMailMcp {
         let dup_note = match &old_removed {
             Ok(()) => {
                 if let Err(e) =
-                    db::messages::delete_uids(&conn, &params.account_id, &old_folder, &retired)
+                    crate::email::draft_revisions::evict(&conn, &params.account_id, &old_folder, &retired)
                 {
                     log::warn!(
                         "MCP edit_draft: local DB delete of old UID {} failed: {}",
@@ -5912,6 +5966,7 @@ impl CxMailMcp {
             drafts_folder,
             new_uid,
             raw.as_bytes(),
+            may_store,
         ) {
             log::warn!(
                 "MCP edit_draft: local cache write for new UID {} failed: {}",
@@ -6172,13 +6227,8 @@ impl CxMailMcp {
             ));
         }
 
-        // On the account's held session (gotcha #69): no login per action.
-        let expect = super::codes::expected();
-        let at = At { folder: &params.from_folder, uid: params.uid, expect: expect.as_deref() };
-        crate::email::body_fetch::shared()
-            .act(&account, at, MailAction::Move { to: &params.to_folder })
-            .await
-            .map_err(|e| McpError::internal_error(format!("Move failed: {}", e), None))?;
+        let action = MailAction::Move { to: &params.to_folder };
+        let done = self.act_on_email(&account, &params.from_folder, params.uid, action, "Move failed: ").await?;
 
         // The row leaves `from_folder`; notify so any list showing it refreshes.
         notify(
@@ -6187,10 +6237,11 @@ impl CxMailMcp {
         )
         .await;
 
-        Ok(CallToolResult::success(vec![Content::text(format!(
-            "Moved UID {} from {} to {}",
-            params.uid, params.from_folder, params.to_folder
-        ))]))
+        Ok(CallToolResult::success(vec![Content::text(if done {
+            format!("Moved UID {} from {} to {}", params.uid, params.from_folder, params.to_folder)
+        } else {
+            already_left(&params.from_folder, params.uid)
+        })]))
     }
 
     #[tool(
@@ -6216,12 +6267,8 @@ impl CxMailMcp {
             ));
         }
 
-        let expect = super::codes::expected();
-        let at = At { folder: &params.folder, uid: params.uid, expect: expect.as_deref() };
-        crate::email::body_fetch::shared()
-            .act(&account, at, MailAction::Move { to: archive })
-            .await
-            .map_err(|e| McpError::internal_error(format!("{}", e), None))?;
+        let action = MailAction::Move { to: archive };
+        let done = self.act_on_email(&account, &params.folder, params.uid, action, "").await?;
 
         notify(
             &Envelope::new("email-mutated", &params.account_id, &params.folder, params.uid)
@@ -6229,10 +6276,11 @@ impl CxMailMcp {
         )
         .await;
 
-        Ok(CallToolResult::success(vec![Content::text(format!(
-            "Archived UID {} from {}",
-            params.uid, params.folder
-        ))]))
+        Ok(CallToolResult::success(vec![Content::text(if done {
+            format!("Archived UID {} from {}", params.uid, params.folder)
+        } else {
+            already_left(&params.folder, params.uid)
+        })]))
     }
 
     #[tool(
@@ -6259,12 +6307,8 @@ impl CxMailMcp {
             }
         };
 
-        let expect = super::codes::expected();
-        let at = At { folder: &params.folder, uid: params.uid, expect: expect.as_deref() };
-        crate::email::body_fetch::shared()
-            .act(&account, at, MailAction::Flag { add, flag })
-            .await
-            .map_err(|e| McpError::internal_error(format!("{}", e), None))?;
+        let action = MailAction::Flag { add, flag };
+        let done = self.act_on_email(&account, &params.folder, params.uid, action, "").await?;
 
         // The row persists (only its flag/read state changed), so the list
         // refresh + row flash both apply.
@@ -6274,10 +6318,11 @@ impl CxMailMcp {
         )
         .await;
 
-        Ok(CallToolResult::success(vec![Content::text(format!(
-            "Set {} on UID {}",
-            params.flag, params.uid
-        ))]))
+        Ok(CallToolResult::success(vec![Content::text(if done {
+            format!("Set {} on UID {}", params.flag, params.uid)
+        } else {
+            already_left(&params.folder, params.uid)
+        })]))
     }
 
     #[tool(
@@ -6978,37 +7023,31 @@ impl CxMailMcp {
             .optional()
             .map_err(|e| McpError::internal_error(format!("DB error: {e}"), None))?;
 
-        let expect = super::codes::expected();
-        let at = At { folder: &params.folder, uid: params.uid, expect: expect.as_deref() };
-        if permanent {
+        let trash = db::folders::folder_for_account(&conn, &account.id, &account.provider, "trash");
+        // Trash onto itself used to fall through to COPY + \Deleted +
+        // EXPUNGE: a permanent delete nobody asked for.
+        if !permanent && params.folder == trash {
+            return Err(McpError::invalid_params(
+                format!("UID {} is already in {}. Pass permanent=true to delete it for good.", params.uid, trash),
+                None,
+            ));
+        }
+        let (action, failed) = if permanent {
             // This one UID only: a mailbox-wide EXPUNGE would also purge what
             // another client has marked \Deleted in the folder.
-            crate::email::body_fetch::shared()
-                .act(&account, at, MailAction::Expunge)
-                .await
-                .map_err(|e| McpError::internal_error(format!("Permanent delete failed: {}", e), None))?;
+            (MailAction::Expunge, "Permanent delete failed: ")
         } else {
-            let trash = db::folders::folder_for_account(&conn, &account.id, &account.provider, "trash");
-            // Trash onto itself used to fall through to COPY + \Deleted +
-            // EXPUNGE: a permanent delete nobody asked for.
-            if params.folder == trash {
-                return Err(McpError::invalid_params(
-                    format!("UID {} is already in {}. Pass permanent=true to delete it for good.", params.uid, trash),
-                    None,
-                ));
-            }
-            crate::email::body_fetch::shared()
-                .act(&account, at, MailAction::Move { to: &trash })
-                .await
-                .map_err(|e| {
-                    McpError::internal_error(format!("Move to trash failed: {}", e), None)
-                })?;
-        }
+            (MailAction::Move { to: &trash }, "Move to trash failed: ")
+        };
+        let done = self.act_on_email(&account, &params.folder, params.uid, action, failed).await?;
 
         // Remove from local DB cache
         if let Some((id, message_id)) = row {
-            conn.execute("DELETE FROM messages WHERE id = ?1 AND message_id IS ?2", rusqlite::params![id, message_id])
-                .map_err(|e| McpError::internal_error(format!("DB cleanup failed: {}", e), None))?;
+            conn.execute(
+                "DELETE FROM messages WHERE id = ?1 AND message_id IS ?2 AND folder_name = ?3",
+                rusqlite::params![id, message_id, params.folder],
+            )
+            .map_err(|e| McpError::internal_error(format!("DB cleanup failed: {}", e), None))?;
         }
 
         notify(
@@ -7022,10 +7061,11 @@ impl CxMailMcp {
         } else {
             "Moved to trash"
         };
-        Ok(CallToolResult::success(vec![Content::text(format!(
-            "{} UID {} from {}",
-            action, params.uid, params.folder
-        ))]))
+        Ok(CallToolResult::success(vec![Content::text(if done {
+            format!("{} UID {} from {}", action, params.uid, params.folder)
+        } else {
+            already_left(&params.folder, params.uid)
+        })]))
     }
 
     #[tool(
@@ -7052,95 +7092,28 @@ impl CxMailMcp {
         let account = self.get_account(&conn, &params.account_id)?;
         let permanent = params.permanent.unwrap_or(false);
         let count = params.uids.len();
+        db::old_mail::check_on_server(&params.folder).map_err(|e| McpError::invalid_params(e.to_string(), None))?;
+        let trash = db::folders::folder_for_account(&conn, &account.id, &account.provider, "trash");
+        // As in `delete_email`: without a MOVE this would delete them for good.
+        if !permanent && params.folder == trash {
+            return Err(McpError::invalid_params(
+                format!("Those are already in {trash}. Pass permanent=true to delete them for good."),
+                None,
+            ));
+        }
+        // The emails listed so far. What a sync puts at the same UIDs while this
+        // connects is other mail (gotcha #75).
+        let asked = moving::asked(&conn, &account.id, &params.folder, params.uids.clone(), None)
+            .map_err(|e| McpError::internal_error(format!("DB error: {e}"), None))?;
+        let conn = std::sync::Mutex::new(conn);
 
         let mut session = imap::connect_for_account(&account)
             .await
             .map_err(|e| McpError::internal_error(format!("IMAP connect failed: {}", e), None))?;
-        let _ = imap::select_folder(&mut session, &params.folder).await;
-
-        // Chunk UIDs into batches of 200 to stay under IMAP command line limits
-        const CHUNK_SIZE: usize = 200;
-        let chunks: Vec<&[u32]> = params.uids.chunks(CHUNK_SIZE).collect();
-        let mut errors: Vec<String> = Vec::new();
-        let mut succeeded: usize = 0;
-
-        let trash = {
-            let conn = self.open_db()?;
-            db::folders::folder_for_account(&conn, &account.id, &account.provider, "trash")
-        };
-        let trash = trash.as_str();
-
-        for (idx, chunk) in chunks.iter().enumerate() {
-            let uid_list: String = chunk
-                .iter()
-                .map(|u| u.to_string())
-                .collect::<Vec<_>>()
-                .join(",");
-
-            if permanent {
-                // STORE +\Deleted then EXPUNGE per chunk
-                let store_ok = {
-                    match session.uid_store(&uid_list, "+FLAGS (\\Deleted)").await {
-                        Ok(stream) => {
-                            futures::pin_mut!(stream);
-                            while stream.as_mut().next().await.is_some() {}
-                            Ok(())
-                        }
-                        Err(e) => Err(format!("STORE failed: {}", e)),
-                    }
-                };
-                if let Err(e) = store_ok {
-                    errors.push(format!("chunk {}: {}", idx, e));
-                    continue;
-                }
-                if let Err(e) = imap::expunge(&mut session).await {
-                    errors.push(format!("chunk {}: EXPUNGE failed: {}", idx, e));
-                    continue;
-                }
-                succeeded += chunk.len();
-            } else {
-                // Bulk UID MOVE with comma-separated list (RFC 6851)
-                let moved = session.uid_mv(&uid_list, trash).await.is_ok();
-                if moved {
-                    succeeded += chunk.len();
-                } else {
-                    // Fallback: bulk COPY + \Deleted + EXPUNGE
-                    if let Err(e) = session.uid_copy(&uid_list, trash).await {
-                        errors.push(format!("chunk {}: COPY failed: {}", idx, e));
-                        continue;
-                    }
-                    let store_ok = {
-                        match session.uid_store(&uid_list, "+FLAGS (\\Deleted)").await {
-                            Ok(stream) => {
-                                futures::pin_mut!(stream);
-                                while stream.as_mut().next().await.is_some() {}
-                                Ok(())
-                            }
-                            Err(e) => Err(format!("STORE failed: {}", e)),
-                        }
-                    };
-                    if let Err(e) = store_ok {
-                        errors.push(format!("chunk {}: {}", idx, e));
-                        continue;
-                    }
-                    if let Err(e) = imap::expunge(&mut session).await {
-                        errors.push(format!("chunk {}: EXPUNGE failed: {}", idx, e));
-                        continue;
-                    }
-                    succeeded += chunk.len();
-                }
-            }
-        }
-
+        let to = (!permanent).then_some(trash.as_str());
+        let removed = moving::remove_many(&mut session, &conn, &account.id, &params.folder, to, &asked).await;
         let _ = imap::disconnect(session, &account.email).await;
-
-        // Bulk delete from local DB
-        for uid in &params.uids {
-            let _ = conn.execute(
-                "DELETE FROM messages WHERE account_id = ?1 AND folder_name = ?2 AND uid = ?3",
-                rusqlite::params![params.account_id, params.folder, uid],
-            );
-        }
+        let removed = removed.map_err(|e| McpError::internal_error(format!("Nothing was deleted. {e}"), None))?;
 
         // One notification triggers a full list refresh on the app side; the
         // representative UID is just a hint (deleted rows leave the list anyway).
@@ -7157,19 +7130,17 @@ impl CxMailMcp {
             "Moved to trash"
         };
         let mut msg = format!(
-            "{} {}/{} emails from {} ({} chunks of up to {})",
+            "{} {}/{} emails from {}",
             action,
-            succeeded,
+            removed.uids.len(),
             count,
             params.folder,
-            chunks.len(),
-            CHUNK_SIZE
         );
-        if !errors.is_empty() {
+        if !removed.problems.is_empty() {
             msg.push_str(&format!(
                 "\nErrors ({}):\n  {}",
-                errors.len(),
-                errors.join("\n  ")
+                removed.problems.len(),
+                removed.problems.join("\n  ")
             ));
         }
         Ok(CallToolResult::success(vec![Content::text(msg)]))
@@ -8045,6 +8016,15 @@ impl CxMailMcp {
                 }
             }
         }
+        // Which emails these are, as listed: the numbers may be other emails'
+        // by the time the server is told (gotcha #75).
+        let mut push_ids = std::collections::HashMap::new();
+        for ((account_id, folder), (seen, flagged)) in &push_groups {
+            let uids: Vec<u32> = seen.iter().chain(flagged).copied().collect();
+            let ids = db::old_mail::message_ids(&conn, account_id, folder, &uids)
+                .map_err(|e| McpError::internal_error(format!("DB error: {e}"), None))?;
+            push_ids.insert((account_id.clone(), folder.clone()), ids);
+        }
         let mut push_accounts: std::collections::HashMap<String, db::accounts::Account> =
             std::collections::HashMap::new();
         for (account_id, _) in push_groups.keys() {
@@ -8167,8 +8147,23 @@ impl CxMailMcp {
                 let _ = imap::disconnect(session, &account.email).await;
                 continue;
             }
+            let stored = push_ids.remove(&(account_id.clone(), folder.clone())).unwrap_or_default();
+            let there = match imap::compare_emails(&mut session, &stored).await {
+                Ok(there) => there,
+                Err(e) => {
+                    push_failed += seen_uids.len() + flagged_uids.len();
+                    push_errors.push(format!("{email} {folder}: {e}"));
+                    let _ = imap::disconnect(session, &account.email).await;
+                    continue;
+                }
+            };
             for (uids, flag) in [(&seen_uids, "\\Seen"), (&flagged_uids, "\\Flagged")] {
                 for uid in uids {
+                    if !there.is_there(&stored, *uid) {
+                        push_failed += 1;
+                        push_errors.push(format!("{email} {folder} uid {uid}: no longer that email on the server"));
+                        continue;
+                    }
                     match imap::store_flags(&mut session, *uid, true, flag).await {
                         Ok(()) => {
                             if flag == "\\Seen" {
@@ -10756,9 +10751,9 @@ mod tests {
         );
         // ...which retires each UID with a targeted UID EXPUNGE.
         let retire_src = include_str!("../../../cxmail-email/src/email/draft_revisions.rs");
-        let retire_fn = &retire_src[retire_src.find("pub async fn retire(").unwrap()..];
+        let retire_fn = &retire_src[retire_src.find("pub async fn retire<").unwrap()..];
         let retire_fn = &retire_fn[..retire_fn.find("\n}\n").unwrap()];
-        assert!(retire_fn.contains("imap::uid_expunge("), "retire uses UID EXPUNGE");
+        assert!(retire_fn.contains("imap::remove_messages("), "retire uses UID EXPUNGE");
         assert!(!retire_fn.contains("imap::expunge("), "retire never runs a mailbox-wide EXPUNGE");
         assert!(
             !body.contains("imap::expunge("),

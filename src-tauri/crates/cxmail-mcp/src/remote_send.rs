@@ -367,7 +367,7 @@ pub async fn received_attachment(
     const FILE_LIMIT: usize = 25 * 1024 * 1024;
     const MESSAGE_LIMIT: usize = 80 * 1024 * 1024;
     const CHANGED: &str = "The mailbox changed. Reopen the message before trying again.";
-    let (account, filename) = {
+    let (account, filename, stored) = {
         let mut conn = rusqlite::Connection::open_with_flags(db_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         let snapshot = conn.transaction()?;
         let account = db::accounts::get_by_id(&snapshot, account_id)?
@@ -381,12 +381,14 @@ pub async fn received_attachment(
             .into_iter().nth(index)
             .filter(|part| !(part.is_inline && part.content_id.is_some()))
             .ok_or_else(|| AppError::NotFound("That attachment is unavailable.".into()))?;
-        (account, attachment.filename)
+        // The same number can be another email in a replaced mailbox (gotcha #75).
+        let stored = db::old_mail::message_ids(&snapshot, account_id, folder, &[uid])?;
+        (account, attachment.filename, stored)
     };
     let raw = tokio::time::timeout(std::time::Duration::from_secs(75), async {
         let mut session = imap::connect_for_account(&account).await?;
         let mailbox = session.examine(folder).await.map_err(|e| AppError::Imap(e.to_string()))?;
-        if mailbox.uid_validity != Some(uidvalidity) {
+        if mailbox.uid_validity != Some(uidvalidity) || !imap::other_emails(&mut session, &stored).await?.is_empty() {
             return Err(AppError::General(CHANGED.into()));
         }
         let message = imap::fetch_body_prefix(&mut session, uid, MESSAGE_LIMIT + 1).await
@@ -563,6 +565,7 @@ pub async fn edit_reviewed_draft(
     // Refuse bad files before any IMAP work.
     edit.decoded_files()?;
     let conn = rusqlite::Connection::open(db_path)?;
+    let looking = std::sync::Mutex::new(rusqlite::Connection::open(db_path)?);
     let known = db::drafts::find_by_uid(&conn, account_id, folder, uid)?;
     let (f, mut session) = fetch_draft(db_path, account_id, folder, uid).await?;
     let mut claim = None;
@@ -571,9 +574,10 @@ pub async fn edit_reviewed_draft(
             return Err(AppError::General(CHANGED_DRAFT.into()));
         }
         let scan = draft_revisions::scan(&mut session, folder).await?;
-        let id = scan.draft_id_of(uid).map(str::to_owned)
-            .or_else(|| known.as_ref().map(|row| row.draft_id.clone()))
-            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        // Only the server's id counts. A pointer here can outlive its draft and
+        // name the number this one got (gotcha #75).
+        let tag = scan.draft_id_of(uid);
+        let id = tag.map(str::to_owned).unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
         // A draft identifier is a generated UUID. Foreign headers don't get
         // to inject an arbitrary value into the revision header we write.
         if uuid::Uuid::parse_str(&id).is_err() {
@@ -581,7 +585,7 @@ pub async fn edit_reviewed_draft(
         }
         let revisions = scan.revisions(&id);
         if matches!(draft_revisions::resolve(revisions, uid, false), draft_revisions::Resolution::Moved { .. })
-            || known.as_ref().is_some_and(|row| row.uidvalidity != scan.uidvalidity || row.draft_id != id)
+            || known.as_ref().is_some_and(|row| row.uidvalidity != scan.uidvalidity || tag.is_some_and(|tag| tag != row.draft_id))
             || scan.uidvalidity != f.uidvalidity
             || !selected_uid_exists(&mut session, uid).await?
         {
@@ -598,24 +602,26 @@ pub async fn edit_reviewed_draft(
         session.append(folder, Some("(\\Seen \\Draft)"), None, &raw)
             .await.map_err(|e| AppError::Imap(format!("Saving draft failed: {e}")))?;
         let new_uid = imap::find_uid_by_message_id(&mut session, folder, &bracket(&new_id)).await?;
+        let may_store = draft_local::may_store(&mut session, &looking, account_id, folder).await;
         let retired = draft_revisions::retire(
-            &mut session, folder, &draft_revisions::superseded(revisions, uid, new_uid),
+            &mut session, folder, &draft_revisions::superseded(revisions, Some(uid), new_uid),
         ).await;
+        let name = Some(new_id.as_str());
         let pointed = if let Some((_, token)) = &claim {
-            db::drafts::advance(&conn, &id, token, scan.uidvalidity, new_uid)
+            db::drafts::advance(&conn, &id, token, scan.uidvalidity, new_uid, name)
         } else {
-            db::drafts::link(&conn, &id, account_id, folder, scan.uidvalidity, new_uid)
+            db::drafts::link(&conn, &id, account_id, folder, scan.uidvalidity, new_uid, name)
         };
         if let Err(e) = pointed {
             log::warn!("Could not advance phone-edited draft {id}: {e}");
         }
-        if let Err(e) = db::messages::delete_uids(&conn, account_id, folder, &retired) {
+        if let Err(e) = draft_revisions::evict(&conn, account_id, folder, &retired) {
             log::warn!("Could not evict superseded phone-edited draft rows: {e}");
         }
-        if let Err(e) = draft_local::persist_local_draft(&conn, account_id, folder, new_uid, &raw) {
+        if let Err(e) = draft_local::persist_local_draft(&conn, account_id, folder, new_uid, &raw, may_store) {
             log::warn!("Could not cache phone-edited draft {id}: {e}");
         }
-        Ok(DraftEditOutcome { uid: new_uid, old_removed: retired.contains(&uid) })
+        Ok(DraftEditOutcome { uid: new_uid, old_removed: retired.iter().any(|(gone, _)| *gone == uid) })
     }.await;
     if let Some((id, token)) = claim {
         let _ = db::drafts::release(&conn, &id, &token);
@@ -683,11 +689,7 @@ pub async fn send_draft(
 
     // Retire the draft the way the draft-replace path does: flag one UID and
     // expunge only that UID (never a mailbox-wide EXPUNGE).
-    let removed = async {
-        imap::store_flags(&mut session, uid, true, "\\Deleted").await?;
-        imap::uid_expunge(&mut session, uid).await
-    }
-    .await;
+    let removed = imap::remove_messages(&mut session, &[uid]).await;
     stages.mark("draft_delete");
     let _ = imap::disconnect(session, &f.account.email).await;
     stages.mark("imap_logout");

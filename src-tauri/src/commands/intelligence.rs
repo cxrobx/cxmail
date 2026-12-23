@@ -852,16 +852,16 @@ pub async fn index_message_documents(
     folder: String,
     uid: u32,
 ) -> Result<u32, AppError> {
-    let (account, id, epoch) = {
+    let (account, id, expected) = {
         let c = state.open_read_conn()?;
         let account = db::accounts::get_by_id(&c, &account_id)?
             .filter(|a| a.is_active)
             .ok_or_else(|| AppError::NotFound("Account not found".into()))?;
         let id = db::intelligence::message_id(&c, &account_id, &folder, uid)?;
-        let epoch = super::attachments::mailbox_epoch(&c, &account_id, &folder, uid)?;
-        (account, id, epoch)
+        let expected = super::attachments::expected_at(&c, &account_id, &folder, uid)?;
+        (account, id, expected)
     };
-    let raw = super::attachments::fetch_message(&account, &folder, uid, epoch, true).await?;
+    let raw = super::attachments::fetch_message(&account, &folder, uid, &expected, true).await?;
     let parsed = tokio::task::spawn_blocking(move || {
         std::panic::catch_unwind(|| email::parser::parse_message(&raw))
     })
@@ -871,7 +871,7 @@ pub async fn index_message_documents(
     let c = state.db.safe_lock();
     let tx = c.unchecked_transaction()?;
     if db::intelligence::message_id(&tx, &account_id, &folder, uid)? != id
-        || super::attachments::mailbox_epoch(&tx, &account_id, &folder, uid)? != epoch
+        || super::attachments::expected_at(&tx, &account_id, &folder, uid)? != expected
     {
         return Err(AppError::General("Mailbox changed. Reopen the message.".into()));
     }

@@ -271,6 +271,9 @@ export interface LicenseStatus {
   developmentBuild: boolean;
 }
 
+/** A UID and the stored row it was when the email was picked. */
+export type ChosenMessage = [uid: number, row: number];
+
 export const api = {
   license: {
     getStatus: () => invoke<LicenseStatus>("get_license_status"),
@@ -392,12 +395,16 @@ export const api = {
     syncAllInboxes: () => invoke<SyncResult>("sync_all_inboxes"),
     forceFullSync: (accountId?: string) =>
       invoke<SyncResult>("force_full_sync", { accountId: accountId ?? null }),
-    move: (accountId: string, folder: string, uids: number[], destination: string) =>
-      invoke<void>("move_messages", { accountId, folder, uids, destination }),
-    archive: (accountId: string, folder: string, uids: number[]) =>
-      invoke<void>("archive_messages", { accountId, folder, uids }),
-    delete: (accountId: string, folder: string, uids: number[]) =>
-      invoke<void>("delete_messages", { accountId, folder, uids }),
+    /** Ask when a move is chosen and pass it on when it runs: the folder may
+     * have started again in between, and a UID then names another email. */
+    choose: (accountId: string, folder: string, uids: number[]) =>
+      invoke<ChosenMessage[]>("chosen_messages", { accountId, folder, uids }),
+    move: (accountId: string, folder: string, uids: number[], destination: string, chosen?: ChosenMessage[]) =>
+      invoke<void>("move_messages", { accountId, folder, uids, destination, chosen }),
+    archive: (accountId: string, folder: string, uids: number[], chosen?: ChosenMessage[]) =>
+      invoke<void>("archive_messages", { accountId, folder, uids, chosen }),
+    delete: (accountId: string, folder: string, uids: number[], chosen?: ChosenMessage[]) =>
+      invoke<void>("delete_messages", { accountId, folder, uids, chosen }),
     toggleStar: (accountId: string, folder: string, uid: number, starred: boolean) =>
       invoke<void>("toggle_star", { accountId, folder, uid, starred }),
     toggleMute: (accountId: string, folder: string, uid: number, muted: boolean) =>

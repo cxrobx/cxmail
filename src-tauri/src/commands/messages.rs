@@ -1,5 +1,5 @@
 use crate::db;
-use crate::email::{categorize, imap, parser, sync};
+use crate::email::{categorize, imap, moving, parser, sync};
 use crate::error::AppError;
 use crate::AppState;
 use crate::LockExt;
@@ -138,13 +138,23 @@ async fn run_folder_sync_on_session(
     if answered_since.is_some_and(|t| gate.synced_since(t)) {
         return Ok(FolderSyncExecution { parsed_bodies: Vec::new(), new_count: 0, updated_count: 0 });
     }
-    let mut prepared = {
-        let conn = state.db.safe_lock();
-        sync::prepare_folder_sync(&conn, &account.id, folder)?
-    };
-
     let sync_result = async {
-        let plan = sync::select_and_plan(&mut *session, folder, &prepared.sync_state).await?;
+        let mut start = sync::start_folder_sync(
+            &mut *session,
+            &state.db,
+            &account.id,
+            folder,
+            sync::NewStart::Allowed,
+        )
+        .await?;
+        if start.started_over {
+            announce_new_start(app, &account.id, &account.email, folder, start.kept.as_deref());
+        }
+        // One that started over reads everything anyway.
+        if gate.everything_asked() && !start.started_over {
+            sync::read_again(&state.db.safe_lock(), &account.id, folder, &mut start)?;
+        }
+        let sync::FolderStart { plan, existing_uids, was_reset, .. } = start;
         log::info!(
             "Synced remote state for {}/{}: uidvalidity={}, uidnext={}, batches={}",
             account.email,
@@ -153,18 +163,6 @@ async fn run_folder_sync_on_session(
             plan.uidnext,
             plan.batches.len()
         );
-
-        let was_reset = {
-            let conn = state.db.safe_lock();
-            sync::apply_reset_if_needed(&conn, &account.id, folder, &plan)?
-        };
-        if was_reset {
-            // Keep in-memory snapshot in sync with the now-empty cache so
-            // `new_count` doesn't compare incoming UIDs against pre-reset rows.
-            prepared.existing_uids.clear();
-        }
-
-        let existing_uids = prepared.existing_uids;
         let mut all_headers: Vec<imap::ImapMessageHeader> = Vec::new();
         let mut new_count_running = 0u32;
         let mut final_last_uid = plan.initial_last_uid;
@@ -185,7 +183,7 @@ async fn run_folder_sync_on_session(
                     folder,
                     &batch_headers,
                     end_uid,
-                    plan.uidvalidity,
+                    &plan,
                 )?;
             }
             if notify_per_batch {
@@ -232,15 +230,14 @@ async fn run_folder_sync_on_session(
                 &account.id,
                 folder,
                 final_last_uid,
-                plan.uidvalidity,
-                plan.uidnext,
+                &plan,
             )?;
             update_thread_root_ids_with_conn(&conn, &account.id, folder);
         }
 
         let reconciliation_plan = {
             let conn = state.db.safe_lock();
-            sync::prepare_reconciliation(&conn, &account.id, folder, mode)?
+            sync::prepare_reconciliation(&conn, &account.id, folder, mode, &plan)?
         };
         let reconciliation =
             sync::fetch_reconciliation(&mut *session, &reconciliation_plan).await?;
@@ -271,6 +268,22 @@ async fn run_folder_sync_on_session(
         turn.completed();
     }
     sync_result
+}
+
+/// Tell the window that a folder started again, before its new mail arrives:
+/// what it holds in memory under this folder's UIDs is about other emails now.
+/// `kept` is where the mail of a replaced mailbox went (gotcha #75).
+pub(crate) fn announce_new_start(
+    app: &tauri::AppHandle,
+    account_id: &str,
+    email: &str,
+    folder: &str,
+    kept: Option<&str>,
+) {
+    let _ = app.emit(
+        "folder-started-over",
+        serde_json::json!({ "account_id": account_id, "email": email, "folder": folder, "kept": kept }),
+    );
 }
 
 /// One folder over an open session, the light way, for `fetch_missing`.
@@ -345,6 +358,7 @@ async fn fetch_raw_message(
     folder: &str,
     uid: u32,
 ) -> Result<Vec<u8>, AppError> {
+    db::old_mail::check_on_server(folder)?;
     let account = {
         let conn = state.db.safe_lock();
         db::accounts::get_by_id(&conn, account_id)?
@@ -364,6 +378,21 @@ async fn fetch_raw_message(
     })
     .await
     .map_err(|_| AppError::Imap("Timed out fetching message — tap Retry".to_string()))?
+}
+
+/// Refuse a download that is another email than the row it was asked for by
+/// (gotcha #75). The next sync sorts the folder out.
+fn check_same_email(
+    conn: &rusqlite::Connection,
+    account_id: &str,
+    folder: &str,
+    uid: u32,
+    parsed: &parser::ParsedMessage,
+) -> Result<(), AppError> {
+    if crate::email::body_store::is_another(conn, account_id, folder, uid, parsed)? {
+        return Err(AppError::NotFound("The server has another email in this place now. Refresh the folder.".into()));
+    }
+    Ok(())
 }
 
 /// Coalesced repair for the `fetch_message_body` cache HIT branch. One IMAP
@@ -389,6 +418,7 @@ async fn repair_cached_body(
     {
         let conn = state.db.safe_lock();
         let tx = conn.unchecked_transaction()?;
+        check_same_email(&tx, account_id, folder, uid, &parsed)?;
         if needs_attachment_repair {
             db::messages::insert_attachments(&tx, account_id, folder, uid, &parsed.attachments)?;
         }
@@ -797,6 +827,7 @@ pub async fn fetch_message_body(
     }))
     .map_err(|_| AppError::Imap("Failed to parse message (internal error)".to_string()))?;
 
+    check_same_email(&state.db.safe_lock(), &account_id, &folder, uid, &parsed)?;
     persist_body(state.inner(), &account_id, &folder, uid, &parsed)?;
 
     // Read unsubscribe headers and message headers from DB
@@ -926,6 +957,10 @@ pub async fn sync_folder(
     account_id: String,
     folder: String,
 ) -> Result<SyncResult, AppError> {
+    if db::old_mail::is_old(&folder) {
+        // Opening a folder syncs it, and this one is complete as it is.
+        return Ok(SyncResult { new_count: 0, updated_count: 0, account_statuses: Vec::new() });
+    }
     let account = {
         let conn = state.db.safe_lock();
         db::accounts::get_by_id(&conn, &account_id)?
@@ -991,17 +1026,21 @@ async fn mark_replied_threads_read(
     sent_folder: &str,
     session: &mut imap::ImapSession,
 ) -> Result<(), AppError> {
-    let plan = {
+    let (plan, stored) = {
         let conn = state.db.safe_lock();
-        db::reply_read::plan(&conn, &account.id, sent_folder)?
+        let plan = db::reply_read::plan(&conn, &account.id, sent_folder)?;
+        let uids: Vec<u32> = plan.inbox.iter().map(|(uid, _)| *uid).collect();
+        let stored = db::old_mail::message_ids(&conn, &account.id, "INBOX", &uids)?;
+        (plan, stored)
     };
 
-    let mut marked = Vec::with_capacity(plan.inbox_uids.len());
-    if !plan.inbox_uids.is_empty() {
+    let mut marked = Vec::with_capacity(plan.inbox.len());
+    if !plan.inbox.is_empty() {
         imap::select_folder(session, "INBOX").await?;
-        for uid in &plan.inbox_uids {
+        let there = imap::compare_emails(session, &stored).await?;
+        for (uid, row) in plan.inbox.iter().filter(|(uid, _)| there.is_there(&stored, *uid)) {
             match imap::store_flags(session, *uid, true, "\\Seen").await {
-                Ok(()) => marked.push(*uid),
+                Ok(()) => marked.push(*row),
                 Err(e) => log::warn!("mark-replied-read: {} INBOX uid {uid}: {e}", account.email),
             }
         }
@@ -1009,7 +1048,7 @@ async fn mark_replied_threads_read(
             "mark-replied-read: {} marked {}/{} answered INBOX messages read",
             account.email,
             marked.len(),
-            plan.inbox_uids.len()
+            plan.inbox.len()
         );
     }
 
@@ -1376,7 +1415,7 @@ pub async fn force_full_sync(
     app: tauri::AppHandle,
     account_id: Option<String>,
 ) -> Result<SyncResult, AppError> {
-    log::info!("force_full_sync: resetting checkpoints for {:?}", account_id);
+    log::info!("force_full_sync: reading everything again for {:?}", account_id);
 
     {
         let conn = state.db.safe_lock();
@@ -1388,7 +1427,7 @@ pub async fn force_full_sync(
                 .collect(),
         };
         for aid in &accounts {
-            db::sync_state::reset_for_uidvalidity_change(&conn, aid, "INBOX")?;
+            crate::fetch_missing::gate(aid, "INBOX").ask_for_everything();
         }
     }
 
@@ -1402,32 +1441,32 @@ pub async fn move_messages(
     folder: String,
     uids: Vec<u32>,
     destination: String,
+    chosen: Option<Vec<moving::Chosen>>,
 ) -> Result<(), AppError> {
-    let account = {
+    db::old_mail::check_on_server(&folder)?;
+    let (account, asked) = {
         let conn = state.db.safe_lock();
-        db::accounts::get_by_id(&conn, &account_id)?
-            .ok_or_else(|| AppError::NotFound("Account not found".to_string()))?
+        let account = db::accounts::get_by_id(&conn, &account_id)?
+            .ok_or_else(|| AppError::NotFound("Account not found".to_string()))?;
+        // Before connecting: the folder may be loaded again in the meantime.
+        (account, moving::asked(&conn, &account_id, &folder, uids, chosen)?)
     };
-
     let mut session = imap::connect_for_account(&account).await?;
-    let _ = imap::select_folder(&mut session, &folder).await?;
-    for uid in &uids {
-        imap::move_message(&mut session, *uid, &destination).await?;
-    }
+    let moved = moving::move_stored(&mut session, &state.db, &account_id, &folder, &destination, &asked).await;
     let _ = imap::disconnect(session, &account.email).await;
+    moved
+}
 
-    // Remove from local cache
-    {
-        let conn = state.db.safe_lock();
-        for uid in &uids {
-            conn.execute(
-                "DELETE FROM messages WHERE account_id = ?1 AND folder_name = ?2 AND uid = ?3",
-                rusqlite::params![account_id, folder, uid],
-            )?;
-        }
-    }
-
-    Ok(())
+/// What `move_messages`, `archive_messages` and `delete_messages` take as
+/// `chosen`. Asked when the action is chosen: it runs after the Undo.
+#[tauri::command]
+pub async fn chosen_messages(
+    state: State<'_, AppState>,
+    account_id: String,
+    folder: String,
+    uids: Vec<u32>,
+) -> Result<Vec<moving::Chosen>, AppError> {
+    moving::choose(&state.open_read_conn()?, &account_id, &folder, &uids)
 }
 
 #[tauri::command]
@@ -1436,6 +1475,7 @@ pub async fn archive_messages(
     account_id: String,
     folder: String,
     uids: Vec<u32>,
+    chosen: Option<Vec<moving::Chosen>>,
 ) -> Result<(), AppError> {
     // Ask the synced folder list first — it is the only thing that knows where
     // a generic IMAP server keeps its archive. The hardcoded match stays as the
@@ -1448,7 +1488,7 @@ pub async fn archive_messages(
         db::folders::folder_for_account(&conn, &account_id, &account.provider, "archive")
     };
 
-    move_messages(state, account_id, folder, uids, archive_folder).await
+    move_messages(state, account_id, folder, uids, archive_folder, chosen).await
 }
 
 #[tauri::command]
@@ -1457,6 +1497,7 @@ pub async fn delete_messages(
     account_id: String,
     folder: String,
     uids: Vec<u32>,
+    chosen: Option<Vec<moving::Chosen>>,
 ) -> Result<(), AppError> {
     // DB first, hardcoded match as the pre-folder-sync fallback. See the note
     // in `archive_messages` — and gotcha #41 for why the DB lookup is ordered.
@@ -1467,7 +1508,7 @@ pub async fn delete_messages(
         db::folders::folder_for_account(&conn, &account_id, &account.provider, "trash")
     };
 
-    move_messages(state, account_id, folder, uids, trash_folder).await
+    move_messages(state, account_id, folder, uids, trash_folder, chosen).await
 }
 
 #[tauri::command]
@@ -1786,6 +1827,7 @@ const SERVER_SEARCH_MAX_HITS: usize = 50;
 /// re-runs and returns merged results.
 #[tauri::command]
 pub async fn server_search(
+    app: tauri::AppHandle,
     state: State<'_, AppState>,
     mut filters: db::search::SearchFilters,
     account_ids: Option<Vec<String>>,
@@ -1817,10 +1859,11 @@ pub async fn server_search(
     for account in accounts {
         let filters = filters.clone();
         let state_ref: &AppState = state.inner();
+        let app = &app;
         tasks.push(async move {
             let outcome = tokio::time::timeout(
                 std::time::Duration::from_secs(25),
-                server_search_one_account(state_ref, &account, &filters),
+                server_search_one_account(state_ref, app, &account, &filters),
             )
             .await;
             match outcome {
@@ -1847,6 +1890,7 @@ pub async fn server_search(
 /// have. Returns how many were added.
 async fn ingest_unknown(
     state: &AppState,
+    app: &tauri::AppHandle,
     account: &db::accounts::Account,
     folder: &str,
     hits: Vec<u32>,
@@ -1860,11 +1904,10 @@ async fn ingest_unknown(
             .collect::<std::collections::HashSet<u32>>();
         hits.into_iter().filter(|u| !known.contains(u)).collect()
     };
-    if unknown.is_empty() {
-        return Ok(0);
-    }
-
-    let headers = imap::fetch_headers_for_uids(session, &unknown).await?;
+    let headers = sync::headers_to_store(session, &state.db, &account.id, folder, &unknown, |kept| {
+        announce_new_start(app, &account.id, &account.email, folder, kept.as_deref())
+    })
+    .await?;
     store_headers(&state.db.safe_lock(), &account.id, folder, &headers)?;
     Ok(headers.len() as u32)
 }
@@ -1907,8 +1950,10 @@ fn store_headers(
 
 /// Cache what the server answered for one Message-ID. Its search matches part
 /// of a header, so only headers that are that email count. A row here with
-/// another email at the same UID is from before the folder was renumbered:
-/// these folders aren't kept in sync, so nothing else would replace it.
+/// another email at the same UID is from before the folder was renumbered.
+/// Most of these folders aren't kept in sync, so nothing else would replace it,
+/// and `headers_to_store` has seen that the folder's mail is on the server. In
+/// one that is, it stays: its next sync says what becomes of it (gotcha #75).
 fn store_located(
     conn: &rusqlite::Connection,
     account_id: &str,
@@ -1925,7 +1970,11 @@ fn store_located(
             }
         }
     }
-    db::messages::delete_uids(conn, account_id, folder, &stale)?;
+    if db::sync_state::get(conn, account_id, folder)?.is_some() {
+        headers.retain(|h| !stale.contains(&h.uid));
+    } else {
+        db::messages::delete_uids(conn, account_id, folder, &stale)?;
+    }
     store_headers(conn, account_id, folder, &headers)?;
     Ok(!headers.is_empty())
 }
@@ -1935,6 +1984,7 @@ fn store_located(
 /// email is found again: those folders are not kept in sync.
 pub(crate) async fn locate_message(
     state: &AppState,
+    app: &tauri::AppHandle,
     account: &db::accounts::Account,
     folders: &[String],
     message_id: &str,
@@ -1951,10 +2001,10 @@ pub(crate) async fn locate_message(
         let mut hits = imap::search_folder(session, &query).await?;
         // Newest first: a handful of copies at most, unless the search is broken.
         let hits = hits.split_off(hits.len().saturating_sub(20));
-        if hits.is_empty() {
-            continue;
-        }
-        let headers = imap::fetch_headers_for_uids(session, &hits).await?;
+        let headers = sync::headers_to_store(session, &state.db, &account.id, folder, &hits, |kept| {
+            announce_new_start(app, &account.id, &account.email, folder, kept.as_deref())
+        })
+        .await?;
         if store_located(&state.db.safe_lock(), &account.id, folder, message_id, headers)? {
             return Ok(true);
         }
@@ -1966,6 +2016,7 @@ pub(crate) async fn locate_message(
 /// rows under their real folder. Returns the number of ingested messages.
 async fn server_search_one_account(
     state: &AppState,
+    app: &tauri::AppHandle,
     account: &db::accounts::Account,
     filters: &db::search::SearchFilters,
 ) -> Result<u32, AppError> {
@@ -1982,7 +2033,7 @@ async fn server_search_one_account(
             .filter(|f| {
                 !matches!(
                     f.folder_type.as_deref(),
-                    Some("trash") | Some("spam")
+                    Some("trash") | Some("spam") | Some(db::old_mail::FOLDER_TYPE)
                 )
             })
             .map(|f| f.name)
@@ -2025,7 +2076,7 @@ async fn server_search_one_account(
             continue;
         }
 
-        total_ingested += ingest_unknown(state, account, folder, hits, &mut session).await?;
+        total_ingested += ingest_unknown(state, app, account, folder, hits, &mut session).await?;
     }
     let _ = imap::disconnect(session, &account.email).await;
     Ok(total_ingested)
@@ -2697,6 +2748,11 @@ mod located_tests {
         assert_eq!(at(4).as_deref(), Some("m1@example.com"));
         // Found again, already here.
         assert!(store_located(&conn, "a", "Archive", mid, vec![header(4, mid)]).unwrap());
+        assert_eq!(at(4).as_deref(), Some("m1@example.com"));
+        // In a folder that is kept in sync the row may be the last copy of an
+        // email from a mailbox that was replaced. The sync decides.
+        db::sync_state::upsert_success(&conn, "a", "Archive", 4, 1).unwrap();
+        assert!(!store_located(&conn, "a", "Archive", "<m2@example.com>", vec![header(4, "<m2@example.com>")]).unwrap());
         assert_eq!(at(4).as_deref(), Some("m1@example.com"));
     }
 }

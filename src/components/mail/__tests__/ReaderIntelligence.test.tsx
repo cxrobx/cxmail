@@ -3,6 +3,7 @@ import { render, screen, fireEvent, act } from "@testing-library/react";
 import AISummary from "../AISummary";
 import SmartReplies from "../SmartReplies";
 import { api } from "@/lib/tauri";
+import { noteFolderStartedOver } from "@/lib/folderRuns";
 
 vi.mock("@/lib/tauri", () => ({
   api: { ai: { summarize: vi.fn(), smartReplies: vi.fn() } },
@@ -38,6 +39,22 @@ describe("cached reader selection", () => {
     expect(screen.queryByText("Wrong recipient")).toBeNull();
     expect(screen.getByText("Suggest Replies")).toBeTruthy();
     expect(select).not.toHaveBeenCalled();
+  });
+
+  // Same account, folder and UID, and another email (gotcha #75).
+  it("suggests nothing it wrote for the email that had this number before", async () => {
+    vi.mocked(api.ai.smartReplies).mockResolvedValueOnce({ replies: ["Yes, Friday works"] });
+    const mail = <SmartReplies accountId="a" folder="INBOX" uid={77} onSelectReply={vi.fn()} />;
+    const before = render(mail);
+    fireEvent.click(screen.getByText("Suggest Replies"));
+    await screen.findByText("Yes, Friday works");
+    before.unmount();
+    const again = render(mail);
+    expect(screen.getByText("Yes, Friday works")).toBeTruthy();
+    again.unmount();
+    noteFolderStartedOver({ accountId: "a", folder: "INBOX" });
+    render(mail);
+    expect(screen.queryByText("Yes, Friday works")).toBeNull();
   });
 
   it("ignores an older request after returning to the same message", async () => {

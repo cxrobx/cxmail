@@ -10,6 +10,7 @@ import ComposeModal from "../ComposeModal";
 import { useAccountStore } from "@/stores/accountStore";
 import type { Account } from "@/types/email";
 import { parseRecipientInput } from "@/lib/recipientInput";
+import { noteFolderStartedOver } from "@/lib/folderRuns";
 
 const calls = vi.hoisted(() => ({
   getThread: vi.fn(),
@@ -18,6 +19,8 @@ const calls = vi.hoisted(() => ({
   saveDraft: vi.fn(),
   editDraft: vi.fn(),
   delete: vi.fn(),
+  listSendAs: vi.fn(),
+  fetchBody: vi.fn(),
 }));
 vi.mock("@/lib/tauri", () => {
   const empty = async () => [];
@@ -27,7 +30,7 @@ vi.mock("@/lib/tauri", () => {
   });
   return {
     api: new Proxy(
-      { compose, messages: compose, schedule: compose },
+      { compose, messages: compose, schedule: compose, identities: compose },
       {
         get: (obj, key) => obj[key as keyof typeof obj] ?? fallback,
       },
@@ -51,6 +54,9 @@ beforeEach(() => {
   calls.schedule.mockResolvedValue({ superseded: 0 });
   calls.saveDraft.mockResolvedValue({ folder: "Drafts", uid: 2 });
   calls.editDraft.mockResolvedValue({ folder: "Drafts", uid: 2 });
+  calls.delete.mockResolvedValue(undefined);
+  calls.listSendAs.mockResolvedValue([]);
+  calls.fetchBody.mockResolvedValue([]);
 });
 
 describe("composer delivery", () => {
@@ -251,6 +257,204 @@ describe("composer delivery", () => {
     expect(calls.send).not.toHaveBeenCalled();
     expect(calls.delete).not.toHaveBeenCalled();
   });
+});
+
+// Its number is another draft's by then (gotcha #75).
+it.each([["Drafts", 0], ["Sent", 1]])("discarding after %s started over deletes %i drafts", async (folder, deleted) => {
+  const close = vi.fn();
+  render(<ComposeModal defaultTo="one@example.org" defaultBody="<p>Friday</p>" draftContext={draft} onClose={close} />);
+  act(() => noteFolderStartedOver({ accountId: "a", folder }));
+  await act(async () => { fireEvent.click(screen.getByText("Discard")); });
+  await waitFor(() => expect(close).toHaveBeenCalled());
+  expect(calls.delete).toHaveBeenCalledTimes(deleted);
+});
+
+it("saves an unchanged draft again once the server no longer has it", async () => {
+  render(<ComposeModal defaultTo="one@example.org" defaultBody="<p>Friday</p>" draftContext={draft} onClose={vi.fn()} />);
+  await screen.findByText("Friday");
+  const online = () => act(async () => { window.dispatchEvent(new Event("online")); });
+  // On a busy computer the first can come before the window knows what it opened.
+  await online();
+  calls.editDraft.mockClear();
+  await online();
+  expect(calls.saveDraft.mock.calls.length + calls.editDraft.mock.calls.length).toBe(0);
+  act(() => noteFolderStartedOver({ accountId: "a", folder: "Drafts" }));
+  await online();
+  await waitFor(() => expect(calls.saveDraft).toHaveBeenCalledTimes(1));
+  expect(calls.editDraft).not.toHaveBeenCalled();
+});
+
+// A UID means nothing in another account (gotcha #75), and while the new
+// account's addresses load, the draft is still in the one it was saved in.
+describe("a draft while its From changes", () => {
+  const online = () => act(async () => { window.dispatchEvent(new Event("online")); });
+  const draftEvent = (uid: number) =>
+    act(async () => {
+      const detail = { account_id: "a", folder: "Drafts", old_uid: 1, uid, tool: "another-device" };
+      window.dispatchEvent(new CustomEvent("cxmail:draft-updated", { detail }));
+    });
+  /** The draft of "a", with From just set to "b". `arrive` lets the change finish. */
+  const changing = async (onClose = vi.fn(), empty = false) => {
+    useAccountStore.setState({
+      accounts: [{ id: "a", email: "me@example.org" } as Account, { id: "b", email: "you@example.net" } as Account],
+    });
+    let arrive!: () => void;
+    const loaded = new Promise<never[]>((resolve) => { arrive = () => resolve([]); });
+    calls.listSendAs.mockImplementation((id: string) => (id === "b" ? loaded : Promise.resolve([])));
+    const view = render(
+      <ComposeModal
+        accountId="a"
+        defaultTo={empty ? undefined : "one@example.org"}
+        defaultBody={empty ? undefined : "<p>Friday</p>"}
+        draftContext={draft}
+        onClose={onClose}
+        onPopOut={popOut}
+        onDraftRefChange={place}
+      />,
+    );
+    if (!empty) await screen.findByText("Friday");
+    fireEvent.click(screen.getByLabelText("From address"));
+    await act(async () => { fireEvent.click(screen.getByText("you@example.net")); });
+    expect(calls.delete).not.toHaveBeenCalled();
+    return { ...view, arrive: () => act(async () => arrive()) };
+  };
+  const popOut = vi.fn();
+  const place = vi.fn();
+
+  it("moves to the new account once", async () => {
+    const { arrive } = await changing();
+    await arrive();
+    await online();
+    await online();
+    expect(calls.delete.mock.calls).toEqual([["a", "Drafts", [1]]]);
+    expect(calls.saveDraft.mock.calls.map((call) => call[0])).toEqual(["b"]);
+    expect(calls.editDraft).not.toHaveBeenCalled();
+    // What another window finds this one by is never a mix of the two.
+    expect(place).toHaveBeenLastCalledWith({ folder: "Drafts", uid: 2 }, "b");
+    expect(place).not.toHaveBeenCalledWith(expect.objectContaining({ uid: 1 }), "b");
+  });
+
+  it("is saved as a new one there by an autosave that gets in first", async () => {
+    const { arrive } = await changing();
+    await online();
+    await waitFor(() => expect(calls.saveDraft).toHaveBeenCalledTimes(1));
+    await arrive();
+    expect(calls.editDraft).not.toHaveBeenCalled();
+    expect(calls.saveDraft.mock.calls[0][0]).toBe("b");
+    expect(calls.delete.mock.calls).toEqual([["a", "Drafts", [1]]]);
+  });
+
+  it.each([["a", 0], ["b", 1]])("when the Drafts of %s start over, %i drafts are deleted", async (accountId, deleted) => {
+    const { arrive } = await changing();
+    act(() => noteFolderStartedOver({ accountId, folder: "Drafts" }));
+    await arrive();
+    await online();
+    await waitFor(() => expect(calls.saveDraft).toHaveBeenCalledTimes(1));
+    expect(calls.delete).toHaveBeenCalledTimes(deleted);
+  });
+
+  it("is discarded where it is", async () => {
+    const close = vi.fn();
+    await changing(close);
+    await act(async () => { fireEvent.click(screen.getByText("Discard")); });
+    await waitFor(() => expect(close).toHaveBeenCalled());
+    expect(calls.delete.mock.calls).toEqual([["a", "Drafts", [1]]]);
+  });
+
+  it("doesn't go out with a number from the other account", async () => {
+    await changing();
+    await act(async () => { fireEvent.click(send()); });
+    expect(await screen.findByText(/draft changed/i)).toBeTruthy();
+    expect(calls.send).not.toHaveBeenCalled();
+    await waitFor(() => expect(calls.saveDraft).toHaveBeenCalled(), { timeout: 4000 });
+    await act(async () => { fireEvent.click(send()); });
+    await waitFor(() => expect(calls.send).toHaveBeenCalledTimes(1));
+    const [accountId, , , saved] = calls.send.mock.calls[0];
+    expect([accountId, saved]).toEqual(["b", { folder: "Drafts", uid: 2 }]);
+  });
+
+  it("takes no number along to its own window when it is empty", async () => {
+    await changing(vi.fn(), true);
+    await act(async () => { fireEvent.click(screen.getByTitle("Pop out")); });
+    await waitFor(() => expect(popOut).toHaveBeenCalledWith(expect.anything(), null, "b"));
+    expect(calls.delete.mock.calls).toEqual([["a", "Drafts", [1]]]);
+  });
+
+  it("another device's newer revision stays until one is chosen", async () => {
+    const { arrive } = await changing();
+    fireEvent.change(screen.getByPlaceholderText("Subject"), { target: { value: "Mine" } });
+    await draftEvent(3);
+    await arrive();
+    await online();
+    expect(calls.delete).not.toHaveBeenCalled();
+    await act(async () => { fireEvent.click(screen.getByText("Keep mine")); });
+    await waitFor(() => expect(calls.saveDraft).toHaveBeenCalledTimes(1));
+    expect(calls.saveDraft.mock.calls[0]).toMatchObject(["b", { subject: "Mine" }]);
+    expect(calls.delete.mock.calls).toEqual([["a", "Drafts", [3]]]);
+  });
+
+  const theirs = {
+    to_list: [{ name: null, email: "one@example.org" }],
+    cc_list: [],
+    subject: "Theirs",
+    sanitized_html: "<p>Monday</p>",
+    attachments: [],
+  };
+
+  it("moves there as well when the other device's revision is loaded", async () => {
+    const { arrive } = await changing();
+    calls.fetchBody.mockResolvedValue(theirs);
+    fireEvent.change(screen.getByPlaceholderText("Subject"), { target: { value: "Mine" } });
+    await draftEvent(3);
+    await arrive();
+    await act(async () => { fireEvent.click(screen.getByText("Reload")); });
+    await screen.findByText("Monday");
+    // Nothing is typed after this: the draft moves by itself.
+    await waitFor(() => expect(calls.saveDraft).toHaveBeenCalledTimes(1), { timeout: 4000 });
+    expect(calls.saveDraft.mock.calls[0]).toMatchObject(["b", { subject: "Theirs" }]);
+    expect(calls.delete.mock.calls).toEqual([["a", "Drafts", [3]]]);
+  });
+
+  it.each(["asks about", "is loading"])("forgets the revision it %s when its Drafts start over", async (busy) => {
+    const { arrive } = await changing();
+    let load!: (body: typeof theirs) => void;
+    calls.fetchBody.mockReturnValue(new Promise((resolve) => { load = resolve; }));
+    fireEvent.change(screen.getByPlaceholderText("Subject"), { target: { value: "Mine" } });
+    await draftEvent(3);
+    await arrive();
+    if (busy === "is loading") await act(async () => { fireEvent.click(screen.getByText("Reload")); });
+    await act(async () => noteFolderStartedOver({ accountId: "a", folder: "Drafts" }));
+    await act(async () => load(theirs));
+    expect(screen.queryByText("Keep mine")).toBeNull();
+    // That number is about to be another email's. What was written here is kept.
+    await waitFor(() => expect(calls.saveDraft).toHaveBeenCalledTimes(1), { timeout: 4000 });
+    expect(calls.saveDraft.mock.calls[0]).toMatchObject(["b", { subject: "Mine" }]);
+    expect(calls.delete).not.toHaveBeenCalled();
+  });
+
+  it("keeping both leaves the other revision alone, now and later", async () => {
+    const { arrive } = await changing();
+    const subject = (value: string) => fireEvent.change(screen.getByPlaceholderText("Subject"), { target: { value } });
+    subject("Mine");
+    await draftEvent(3);
+    await arrive();
+    await act(async () => { fireEvent.click(screen.getByText("Save both")); });
+    await waitFor(() => expect(calls.saveDraft).toHaveBeenCalledTimes(1));
+    subject("Mine again");
+    await online();
+    await waitFor(() => expect(calls.editDraft).toHaveBeenCalledTimes(1));
+    expect(calls.editDraft.mock.calls[0].slice(0, 3)).toEqual(["b", "Drafts", 2]);
+    expect(calls.delete).not.toHaveBeenCalled();
+  });
+});
+
+// A minimized window is built again when it's restored.
+it("a window restored after its draft was lost saves a new one", async () => {
+  render(<ComposeModal defaultTo="one@example.org" defaultBody="<p>Friday</p>" draftContext={draft} draftGone onClose={vi.fn()} />);
+  await screen.findByText("Friday");
+  await act(async () => { window.dispatchEvent(new Event("online")); });
+  await waitFor(() => expect(calls.saveDraft).toHaveBeenCalledTimes(1));
+  expect(calls.editDraft).not.toHaveBeenCalled();
 });
 
 it("keeps the chosen schedule through the missing attachment warning", async () => {

@@ -29,7 +29,7 @@
 //!   the request is cancelled mid-command, the session is dropped (closed and
 //!   counted by `Held`'s `Drop`), never put back half-read.
 
-use super::{body_store, imap, parser};
+use super::{body_store, imap, parser, sync};
 use crate::{db, error::AppError};
 use async_imap::error::Error as ImapError;
 use std::collections::HashMap;
@@ -86,6 +86,8 @@ enum Op<'a> {
     Fetch,
     /// Which message is this? Reads its Message-ID and changes nothing.
     Identify,
+    /// `sync::is_same_mailbox`.
+    SameMailbox { db: &'a StdMutex<rusqlite::Connection>, account_id: &'a str },
     Act(MailAction<'a>),
 }
 
@@ -93,6 +95,7 @@ enum Out {
     Raw(Vec<u8>),
     /// None: the server has no such message.
     MessageId(Option<String>),
+    Same(bool),
     Done,
 }
 
@@ -232,7 +235,7 @@ impl BodyFetcher {
         }
         let raw = match run_in_slot(&mut slot, account, at, Op::Fetch).await? {
             Out::Raw(raw) => raw,
-            Out::Done | Out::MessageId(_) => return Err(AppError::Imap("FETCH returned nothing".into())),
+            _ => return Err(AppError::Imap("FETCH returned nothing".into())),
         };
         // Still holding the account: a request queued for this same message
         // must find it stored, not fetch it again.
@@ -270,7 +273,25 @@ impl BodyFetcher {
         let mut slot = slot.lock().await;
         match run_in_slot(&mut slot, account, At { folder, uid, expect: None }, Op::Identify).await? {
             Out::MessageId(id) => Ok(id),
-            Out::Raw(_) | Out::Done => Err(AppError::Imap("FETCH returned no header".into())),
+            _ => Err(AppError::Imap("FETCH returned no header".into())),
+        }
+    }
+
+    /// Does `folder` still have the mailbox stored in `db`? Ask before taking
+    /// "nothing is at that UID" for "that email was removed" (gotcha #75).
+    pub async fn is_same_mailbox(
+        &'static self,
+        db: &StdMutex<rusqlite::Connection>,
+        account: &db::accounts::Account,
+        folder: &str,
+    ) -> Result<bool, AppError> {
+        self.ensure_reaper();
+        let slot = self.slot(&account.id);
+        let mut slot = slot.lock().await;
+        let op = Op::SameMailbox { db, account_id: &account.id };
+        match run_in_slot(&mut slot, account, At { folder, uid: 0, expect: None }, op).await? {
+            Out::Same(same) => Ok(same),
+            _ => Err(AppError::Imap("The mailbox check returned nothing".into())),
         }
     }
 
@@ -328,6 +349,7 @@ async fn run_in_slot(
     at: At<'_>,
     op: Op<'_>,
 ) -> Result<Out, AppError> {
+    db::old_mail::check_on_server(at.folder)?;
     if let Some(mut held) = slot.held.take() {
         if held.reusable_for(account) {
             match run_held(&mut held, at, op).await {
@@ -398,6 +420,10 @@ async fn run_op<S: imap::ImapIo>(
     op: Op<'_>,
 ) -> Result<Out, Failure> {
     let At { folder, uid, expect } = at;
+    if let Op::Act(MailAction::Move { to }) = op {
+        // Not to a folder that is only on this Mac (gotcha #75).
+        db::old_mail::check_on_server(to).map_err(Failure::Refused)?;
+    }
     if selected.as_deref() != Some(folder) {
         *selected = None;
         // Read through the tagged completion: the library's `select` reports
@@ -424,6 +450,13 @@ async fn run_op<S: imap::ImapIo>(
             Ok(id) => Out::MessageId(id),
             Err(e) => return Err(classify(e, || format!("UID FETCH {uid}"))),
         },
+        // It SELECTs the folder again, for its UIDNEXT.
+        Op::SameMailbox { db, account_id } => {
+            match timed(sync::is_same_mailbox(session, db, account_id, folder), "The mailbox check").await? {
+                Ok(same) => Out::Same(same),
+                Err(e) => return Err(Failure::Broken(e)),
+            }
+        }
         Op::Act(MailAction::Flag { add, flag }) => {
             let command = format!("UID STORE {} {}FLAGS ({})", uid, if add { "+" } else { "-" }, flag);
             match timed(imap::run_to_completion(session, &command, |_| {}), "STORE").await? {
@@ -439,7 +472,7 @@ async fn run_op<S: imap::ImapIo>(
                 Ok(()) => {}
                 Err(e) => return Err(classify(e, || command.clone())),
             }
-            match timed(imap::uid_expunge(session, uid), "EXPUNGE").await? {
+            match timed(imap::uid_expunge(session, &[uid]), "EXPUNGE").await? {
                 Ok(()) => Out::Done,
                 Err(e) => return Err(Failure::Broken(e)),
             }
@@ -450,7 +483,7 @@ async fn run_op<S: imap::ImapIo>(
             // the COPY on, nothing may be retried.
             Err(ImapError::Bad(resp)) => {
                 log::warn!("UID MOVE answered BAD ({}); copying and removing instead", resp.trim());
-                match tokio::time::timeout(OP_TIMEOUT, imap::copy_and_remove(session, uid, to)).await {
+                match tokio::time::timeout(OP_TIMEOUT, imap::copy_and_remove(session, &[uid], to)).await {
                     Ok(Ok(())) => Out::Done,
                     Ok(Err(e)) => return Err(Failure::Final(e)),
                     Err(_) => return Err(Failure::Final(AppError::Imap("COPY fallback timed out".into()))),
@@ -490,6 +523,7 @@ async fn timed<T>(op: impl std::future::Future<Output = T>, what: &str) -> Resul
 /// `cxmail-mcp remote` helpers), where holding a session past exit only
 /// leaks it. Logged out on every path it can be.
 pub async fn fetch_once(account: &db::accounts::Account, folder: &str, uid: u32) -> Result<Vec<u8>, AppError> {
+    db::old_mail::check_on_server(folder)?;
     let session = imap::connect_for_account(account).await?;
     let mut held = Held::new(session, account);
     let result = run_held(&mut held, At { folder, uid, expect: None }, Op::Fetch).await;
@@ -498,7 +532,7 @@ pub async fn fetch_once(account: &db::accounts::Account, folder: &str, uid: u32)
             held.close().await;
             Ok(raw)
         }
-        Ok(Out::Done | Out::MessageId(_)) => {
+        Ok(_) => {
             held.close().await;
             Err(AppError::Imap("FETCH returned nothing".into()))
         }
@@ -603,7 +637,7 @@ pub async fn prefetch_on_session(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::email::body_store;
 
@@ -710,7 +744,7 @@ mod tests {
     /// command after its tag and returns the lines to send, `{tag}` standing
     /// for the command's tag; a reply of `["CLOSE"]` hangs up. Every command
     /// is logged for the assertions.
-    async fn wire(
+    pub(crate) async fn wire(
         reply: impl Fn(&str) -> Vec<String> + Send + 'static,
     ) -> (async_imap::Session<tokio_util::compat::Compat<tokio::io::DuplexStream>>, Arc<StdMutex<Vec<String>>>) {
         use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
@@ -779,7 +813,7 @@ mod tests {
         let mut folder = None;
         let raw = match run_on(&mut session, &mut folder, at(42), Op::Fetch).await {
             Ok(Out::Raw(raw)) => raw,
-            Ok(Out::Done | Out::MessageId(_)) => panic!("no body"),
+            Ok(_) => panic!("no body"),
             Err(Failure::Refused(e) | Failure::Broken(e) | Failure::Final(e)) => panic!("fetch failed: {e}"),
         };
         assert_eq!(raw, RAW.as_bytes());
@@ -896,6 +930,26 @@ mod tests {
         }
     }
 
+    /// Such a server, when another client has unmarked one of several: expunging
+    /// would leave that one there while its row is dropped here.
+    #[tokio::test]
+    async fn without_uid_expunge_several_go_together_or_not_at_all() {
+        // (marked, still in the folder, does it go through?)
+        for (marked, there, ok) in [("1 2", "1 2", true), ("1", "1 2", false), ("1", "1", true), ("", "", false)] {
+            let (mut session, log) = wire(move |cmd| match cmd {
+                "UID SEARCH DELETED" => vec![format!("* SEARCH {marked}").trim_end().into(), "{tag} OK".into()],
+                "UID SEARCH UID 2" => {
+                    vec![(if there.contains('2') { "* SEARCH 2" } else { "* SEARCH" }).into(), "{tag} OK".into()]
+                }
+                c if c.starts_with("UID EXPUNGE") => vec!["{tag} BAD unknown command".into()],
+                _ => vec!["{tag} OK".into()],
+            })
+            .await;
+            assert_eq!(imap::uid_expunge(&mut session, &[1, 2]).await.is_ok(), ok, "{marked:?} of {there:?}");
+            assert_eq!(sent(&log, "EXPUNGE"), ok as usize, "{marked:?} of {there:?}");
+        }
+    }
+
     #[tokio::test]
     async fn a_fetch_or_select_on_a_dead_connection_is_broken_never_not_found() {
         let (mut session, _log) = wire(|cmd| selected(cmd).unwrap_or_else(|| vec!["CLOSE".into()])).await;
@@ -989,6 +1043,15 @@ mod tests {
         assert!(matches!(moved, Err(Failure::Refused(_))), "a NO keeps the session and is not retried");
         assert!(imap::move_message(&mut session, 42, "Archive").await.is_err());
         assert_eq!(sent(&log, "UID COPY"), 0, "a refusal must never become COPY + delete");
+    }
+
+    #[tokio::test]
+    async fn nothing_moves_into_a_folder_that_is_only_on_this_mac() {
+        let (mut session, log) = wire(|cmd| selected(cmd).unwrap_or_else(|| vec!["{tag} OK".into()])).await;
+        let old = Op::Act(MailAction::Move { to: "CXMail old mail 1" });
+        assert!(matches!(run_on(&mut session, &mut None, at(42), old).await, Err(Failure::Refused(_))));
+        assert!(imap::move_message(&mut session, 42, "CXMail old mail 1").await.is_err());
+        assert_eq!((sent(&log, "UID MOVE"), sent(&log, "UID COPY")), (0, 0), "the server isn't even asked");
     }
 
     #[tokio::test]

@@ -205,6 +205,7 @@ pub fn run() {
             commands::messages::sync_all_inboxes,
             commands::messages::force_full_sync,
             commands::messages::move_messages,
+            commands::messages::chosen_messages,
             commands::messages::archive_messages,
             commands::messages::delete_messages,
             commands::messages::toggle_star,

@@ -11,6 +11,7 @@ vi.mock("@/lib/tauri", () => ({
 
 import { api } from "@/lib/tauri";
 import { openDraftForEdit } from "@/lib/draftCompose";
+import { noteFolderStartedOver } from "@/lib/folderRuns";
 import { draftWindowKey, useWindowStore } from "@/stores/windowStore";
 
 const fetchBody = vi.mocked(api.messages.fetchBody);
@@ -150,5 +151,19 @@ describe("openDraftForEdit is idempotent", () => {
     await openDraftForEdit(A, "Drafts", 620);
     expect(fetchAttachments).not.toHaveBeenCalled();
     expect(windows()[1].props.defaultAttachments).toEqual([]);
+  });
+
+  // Gotcha #75: what loaded was one draft, and its number is another's now.
+  it("a draft whose folder starts over while it loads does not open", async () => {
+    const quiet = vi.spyOn(console, "error").mockImplementation(() => {});
+    const load = deferred<MessageDetail>();
+    fetchBody.mockReturnValue(load.promise);
+    const opening = openDraftForEdit(A, "Drafts", 619);
+    noteFolderStartedOver({ accountId: A, folder: "Drafts" });
+    load.resolve(draft());
+    expect(await opening).toBeNull();
+    expect(windows()).toHaveLength(0);
+    expect(await openDraftForEdit(A, "Drafts", 619)).not.toBeNull();
+    quiet.mockRestore();
   });
 });

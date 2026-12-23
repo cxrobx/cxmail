@@ -2,6 +2,7 @@ import { useUIStore } from "@/stores/uiStore";
 import { plainBodyToComposeHtml } from "@/lib/mailto";
 import type { MessageDetail, OutgoingAttachment } from "@/types/email";
 import { api } from "@/lib/tauri";
+import { messageKey } from "@/lib/folderRuns";
 import { draftWindowKey, useWindowStore } from "@/stores/windowStore";
 
 /**
@@ -87,6 +88,7 @@ export function openDraftForEdit(accountId: string, folder: string, uid: number)
   const pending = opening.get(key);
   if (pending) return pending;
 
+  const picked = messageKey(accountId, folder, uid);
   const task = (async (): Promise<string | null> => {
     try {
       const detail = await api.messages.fetchBody(accountId, folder, uid);
@@ -95,6 +97,8 @@ export function openDraftForEdit(accountId: string, folder: string, uid: number)
       // without the bytes, editing the draft silently drops the files (gotcha
       // #25). Skip the IMAP round-trip when there are only inline (cid:) images.
       const defaultAttachments = await draftFiles(detail, accountId, folder, uid);
+      // The text may be one draft's and the files another's.
+      if (messageKey(accountId, folder, uid) !== picked) throw new Error("The folder started over while the draft was loading.");
       return useWindowStore.getState().openWindow({
         type: "compose",
         title: detail.subject || "Draft",

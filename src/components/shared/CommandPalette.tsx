@@ -41,6 +41,7 @@ import {
 import { openInSession } from "@/lib/openInSession";
 import { copyEmailId } from "@/lib/copyEmailId";
 import { api } from "@/lib/tauri";
+import { getFolderDisplayName, OLD_MAIL } from "@/lib/folderNames";
 import { cn } from "@/lib/utils";
 import { rankCommands } from "@/lib/commandScore";
 import { archiveMessage, deleteMessage } from "@/lib/messageActions";
@@ -386,9 +387,9 @@ export default function CommandPalette({ open, onClose }: CommandPaletteProps) {
       for (const folder of folders) {
         const iconMap: Record<string, typeof Inbox> = {
           inbox: Inbox, sent: Send, drafts: FileText,
-          trash: Trash2, archive: Archive,
+          trash: Trash2, archive: Archive, [OLD_MAIL]: Archive,
         };
-        const displayName = folder.name === "INBOX" ? "Inbox" : folder.name.replace("[Gmail]/", "");
+        const displayName = getFolderDisplayName(folder);
         cmds.push({
           id: `folder-${account.id}-${folder.name}`,
           label: `${displayName}`,

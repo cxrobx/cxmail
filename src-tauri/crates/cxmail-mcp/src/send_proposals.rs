@@ -765,7 +765,7 @@ mod tests {
         let raws = raws();
         let p = proposed(&mut c, &raws);
         for item in &p.items {
-            db::drafts::link(&c, &format!("draft-{}",item.position), "a", &item.folder, 44, item.uid).unwrap();
+            db::drafts::link(&c, &format!("draft-{}",item.position), "a", &item.folder, 44, item.uid, None).unwrap();
         }
         let source = crate::outbox::proposal_source(&c, "a", &p.items[0]).unwrap().unwrap();
         let saved = serde_json::json!({"source_draft":source}).to_string();

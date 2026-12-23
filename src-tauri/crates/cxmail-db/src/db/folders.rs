@@ -25,6 +25,10 @@ pub fn upsert(
     delimiter: Option<&str>,
     special_use: bool,
 ) -> Result<(), AppError> {
+    if super::old_mail::is_old(name) {
+        // One of ours (gotcha #75), whatever a server happens to call its own.
+        return Ok(());
+    }
     conn.execute(
         "INSERT INTO folders (account_id, name, display_name, folder_type, delimiter, special_use)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6)
@@ -135,6 +139,7 @@ pub fn is_draft_sql(account_id_expr: &str, folder_expr: &str) -> String {
 /// |---|---|---|
 /// | 0 | INBOX, Sent, labels | where correspondence actually lives |
 /// | 1 | drafts | a draft is real, but a Sent copy of the same message_id means it went out and this row is a stale un-expunged draft |
+/// | 3 | old | kept from a replaced mailbox (gotcha #75): a live copy beats it |
 /// | 2 | archive | on Gmail, `[Gmail]/All Mail` MIRRORS everything, so it is a duplicate of some other row far more often than it is the only copy |
 ///
 /// **This orders; it never filters.** A message that lives *only* in Archive
@@ -146,13 +151,14 @@ pub fn is_draft_sql(account_id_expr: &str, folder_expr: &str) -> String {
 /// The alias is `rf`, for the same reason `is_draft_sql` uses `df`.
 pub fn folder_rank_sql(account_id_expr: &str, folder_expr: &str) -> String {
     format!(
-        "(SELECT COALESCE(MAX(CASE rf.folder_type WHEN 'archive' THEN 2 WHEN 'drafts' THEN 1 ELSE 0 END), 0)          FROM folders rf WHERE rf.account_id = {account_id_expr} AND rf.name = {folder_expr})"
+        "(SELECT COALESCE(MAX(CASE rf.folder_type WHEN 'old' THEN 3 WHEN 'archive' THEN 2 WHEN 'drafts' THEN 1 ELSE 0 END), 0)          FROM folders rf WHERE rf.account_id = {account_id_expr} AND rf.name = {folder_expr})"
     )
 }
 
 /// Which stored copy of ONE email a short `cx-` code means when it sits in
 /// several folders. Lower wins: INBOX, Sent, an ordinary folder or label, then
-/// Gmail's virtual views (Starred, Important), Archive / All Mail, Spam, Trash.
+/// Gmail's virtual views (Starred, Important), Archive / All Mail, Spam, Trash,
+/// then old mail that is on no server (gotcha #75).
 ///
 /// Finer than [`folder_rank_sql`], whose tie between INBOX and Gmail's Starred
 /// view is harmless for thread dedupe and wrong here: "archive cx-…" has to act
@@ -162,7 +168,7 @@ pub fn copy_rank_sql(account_id_expr: &str, folder_expr: &str) -> String {
     format!(
         "(SELECT COALESCE(MIN(CASE cf.folder_type
                     WHEN 'inbox' THEN 0 WHEN 'sent' THEN 1 WHEN 'starred' THEN 3 WHEN 'important' THEN 3
-                    WHEN 'archive' THEN 4 WHEN 'spam' THEN 5 WHEN 'trash' THEN 6 ELSE 2 END),
+                    WHEN 'archive' THEN 4 WHEN 'spam' THEN 5 WHEN 'trash' THEN 6 WHEN 'old' THEN 7 ELSE 2 END),
                  CASE upper({folder_expr}) WHEN 'INBOX' THEN 0 ELSE 2 END)
             FROM folders cf WHERE cf.account_id = {account_id_expr} AND cf.name = {folder_expr})"
     )

@@ -1,3 +1,4 @@
+import { OLD_MAIL } from "@/lib/folderNames";
 import { navigableRows } from "@/hooks/useVisibleRows";
 import { api } from "@/lib/tauri";
 import { messageSelectionKey, useMailStore } from "@/stores/mailStore";
@@ -32,6 +33,10 @@ export function queueMessageAction(
   const store = useMailStore.getState();
   const { addToast, removeToast } = useUIStore.getState();
   const folderType = store.foldersByAccount[accountId]?.find((entry) => entry.name === folder)?.folder_type;
+  if (folderType === OLD_MAIL) {
+    addToast({ message: "This is old mail that's only on this Mac, so it can't be moved", type: "info" });
+    return;
+  }
   if (folderType === action) {
     addToast({
       message: action === "archive" ? "Already archived" : `Already in ${action === "trash" ? "Trash" : "Inbox"}`,
@@ -43,6 +48,10 @@ export function queueMessageAction(
   const keys = new Set(targets.map(({ uid }) => keyFor(uid)));
   if (!keys.size || [...keys].some((key) => store.pendingMessageActionKeys.has(key))) return;
   store.setPendingMessageActions(keys, true);
+  // Asked now, for the emails on screen. By the time the Undo is over the same
+  // UIDs may be others.
+  const choosing = api.messages.choose(accountId, folder, targets.map(({ uid }) => uid));
+  choosing.catch(() => {}); // `apply` reports it, unless Undo comes first
 
   const currentAccount = store.selectedMessageAccountId ?? store.selectedAccountId;
   const currentFolder = store.selectedMessageFolder ?? store.selectedFolder ?? "INBOX";
@@ -89,15 +98,16 @@ export function queueMessageAction(
 
   async function apply() {
     try {
+      const chosen = await choosing;
       const batches = await Promise.all(targets.map((target) =>
         // Gmail's All Mail can also contain Sent copies. Restore only the
         // selected messages to Inbox, while Archive and Trash retain thread behavior.
         action === "inbox" ? [target.uid] : uidsForThreadAction(target, accountId, folder),
       ));
       const uids = Array.from(new Set(batches.flat()));
-      if (action === "archive") await api.messages.archive(accountId, folder, uids);
-      else if (action === "trash") await api.messages.delete(accountId, folder, uids);
-      else await api.messages.move(accountId, folder, uids, "INBOX");
+      if (action === "archive") await api.messages.archive(accountId, folder, uids, chosen);
+      else if (action === "trash") await api.messages.delete(accountId, folder, uids, chosen);
+      else await api.messages.move(accountId, folder, uids, "INBOX", chosen);
       store.removeMessages(new Set(uids.map(keyFor)));
       addToast({ message: labels.done, type: "success" });
     } catch (error) {

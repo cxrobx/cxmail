@@ -24,12 +24,16 @@
 //!   and loses — before any APPEND — if another writer has already replaced it
 //!   or holds an unexpired claim. The claim is a short expiring token, not a
 //!   SQLite transaction held across IMAP awaits (gotcha #11).
+//! - **It never points at a UID where another message is stored** ([`check_free`]).
+//!   That one is a draft of the mailbox before this one (gotcha #75), and
+//!   whoever edits it finds this row by its number.
 //!
 //! No FK to `messages`: the UID row is evicted on every save, and the draft
 //! must outlive every one of its revisions.
 
 use crate::error::AppError;
 use chrono::{Duration, SecondsFormat, Utc};
+use cxmail_core::mail::message_id::normalize_message_id;
 use rusqlite::{params, Connection, OptionalExtension};
 
 /// How long a claim holds without being advanced or released. Long enough for
@@ -152,8 +156,19 @@ fn row_to_draft(r: &rusqlite::Row<'_>) -> rusqlite::Result<DraftRow> {
     })
 }
 
-/// Record that revision `uid` of `draft_id` exists in `folder` under
-/// `uidvalidity`. Idempotent and order-independent: within one generation and
+/// An error when what is stored at `uid` isn't the message `message_id` names.
+/// With a pointer there, an edit of that message would be saved as the next
+/// revision of this draft, which the server has only once.
+fn check_free(conn: &Connection, account_id: &str, folder: &str, uid: u32, message_id: Option<&str>) -> Result<(), AppError> {
+    let Some(stored) = super::messages::message_id_at(conn, account_id, folder, uid)? else { return Ok(()) };
+    if stored.as_deref().and_then(normalize_message_id) == message_id.and_then(normalize_message_id) {
+        return Ok(());
+    }
+    Err(AppError::General(format!("another email is stored at UID {uid} of {folder} until its next sync")))
+}
+
+/// Record that revision `uid` of `draft_id`, the message `message_id`, exists
+/// in `folder` under `uidvalidity`. Idempotent and order-independent: within one generation and
 /// folder the pointer only ever moves to a HIGHER uid, so the sync can report
 /// the old and the new revision in either order without regressing it. A
 /// different generation or folder replaces the pointer outright.
@@ -164,7 +179,9 @@ pub fn link(
     folder: &str,
     uidvalidity: u32,
     uid: u32,
+    message_id: Option<&str>,
 ) -> Result<(), AppError> {
+    check_free(conn, account_id, folder, uid, message_id)?;
     let now = now_iso();
     conn.execute(
         "INSERT INTO drafts (draft_id, account_id, folder_name, uidvalidity, current_uid, created_at, updated_at)
@@ -243,14 +260,21 @@ pub fn release(conn: &Connection, draft_id: &str, token: &str) -> Result<(), App
 /// later writer already appended a higher UID, theirs stays current, and both
 /// revisions are on the server for that writer's own old-UID delete to
 /// resolve. Only our own claim is cleared; a claim someone else took after our
-/// expiry is theirs.
+/// expiry is theirs. It's also cleared when the pointer can't move.
 pub fn advance(
     conn: &Connection,
     draft_id: &str,
     token: &str,
     uidvalidity: u32,
     new_uid: u32,
+    message_id: Option<&str>,
 ) -> Result<(), AppError> {
+    if let Some(row) = get(conn, draft_id)? {
+        if let Err(taken) = check_free(conn, &row.account_id, &row.folder_name, new_uid, message_id) {
+            release(conn, draft_id, token)?;
+            return Err(taken);
+        }
+    }
     conn.execute(
         "UPDATE drafts
             SET current_uid = CASE WHEN uidvalidity <> ?3 THEN ?4 ELSE MAX(current_uid, ?4) END,
@@ -311,26 +335,63 @@ mod tests {
 
     fn conn() -> Connection {
         let c = Connection::open_in_memory().unwrap();
-        create_table(&c).unwrap();
+        crate::db::schema::initialize(&c).unwrap();
         create_table(&c).unwrap(); // idempotent
         c
+    }
+
+    /// Gotcha #75: a new mailbox gives a new draft the number of one that is
+    /// still stored here. An edit of that one looks its draft up by the number.
+    #[test]
+    fn a_draft_never_gets_the_number_of_another_stored_email() {
+        let c = conn();
+        c.execute_batch(
+            "INSERT INTO accounts (id, email, provider, imap_host, smtp_host)
+                 VALUES ('acct', 'me@kestrel.example', 'gmail', 'imap.example', 'smtp.example');
+             INSERT INTO messages (account_id, folder_name, uid, date, message_id) VALUES
+                 ('acct', 'Drafts', 1, '2026-07-09T10:00:00Z', '<old-1@x.example>'),
+                 ('acct', 'Drafts', 2, '2026-07-09T10:00:00Z', NULL),
+                 ('acct', 'Drafts', 3, '2026-07-09T10:00:00Z', 'mine@x.example');",
+        )
+        .unwrap();
+        for (uid, name, free) in [
+            (1, Some("<new@x.example>"), false),
+            (1, None, false),
+            (2, Some("<new@x.example>"), false),
+            (3, Some("<mine@x.example>"), true), // its own row, spelled another way
+            (4, Some("<new@x.example>"), true),
+        ] {
+            c.execute("DELETE FROM drafts", []).unwrap();
+            assert_eq!(link(&c, "d1", "acct", "Drafts", 7, uid, name).is_ok(), free, "{uid} {name:?}");
+            assert_eq!(find_by_uid(&c, "acct", "Drafts", uid).unwrap().is_some(), free, "{uid} {name:?}");
+        }
+        // The same when a draft that is tracked gets its next revision. The
+        // writer is done with it either way.
+        link(&c, "d2", "acct", "Drafts", 7, 0, None).unwrap();
+        assert_eq!(claim(&c, "d2", 0, "tok").unwrap(), ClaimOutcome::Claimed);
+        assert!(advance(&c, "d2", "tok", 7, 1, Some("<new@x.example>")).is_err());
+        assert!(find_by_uid(&c, "acct", "Drafts", 1).unwrap().is_none());
+        assert!(!claim_active(&c, "d2").unwrap());
+        assert_eq!(claim(&c, "d2", 0, "tok").unwrap(), ClaimOutcome::Claimed);
+        advance(&c, "d2", "tok", 7, 5, Some("<new@x.example>")).unwrap();
+        assert_eq!(find_by_uid(&c, "acct", "Drafts", 5).unwrap().unwrap().draft_id, "d2");
     }
 
     #[test]
     fn link_is_forward_only_within_a_generation_and_resets_across_one() {
         let c = conn();
-        link(&c, "d1", "acct", "Drafts", 7, 10).unwrap();
-        link(&c, "d1", "acct", "Drafts", 7, 12).unwrap();
+        link(&c, "d1", "acct", "Drafts", 7, 10, None).unwrap();
+        link(&c, "d1", "acct", "Drafts", 7, 12, None).unwrap();
         assert_eq!(get(&c, "d1").unwrap().unwrap().current_uid, 12);
         // The sync reporting the OLD revision after the new one must not regress it.
-        link(&c, "d1", "acct", "Drafts", 7, 11).unwrap();
+        link(&c, "d1", "acct", "Drafts", 7, 11, None).unwrap();
         assert_eq!(get(&c, "d1").unwrap().unwrap().current_uid, 12);
         // A new UIDVALIDITY generation restarts the numbering — a lower uid is newer.
-        link(&c, "d1", "acct", "Drafts", 8, 3).unwrap();
+        link(&c, "d1", "acct", "Drafts", 8, 3, None).unwrap();
         let row = get(&c, "d1").unwrap().unwrap();
         assert_eq!((row.uidvalidity, row.current_uid), (8, 3));
         // So does a different folder.
-        link(&c, "d1", "acct", "Drafts/Old", 8, 1).unwrap();
+        link(&c, "d1", "acct", "Drafts/Old", 8, 1, None).unwrap();
         let row = get(&c, "d1").unwrap().unwrap();
         assert_eq!((row.folder_name.as_str(), row.current_uid), ("Drafts/Old", 1));
     }
@@ -338,8 +399,8 @@ mod tests {
     #[test]
     fn find_by_uid_only_matches_the_current_revision() {
         let c = conn();
-        link(&c, "d1", "acct", "Drafts", 7, 10).unwrap();
-        link(&c, "d1", "acct", "Drafts", 7, 12).unwrap();
+        link(&c, "d1", "acct", "Drafts", 7, 10, None).unwrap();
+        link(&c, "d1", "acct", "Drafts", 7, 12, None).unwrap();
         assert!(find_by_uid(&c, "acct", "Drafts", 10).unwrap().is_none());
         assert_eq!(
             find_by_uid(&c, "acct", "Drafts", 12).unwrap().unwrap().draft_id,
@@ -350,7 +411,7 @@ mod tests {
     #[test]
     fn claim_is_a_compare_and_set_on_the_current_uid() {
         let c = conn();
-        link(&c, "d1", "acct", "Drafts", 7, 10).unwrap();
+        link(&c, "d1", "acct", "Drafts", 7, 10, None).unwrap();
         // Wrong revision: refused, and told what the current one is.
         assert_eq!(
             claim(&c, "d1", 9, "tok-a").unwrap(),
@@ -364,7 +425,7 @@ mod tests {
             ClaimOutcome::Busy { .. }
         ));
         // The winner advances; the loser, re-reading, now sees Moved.
-        advance(&c, "d1", "tok-a", 7, 11).unwrap();
+        advance(&c, "d1", "tok-a", 7, 11, None).unwrap();
         assert_eq!(
             claim(&c, "d1", 10, "tok-b").unwrap(),
             ClaimOutcome::Moved { current_uid: 11 }
@@ -376,7 +437,7 @@ mod tests {
     #[test]
     fn release_frees_only_the_holders_claim() {
         let c = conn();
-        link(&c, "d1", "acct", "Drafts", 7, 10).unwrap();
+        link(&c, "d1", "acct", "Drafts", 7, 10, None).unwrap();
         assert_eq!(claim(&c, "d1", 10, "tok-a").unwrap(), ClaimOutcome::Claimed);
         release(&c, "d1", "tok-b").unwrap(); // not the holder — no effect
         assert!(matches!(claim(&c, "d1", 10, "tok-b").unwrap(), ClaimOutcome::Busy { .. }));
@@ -387,7 +448,7 @@ mod tests {
     #[test]
     fn an_expired_claim_is_reclaimable() {
         let c = conn();
-        link(&c, "d1", "acct", "Drafts", 7, 10).unwrap();
+        link(&c, "d1", "acct", "Drafts", 7, 10, None).unwrap();
         assert_eq!(claim(&c, "d1", 10, "tok-a").unwrap(), ClaimOutcome::Claimed);
         // Age the claim past its TTL the way a crashed writer would leave it.
         c.execute(
@@ -398,7 +459,7 @@ mod tests {
         assert_eq!(claim(&c, "d1", 10, "tok-b").unwrap(), ClaimOutcome::Claimed);
         // The late writer's advance keeps the pointer forward-only and leaves
         // the new holder's claim alone.
-        advance(&c, "d1", "tok-a", 7, 11).unwrap();
+        advance(&c, "d1", "tok-a", 7, 11, None).unwrap();
         assert!(matches!(claim(&c, "d1", 11, "tok-c").unwrap(), ClaimOutcome::Busy { .. }));
         assert_eq!(get(&c, "d1").unwrap().unwrap().current_uid, 11);
     }
@@ -407,7 +468,7 @@ mod tests {
     fn claim_active_tracks_an_unexpired_claim_only() {
         let c = conn();
         assert!(!claim_active(&c, "nope").unwrap());
-        link(&c, "d1", "acct", "Drafts", 7, 10).unwrap();
+        link(&c, "d1", "acct", "Drafts", 7, 10, None).unwrap();
         assert!(!claim_active(&c, "d1").unwrap());
         assert_eq!(claim(&c, "d1", 10, "tok").unwrap(), ClaimOutcome::Claimed);
         assert!(claim_active(&c, "d1").unwrap());
@@ -418,7 +479,7 @@ mod tests {
         .unwrap();
         assert!(!claim_active(&c, "d1").unwrap(), "an expired claim is not held");
         assert_eq!(claim(&c, "d1", 10, "tok2").unwrap(), ClaimOutcome::Claimed);
-        advance(&c, "d1", "tok2", 7, 11).unwrap();
+        advance(&c, "d1", "tok2", 7, 11, None).unwrap();
         assert!(!claim_active(&c, "d1").unwrap(), "advance drops the claim");
     }
 
@@ -426,8 +487,10 @@ mod tests {
     fn snapshot_reads_the_messages_row_and_tolerates_absence() {
         let c = conn();
         c.execute_batch(
-            "CREATE TABLE messages (account_id TEXT, folder_name TEXT, uid INTEGER, subject TEXT, to_list TEXT);
-             INSERT INTO messages VALUES ('acct', 'Drafts', 12, 'Re: the deck', '[\"dana@northwind.example\"]');",
+            "INSERT INTO accounts (id, email, provider, imap_host, smtp_host)
+                 VALUES ('acct', 'me@kestrel.example', 'gmail', 'imap.example', 'smtp.example');
+             INSERT INTO messages (account_id, folder_name, uid, date, subject, to_list) VALUES
+                 ('acct', 'Drafts', 12, '2026-07-09T10:00:00Z', 'Re: the deck', '[\"dana@northwind.example\"]');",
         )
         .unwrap();
         assert!(snapshot(&c, "acct", "Drafts", 11).unwrap().is_none());

@@ -27,10 +27,9 @@ import { useUnsubscribe } from "@/hooks/useUnsubscribe";
 import { archiveMessage, deleteMessage } from "@/lib/messageActions";
 import { isDraftFolder } from "@/lib/draftFolder";
 import { openDraftForEdit } from "@/lib/draftCompose";
+import { FOLDER_STARTED_OVER, messageKey } from "@/lib/folderRuns";
 
-type BodyKey = `${string}:${string}:${number}`;
-const bodyKey = (accountId: string, folder: string, uid: number): BodyKey =>
-  `${accountId}:${folder}:${uid}`;
+type BodyKey = string;
 const BODY_CACHE_LIMIT = 30;
 
 export default function ReadingPane() {
@@ -95,7 +94,7 @@ export default function ReadingPane() {
   const resolvedFolder = selectedMessageFolder ?? (needsMessageLookup ? "INBOX" : selectedFolder);
 
   const key = resolvedAccountId && resolvedFolder && selectedMessageUid
-    ? bodyKey(resolvedAccountId, resolvedFolder, selectedMessageUid) : null;
+    ? messageKey(resolvedAccountId, resolvedFolder, selectedMessageUid) : null;
   const detail = loaded && loaded.key === key ? loaded.value : null;
   const readerMode = useMailPreferences(s=>s.reader);
   useEffect(() => setTools(readerMode==="expanded"), [key,readerMode]);
@@ -145,7 +144,7 @@ export default function ReadingPane() {
     const accountId = resolvedAccountId;
     const folder = resolvedFolder;
     const uid = selectedMessageUid;
-    const key = bodyKey(accountId, folder, uid);
+    const key = messageKey(accountId, folder, uid);
 
     const loadBody = async () => {
       // Cache hit: skip the network round-trip. Clear any global loading/
@@ -236,6 +235,19 @@ export default function ReadingPane() {
     );
   }, [virtualRow, messages, resolvedAccountId, resolvedFolder, selectedFolder, selectedMessageUid]);
 
+  // A folder that started again may hold some of the open thread, and a click on
+  // one of those would open whatever email has its UID now. An answer that is
+  // still on its way may list them too: the thread is asked for again.
+  const [threadRun, setThreadRun] = useState(0);
+  useEffect(() => {
+    const reload = () => {
+      setThreadMembers(null);
+      setThreadRun((n) => n + 1);
+    };
+    window.addEventListener(FOLDER_STARTED_OVER, reload);
+    return () => window.removeEventListener(FOLDER_STARTED_OVER, reload);
+  }, []);
+
   // Load thread members when the selected row has siblings. 120 ms debounce
   // so rapid j/k navigation doesn't fire a getThread per keypress.
   useEffect(() => {
@@ -277,7 +289,7 @@ export default function ReadingPane() {
       cancelled = true;
       if (getThreadDebounce.current) clearTimeout(getThreadDebounce.current);
     };
-  }, [resolvedAccountId, selectedRow]);
+  }, [resolvedAccountId, selectedRow, threadRun]);
 
   // Mark-read fan-out: when a multi-message thread loads, mark every
   // sibling in the displayed folder as read on the server, and clear
@@ -344,7 +356,7 @@ export default function ReadingPane() {
         return;
       }
 
-      const key = bodyKey(accountId, folder, member.uid);
+      const key = messageKey(accountId, folder, member.uid);
 
       // Toggle off if already expanded.
       if (expandedKeys.has(key)) {
@@ -713,7 +725,7 @@ export default function ReadingPane() {
           {threadMembers.map((m) => {
             const acct = m.account_id ?? resolvedAccountId ?? "";
             const fld = m.folder_name ?? resolvedFolder ?? "";
-            const k = bodyKey(acct, fld, m.uid);
+            const k = messageKey(acct, fld, m.uid);
             const isSelected =
               m.uid === selectedMessageUid && m.account_id === resolvedAccountId && fld === resolvedFolder;
             const isExpanded = expandedKeys.has(k);

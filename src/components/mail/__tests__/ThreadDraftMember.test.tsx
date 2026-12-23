@@ -3,6 +3,7 @@ import { act, render, screen, waitFor, fireEvent } from '@testing-library/react'
 import ReadingPane from '@/components/mail/ReadingPane';
 import { useMailStore } from '@/stores/mailStore';
 import { api } from '@/lib/tauri';
+import { noteFolderStartedOver } from '@/lib/folderRuns';
 import { openDraftForEdit } from '@/lib/draftCompose';
 import type { MessageSummary } from '@/types/email';
 
@@ -118,6 +119,26 @@ describe('an unsent draft inside a thread', () => {
     // is NOT the label. That is what made it indistinguishable.
     expect(screen.queryByText('Christopher Robinson')).toBeNull();
     expect(screen.getByText('Nicholas McCormick')).toBeTruthy();
+  });
+
+  /** Gotcha #75: after a folder started again, a click on one of its members
+   * would open whatever email has that number now. */
+  it('asks for the thread again when a folder started over, and drops a late answer', async () => {
+    const getThread = vi.mocked(api.messages.getThread);
+    open();
+    await waitFor(() => expect(screen.getByText('Draft')).toBeTruthy());
+    let late!: (rows: MessageSummary[]) => void;
+    getThread.mockReturnValueOnce(new Promise((done) => { late = done; }));
+    act(() => noteFolderStartedOver({ accountId: ACCOUNT, folder: DRAFTS }));
+    expect(screen.queryByText('Draft')).toBeNull();
+    await waitFor(() => expect(getThread).toHaveBeenCalledTimes(2));
+
+    // It happens again while that answer is on its way.
+    getThread.mockResolvedValueOnce([INBOX_MSG]);
+    act(() => noteFolderStartedOver({ accountId: ACCOUNT, folder: DRAFTS }));
+    await waitFor(() => expect(getThread).toHaveBeenCalledTimes(3));
+    await act(async () => late([INBOX_MSG, DRAFT_MSG]));
+    expect(screen.queryByText('Draft')).toBeNull();
   });
 
   /** A read-only body is the one view of an unfinished reply nobody wants, and

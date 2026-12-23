@@ -89,6 +89,9 @@ pub fn store_expected_body(
     if let (Some(expected), Some(stored)) = (expect, db::messages::message_id_at(&tx, account_id, folder, uid)?) {
         super::imap::same_message(stored.as_deref(), expected, folder, uid)?;
     }
+    if is_another(&tx, account_id, folder, uid, parsed)? {
+        return Err(AppError::NotFound(format!("UID {uid} in {folder} is another email on the server now, so nothing was stored")));
+    }
     let existing: Option<i32> = tx
         .query_row(
             "SELECT attachment_metadata_checked FROM message_bodies
@@ -116,10 +119,35 @@ pub fn store_expected_body(
     Ok(wrote)
 }
 
+/// Is what was downloaded another email than the one stored at this UID? The
+/// folder may have started again meanwhile, or its mailbox been replaced
+/// (gotcha #75). One with a Message-ID and one without are two emails; two
+/// without can't be told apart. Nothing stored there is nothing to compare.
+pub fn is_another(
+    conn: &Connection,
+    account_id: &str,
+    folder: &str,
+    uid: u32,
+    parsed: &parser::ParsedMessage,
+) -> Result<bool, AppError> {
+    let normal = |id: Option<&str>| id.and_then(crate::email::message_id::normalize_message_id);
+    let Some(stored) = db::messages::message_id_at(conn, account_id, folder, uid)? else { return Ok(false) };
+    let (stored, by_parser) = (normal(stored.as_deref()), normal(parsed.message_id.as_deref()));
+    // Read the way the sync read the stored one, so that an odd header can't
+    // make one email look like two.
+    let found = match &parsed.raw_headers {
+        Some(headers) => normal(super::imap::extract_message_id(headers).as_deref()),
+        None => by_parser.clone(),
+    };
+    Ok(stored != found && (stored.is_none() || stored != by_parser))
+}
+
 /// Write the full set of parsed metadata (body, snippet, address lists,
 /// attachments, calendar events) for a single message inside an open
-/// transaction. Mirrors the cache-miss branch of `fetch_message_body` so that
-/// prefetch paths populate the same tables the on-demand read expects.
+/// transaction. Writes nothing when it [`is_another`]: one email's text must
+/// not end up under another's subject. Mirrors the cache-miss branch of
+/// `fetch_message_body` so that prefetch paths populate the same tables the
+/// on-demand read expects.
 pub fn persist_parsed_metadata(
     tx: &rusqlite::Connection,
     account_id: &str,
@@ -127,6 +155,17 @@ pub fn persist_parsed_metadata(
     uid: u32,
     parsed: &parser::ParsedMessage,
 ) {
+    match is_another(tx, account_id, folder, uid, parsed) {
+        Ok(false) => {}
+        Ok(true) => {
+            log::warn!("UID {uid} in {folder} is another email on the server than here: its text was not stored");
+            return;
+        }
+        Err(e) => {
+            log::warn!("Could not check whose text was downloaded for UID {uid} in {folder}, so it was not stored: {e}");
+            return;
+        }
+    }
     if let Err(e) = db::messages::insert_body(
         tx,
         account_id,
@@ -286,6 +325,38 @@ TVqQAAMAAAAEAAAA\r\n\
             .collect()
     }
 
+    /// The row is one email and the download another: nothing of it is stored.
+    #[test]
+    fn a_downloaded_text_never_lands_under_another_email() {
+        let c = db();
+        let theirs = RISKY.replace("<one@example.org>", "<stranger@example.org>");
+        let parsed = parser::parse_message(theirs.as_bytes());
+        assert!(store_fetched_body(&c, "a", "INBOX", 1, &parsed).is_err());
+        persist_parsed_metadata(&c, "a", "INBOX", 1, &parsed);
+        assert!(!is_fully_cached(&c, "a", "INBOX", 1).unwrap());
+        assert!(db::messages::get_body(&c, "a", "INBOX", 1).unwrap().is_none());
+        // One id in two spellings is one email (gotcha #30). Without one on
+        // either side there is nothing to compare; on one side they differ.
+        let nameless = RISKY.replace("Message-ID: <one@example.org>\r\n", "");
+        assert!(!nameless.contains("one@example.org"));
+        for (stored, raw, same) in [
+            ("'one@example.org'", RISKY, true),
+            ("NULL", &nameless, true),
+            ("''", &nameless, true),
+            ("NULL", RISKY, false),
+            ("'one@example.org'", &nameless, false),
+        ] {
+            let c = db();
+            c.execute_batch(&format!("UPDATE messages SET message_id = {stored}")).unwrap();
+            let _ = store_fetched_body(&c, "a", "INBOX", 1, &parser::parse_message(raw.as_bytes()));
+            assert_eq!(is_fully_cached(&c, "a", "INBOX", 1).unwrap(), same, "{stored}");
+        }
+        // Nobody can say whose it is without the row.
+        c.execute_batch("ALTER TABLE messages RENAME COLUMN message_id TO lost").unwrap();
+        persist_parsed_metadata(&c, "a", "INBOX", 1, &parser::parse_message(RISKY.as_bytes()));
+        assert!(db::messages::get_body(&c, "a", "INBOX", 1).unwrap().is_none());
+    }
+
     #[test]
     fn paginated_source_replaces_legacy_only_after_success_and_preserves_ocr() {
         let c = db();
@@ -360,7 +431,7 @@ TVqQAAMAAAAEAAAA\r\n\
     fn a_body_is_not_filed_under_an_email_that_took_its_place() {
         let c = db();
         c.execute("UPDATE messages SET message_id = '<new@example.com>' WHERE uid = 1", []).unwrap();
-        let parsed = parser::parse_message(RISKY.as_bytes());
+        let parsed = parser::parse_message(RISKY.replace("<one@example.org>", "<new@example.com>").as_bytes());
         assert!(store_expected_body(&c, "a", "INBOX", 1, &parsed, Some("<old@example.com>")).is_err());
         assert!(!is_fully_cached(&c, "a", "INBOX", 1).unwrap());
         assert!(store_expected_body(&c, "a", "INBOX", 1, &parsed, Some("new@example.com")).unwrap());

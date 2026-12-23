@@ -48,23 +48,24 @@ pub struct ReplyReadPlan {
     pub uidvalidity: Option<u32>,
     /// Highest Sent UID in the local cache; the watermark moves here on commit.
     pub new_watermark: u32,
-    /// INBOX UIDs to mark `\Seen`.
-    pub inbox_uids: Vec<u32>,
+    /// The Sent folder's `sync_state` row the watermark is about.
+    sent_generation: Option<i64>,
+    /// INBOX messages to mark `\Seen`: UID, and row id for [`commit`]. While
+    /// the server is told, the UID can become another email here (gotcha #75).
+    pub inbox: Vec<(u32, i64)>,
+}
+
+/// UIDVALIDITY and generation of the Sent folder, as far as it was synced.
+fn sent_state(conn: &Connection, account_id: &str, sent_folder: &str) -> Result<(Option<u32>, Option<i64>), AppError> {
+    let state = super::sync_state::get(conn, account_id, sent_folder)?;
+    Ok((state.as_ref().and_then(|s| s.uidvalidity), state.map(|s| s.generation)))
 }
 
 /// Work out which INBOX messages a newly seen reply has answered.
 pub fn plan(conn: &Connection, account_id: &str, sent_folder: &str) -> Result<ReplyReadPlan, AppError> {
     create_tables(conn)?;
 
-    let uidvalidity: Option<u32> = conn
-        .query_row(
-            "SELECT uidvalidity FROM sync_state WHERE account_id = ?1 AND folder_name = ?2",
-            params![account_id, sent_folder],
-            |r| r.get::<_, Option<i64>>(0),
-        )
-        .optional()?
-        .flatten()
-        .map(|v| v as u32);
+    let (uidvalidity, sent_generation) = sent_state(conn, account_id, sent_folder)?;
 
     let max_sent_uid: u32 = conn.query_row(
         "SELECT COALESCE(MAX(uid), 0) FROM messages WHERE account_id = ?1 AND folder_name = ?2",
@@ -95,7 +96,8 @@ pub fn plan(conn: &Connection, account_id: &str, sent_folder: &str) -> Result<Re
                     sent_folder: sent_folder.to_string(),
                     uidvalidity,
                     new_watermark: max_sent_uid,
-                    inbox_uids: Vec::new(),
+                    sent_generation,
+                    inbox: Vec::new(),
                 });
             }
             last
@@ -107,12 +109,13 @@ pub fn plan(conn: &Connection, account_id: &str, sent_folder: &str) -> Result<Re
             sent_folder: sent_folder.to_string(),
             uidvalidity,
             new_watermark: watermark,
-            inbox_uids: Vec::new(),
+            sent_generation,
+            inbox: Vec::new(),
         });
     }
 
     let mut stmt = conn.prepare(
-        "SELECT DISTINCT m.uid FROM messages m
+        "SELECT m.uid, m.id FROM messages m
          WHERE m.account_id = ?1
            AND m.folder_name = 'INBOX'
            AND m.is_read = 0
@@ -128,38 +131,36 @@ pub fn plan(conn: &Connection, account_id: &str, sent_folder: &str) -> Result<Re
            )
          ORDER BY m.uid",
     )?;
-    let inbox_uids = stmt
-        .query_map(params![account_id, sent_folder, watermark as i64], |r| {
-            r.get::<_, i64>(0).map(|v| v as u32)
-        })?
+    let inbox = stmt
+        .query_map(params![account_id, sent_folder, watermark as i64], |r| Ok((r.get(0)?, r.get(1)?)))?
         .collect::<Result<Vec<_>, _>>()?;
 
     Ok(ReplyReadPlan {
         sent_folder: sent_folder.to_string(),
         uidvalidity,
         new_watermark: max_sent_uid,
-        inbox_uids,
+        sent_generation,
+        inbox,
     })
 }
 
-/// Record the outcome: mark `marked` read locally and, only when every planned
-/// message was marked on the server, advance the watermark. A partial failure
-/// leaves the watermark where it was so the next tick retries; the query skips
-/// what is already read, so a retry never double-counts.
+/// Record the outcome: mark the `marked` rows read locally and, only when every
+/// planned message was marked on the server, advance the watermark. A partial
+/// failure leaves the watermark where it was so the next tick retries; the query
+/// skips what is already read, so a retry never double-counts. So does a Sent
+/// folder that started again meanwhile: the watermark was the old one's.
 pub fn commit(
     conn: &Connection,
     account_id: &str,
     plan: &ReplyReadPlan,
-    marked: &[u32],
+    marked: &[i64],
 ) -> Result<(), AppError> {
     create_tables(conn)?;
-    for uid in marked {
-        conn.execute(
-            "UPDATE messages SET is_read = 1 WHERE account_id = ?1 AND folder_name = 'INBOX' AND uid = ?2",
-            params![account_id, *uid as i64],
-        )?;
+    for row in marked {
+        conn.execute("UPDATE messages SET is_read = 1 WHERE id = ?1 AND folder_name = 'INBOX'", [row])?;
     }
-    if marked.len() == plan.inbox_uids.len() {
+    let still_that_sent = sent_state(conn, account_id, &plan.sent_folder)?.1 == plan.sent_generation;
+    if marked.len() == plan.inbox.len() && still_that_sent {
         conn.execute(
             "INSERT INTO reply_read_watermarks (account_id, sent_folder, uidvalidity, last_sent_uid, updated_at)
              VALUES (?1, ?2, ?3, ?4, datetime('now'))
@@ -218,8 +219,9 @@ mod tests {
 
     fn run(conn: &Connection) -> Vec<u32> {
         let p = plan(conn, ACC, SENT).unwrap();
-        commit(conn, ACC, &p, &p.inbox_uids).unwrap();
-        p.inbox_uids
+        let (uids, rows): (Vec<u32>, Vec<i64>) = p.inbox.iter().copied().unzip();
+        commit(conn, ACC, &p, &rows).unwrap();
+        uids
     }
 
     #[test]
@@ -279,7 +281,7 @@ mod tests {
         msg(&conn, "INBOX", 2, "2026-12-11T11:00:00+00:00", "<t1@x>", false);
         msg(&conn, SENT, 10, "2026-12-12T10:00:00+00:00", "<t1@x>", true);
         let p = plan(&conn, ACC, SENT).unwrap();
-        commit(&conn, ACC, &p, &[1]).unwrap();
+        commit(&conn, ACC, &p, &[p.inbox[0].1]).unwrap();
         assert_eq!(run(&conn), vec![2], "the unmarked one is retried");
     }
 
@@ -299,5 +301,34 @@ mod tests {
         assert!(run(&conn).is_empty());
         msg(&conn, SENT, 20, "2026-12-13T10:00:00+00:00", "<t1@x>", true);
         assert_eq!(run(&conn), vec![1], "works again from the new watermark");
+    }
+
+    /// While the server is being told, both folders turn out to be replaced and
+    /// load their new mail. Nothing decided before is about it.
+    #[test]
+    fn what_was_decided_about_replaced_folders_is_not_recorded() {
+        use crate::db::{old_mail, sync_state};
+        let conn = setup();
+        for folder in ["INBOX", SENT] {
+            conn.execute("INSERT INTO folders (account_id, name) VALUES (?1, ?2)", params![ACC, folder]).unwrap();
+        }
+        msg(&conn, "INBOX", 1, "2026-12-11T10:00:00+00:00", "<t1@x>", false);
+        msg(&conn, SENT, 10, "2026-12-12T10:00:00+00:00", "<t1@x>", true);
+        for folder in ["INBOX", SENT] {
+            sync_state::upsert_success(&conn, ACC, folder, 10, 1).unwrap();
+        }
+        let p = plan(&conn, ACC, SENT).unwrap();
+        for folder in ["INBOX", SENT] {
+            let generation = sync_state::get(&conn, ACC, folder).unwrap().unwrap().generation;
+            old_mail::set_aside(&conn, ACC, folder, generation).unwrap().unwrap();
+        }
+        msg(&conn, "INBOX", 1, "2026-12-20T10:00:00+00:00", "<t2@x>", false);
+        msg(&conn, SENT, 1, "2026-12-21T10:00:00+00:00", "<t2@x>", true);
+        for folder in ["INBOX", SENT] {
+            sync_state::upsert_success(&conn, ACC, folder, 1, 1).unwrap();
+        }
+        commit(&conn, ACC, &p, &[p.inbox[0].1]).unwrap();
+        assert!(!is_read(&conn, 1), "that is another email");
+        assert_eq!(run(&conn), vec![1], "and its reply still counts");
     }
 }

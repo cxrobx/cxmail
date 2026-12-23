@@ -170,6 +170,13 @@ pub trait World: Sync {
         folder: &str,
         uid: u32,
     ) -> impl Future<Output = Result<Option<String>, AppError>> + Send;
+    /// Is that folder's mailbox still the one stored in `db`?
+    fn is_same_mailbox(
+        &self,
+        db: &Mutex<rusqlite::Connection>,
+        account: &db::accounts::Account,
+        folder: &str,
+    ) -> impl Future<Output = Result<bool, AppError>> + Send;
     /// Have the app sync what this Mac doesn't have.
     fn fetch(&self, request: FetchRequest) -> impl Future<Output = Result<FetchOutcome, DeliveryError>> + Send;
 }
@@ -184,6 +191,15 @@ impl World for Live {
         uid: u32,
     ) -> Result<Option<String>, AppError> {
         crate::email::body_fetch::shared().message_id_at(account, folder, uid).await
+    }
+
+    async fn is_same_mailbox(
+        &self,
+        db: &Mutex<rusqlite::Connection>,
+        account: &db::accounts::Account,
+        folder: &str,
+    ) -> Result<bool, AppError> {
+        crate::email::body_fetch::shared().is_same_mailbox(db, account, folder).await
     }
 
     async fn fetch(&self, request: FetchRequest) -> Result<FetchOutcome, DeliveryError> {
@@ -232,6 +248,64 @@ pub async fn with_expected<T>(message_id: Option<String>, tool: impl Future<Outp
 /// when it was given a UID, which names a place and not an email.
 pub fn expected() -> Option<String> {
     EXPECTED.try_with(Clone::clone).ok().flatten()
+}
+
+/// Refuse an action when its UID is another email on the server than the one
+/// stored here: the caller picked it from what is stored, and the mailbox may
+/// have been replaced since (gotcha #75). `means` is [`what_is_meant`].
+///
+/// False when the email has simply left. The caller must then send nothing for
+/// that UID, which the next email to arrive may get, and report no error: a
+/// second tap on the phone is one. "Left" is only said of the same mailbox.
+pub async fn confirm_on_server(
+    world: &impl World,
+    open: impl Fn() -> Result<rusqlite::Connection, McpError>,
+    account: &db::accounts::Account,
+    folder: &str,
+    uid: u32,
+    means: Means,
+) -> Result<bool, McpError> {
+    use crate::email::message_id::normalize_message_id;
+    if means == Means::ByCode {
+        return Ok(true);
+    }
+    let failed = |e| McpError::internal_error(format!("Could not check the message: {e}"), None);
+    let found = world.message_id_at(account, folder, uid).await.map_err(failed)?;
+    let there = found.is_some();
+    let same = match (means, found) {
+        (Means::Stored(stored), Some(found)) => normalize_message_id(&found) == normalize_message_id(&stored),
+        (Means::Stored(_), None) => {
+            let db = Mutex::new(open()?);
+            world.is_same_mailbox(&db, account, folder).await.map_err(failed)?
+        }
+        (_, found) => found.is_none(),
+    };
+    if !same {
+        return Err(refuse("The mail server has other mail in that place now. Nothing was done. Look the email up again."));
+    }
+    Ok(there)
+}
+
+/// What the running tool knows about the email it was asked to change.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Means {
+    /// It was given a code, which the action itself checks.
+    ByCode,
+    /// It was given a UID, and this Message-ID is stored there, empty for an
+    /// email that has none.
+    Stored(String),
+    /// It was given a UID where nothing is stored. Agents and the phone get
+    /// their UIDs from what is, so that was another email, and whatever the
+    /// server has there now is one that nobody has seen.
+    Unseen,
+}
+
+pub fn what_is_meant(conn: &rusqlite::Connection, account_id: &str, folder: &str, uid: u32) -> Result<Means, McpError> {
+    if expected().is_some() {
+        return Ok(Means::ByCode);
+    }
+    let stored = db::messages::message_id_at(conn, account_id, folder, uid).map_err(db_error)?;
+    Ok(stored.map_or(Means::Unseen, |id| Means::Stored(id.unwrap_or_default())))
 }
 
 /// Call this AFTER reading a stored row by its coordinates in a tool that was
@@ -417,8 +491,27 @@ async fn locate(
             db::accounts::get_by_id(&conn, &best.account_id).map_err(db_error)?
         };
         let Some(account_row) = account_row else { return Err(refuse("That account is no longer set up.")) };
-        match world.message_id_at(&account_row, &best.folder, best.uid).await {
-            Ok(found) if crate::email::imap::same_message(found.as_deref(), &best.message_id, &best.folder, best.uid).is_ok() => {
+        let is_it = |id: &Option<String>| {
+            crate::email::imap::same_message(id.as_deref(), &best.message_id, &best.folder, best.uid).is_ok()
+        };
+        let mut found = world.message_id_at(&account_row, &best.folder, best.uid).await;
+        // The row may be the only copy there is, so it only goes when the folder
+        // is still the one it came from. In a folder that is kept in sync, a
+        // number that changed hands already says it isn't.
+        let mut may_go = false;
+        let ask = match &found {
+            Ok(id) => !is_it(id) && (id.is_none() || !is_synced(&open()?, &best)?),
+            Err(_) => false,
+        };
+        if ask {
+            let db = Mutex::new(open()?);
+            match world.is_same_mailbox(&db, &account_row, &best.folder).await {
+                Ok(same) => may_go = same,
+                Err(e) => found = Err(e),
+            }
+        }
+        match found {
+            Ok(found) if is_it(&found) => {
                 // Mail kept arriving while the server was asked.
                 let settled = Resolution::Found { best: best.clone(), others: others.clone() };
                 if !t.one_account || resolve(code, account, open)? == settled {
@@ -427,6 +520,15 @@ async fn locate(
                 if last_round {
                     break;
                 }
+            }
+            Ok(_) if !may_go => {
+                // Another email has its number, or the mailbox is another one,
+                // so the folder was renumbered or replaced (gotcha #75). What
+                // becomes of the row is for the folder's next sync to say.
+                return Err(refuse(format!(
+                    "The mail server has changed {} and CXMail hasn't loaded it again yet, so {} was not run. Opening the folder in CXMail does it.",
+                    best.folder, t.name
+                )));
             }
             Ok(_) => {
                 // The server has answered: this row is out of date. Drop it, as
@@ -453,6 +555,12 @@ async fn locate(
         "cx-{code} keeps moving between folders, so {} was not run. Try again in a minute.",
         t.name
     )))
+}
+
+/// Is this copy in a folder that is kept in sync, rather than one that was only
+/// searched?
+fn is_synced(conn: &rusqlite::Connection, copy: &Copy) -> Result<bool, McpError> {
+    Ok(db::sync_state::get(conn, &copy.account_id, &copy.folder).map_err(db_error)?.is_some())
 }
 
 fn resolve(
@@ -642,6 +750,10 @@ mod tests {
     struct Fake<'a> {
         server: Vec<(&'static str, &'static str, u32, &'static str)>,
         down: bool,
+        /// The mailboxes there are new ones (gotcha #75).
+        replaced: bool,
+        /// Whether they are can't be found out.
+        unsure: bool,
         arrives: Option<Box<dyn Fn() + Send + Sync + 'a>>,
         /// An account that can't be reached.
         away: Mutex<Vec<String>>,
@@ -661,6 +773,17 @@ mod tests {
                 return Err(AppError::Imap("connection refused".into()));
             }
             Ok(self.server.iter().find(|(x, f, u, _)| *x == a.id && *f == folder && *u == uid).map(|(.., id)| id.to_string()))
+        }
+        async fn is_same_mailbox(
+            &self,
+            _: &Mutex<rusqlite::Connection>,
+            _: &db::accounts::Account,
+            _: &str,
+        ) -> Result<bool, AppError> {
+            if self.unsure {
+                return Err(AppError::Imap("connection lost".into()));
+            }
+            Ok(!self.replaced)
         }
         async fn fetch(&self, request: FetchRequest) -> Result<FetchOutcome, DeliveryError> {
             // Named, the fetch covers that account alone.
@@ -854,7 +977,48 @@ mod tests {
         assert!((1..=30).all(|uid| e.contains(&format!("uid {uid} "))), "{e}");
     }
 
-    /// What the running tool checks each IMAP step against.
+    /// What a tool that was given a UID checks before it changes anything.
+    #[tokio::test]
+    async fn a_uid_stands_for_the_email_stored_there() {
+        let db = Db::new("uid");
+        let account = db::accounts::get_by_id(&db.open().unwrap(), "acct-a").unwrap().unwrap();
+        let one = "<one@heron.example>";
+        // (stored, on the server, is the mailbox a new one?, may it go on?)
+        for (stored, there, replaced, fine) in [
+            (one, Some("one@heron.example"), false, true), // two spellings of one id (gotcha #30)
+            (one, Some("<two@wren.example>"), false, false),
+            ("", Some("<two@wren.example>"), false, false), // the stored one has no Message-ID
+            (one, Some(""), false, false),                  // the one on the server has none
+            (" ", Some(""), false, true),                   // nothing to compare
+            (one, None, false, true),                       // it was removed there
+            (one, None, true, false),                       // it was never there
+        ] {
+            let server = there.into_iter().map(|id| ("acct-a", "INBOX", 12, id)).collect();
+            let w = Fake { server, replaced, ..Default::default() };
+            let checked = confirm_on_server(&w, || db.open(), &account, "INBOX", 12, Means::Stored(stored.into())).await;
+            assert_eq!(checked.is_ok(), fine, "{stored} {there:?} {replaced}");
+            assert_eq!(checked.unwrap_or(false), fine && there.is_some(), "nothing there, nothing to send");
+        }
+        let w = Fake { unsure: true, ..Default::default() };
+        assert!(confirm_on_server(&w, || db.open(), &account, "INBOX", 12, Means::Stored(one.into())).await.is_err());
+        let w = Fake { down: true, ..Default::default() };
+        assert!(confirm_on_server(&w, || db.open(), &account, "INBOX", 12, Means::Stored(one.into())).await.is_err());
+        // Asked for by code: the action itself checks.
+        assert!(confirm_on_server(&w, || db.open(), &account, "INBOX", 12, Means::ByCode).await.unwrap());
+        // Nothing is stored there: a second tap on an email that has left is
+        // fine, one that nobody has seen isn't.
+        assert_eq!(what_is_meant(&db.open().unwrap(), "acct-a", "INBOX", 12).unwrap(), Means::Unseen);
+        for (server, fine) in [(vec![], true), (vec![("acct-a", "INBOX", 12, one)], false), (vec![("acct-a", "INBOX", 12, "")], false)] {
+            let w = Fake { server, ..Default::default() };
+            let checked = confirm_on_server(&w, || db.open(), &account, "INBOX", 12, Means::Unseen).await;
+            assert_eq!(checked.ok(), fine.then_some(false));
+        }
+        db.put("acct-a", "INBOX", 12, one, "j@kestrel.example");
+        assert_eq!(what_is_meant(&db.open().unwrap(), "acct-a", "INBOX", 12).unwrap(), Means::Stored(one.into()));
+        // A database that doesn't answer is not "nothing is stored".
+        assert!(what_is_meant(&rusqlite::Connection::open_in_memory().unwrap(), "acct-a", "INBOX", 12).is_err());
+    }
+
     #[tokio::test]
     async fn the_tool_knows_which_email_it_was_asked_for() {
         let db = Db::new("expected");
@@ -984,6 +1148,14 @@ mod tests {
                 self.0.put("acct-b", "INBOX", 2, COLLISION.1, "k@heron.example");
                 Ok(Some(COLLISION.0.into()))
             }
+            async fn is_same_mailbox(
+                &self,
+                _: &Mutex<rusqlite::Connection>,
+                _: &db::accounts::Account,
+                _: &str,
+            ) -> Result<bool, AppError> {
+                unreachable!()
+            }
             async fn fetch(&self, _: FetchRequest) -> Result<FetchOutcome, DeliveryError> {
                 unreachable!()
             }
@@ -1089,6 +1261,58 @@ mod tests {
         );
     }
 
+    /// In a folder that is kept in sync, another email under the same number
+    /// means the mailbox was replaced: the row here can be the last copy.
+    #[tokio::test]
+    async fn a_code_never_costs_a_synced_folder_its_row() {
+        let db = Db::new("replaced");
+        db.put("acct-a", "INBOX", 12, MID, "j@kestrel.example");
+        db::sync_state::upsert_success(&db.open().unwrap(), "acct-a", "INBOX", 12, 1).unwrap();
+        let stored = || db::messages::message_id_at(&db.open().unwrap(), "acct-a", "INBOX", 12).unwrap();
+        let w = Fake { server: vec![("acct-a", "INBOX", 12, "<other@example.com>")], ..Default::default() };
+        let e = run(&db, &w, "delete_email", json!({"id": cx(MID), "confirmed": true})).await.unwrap_err();
+        assert!(e.contains("was not run"), "{e}");
+        assert!(stored().is_some());
+        // Nor does a new mailbox that has nothing under this number yet.
+        let w = Fake { replaced: true, ..Default::default() };
+        let e = run(&db, &w, "delete_email", json!({"id": cx(MID), "confirmed": true})).await.unwrap_err();
+        assert!(e.contains("was not run"), "{e}");
+        assert!(stored().is_some());
+        // Nobody could say whether it is a new one: a change stops, a read uses
+        // what is stored.
+        let w = Fake { unsure: true, ..Default::default() };
+        let e = run(&db, &w, "delete_email", json!({"id": cx(MID), "confirmed": true})).await.unwrap_err();
+        assert!(e.contains("was not run"), "{e}");
+        assert!(run(&db, &w, "read_email", json!({"id": cx(MID)})).await.is_ok());
+        assert!(stored().is_some());
+        // Simply gone from there is the ordinary case: it was archived.
+        assert!(run(&db, &Fake::default(), "delete_email", json!({"id": cx(MID), "confirmed": true})).await.is_err());
+        assert!(stored().is_none());
+    }
+
+    /// Nor one of a folder that was only searched, where no sync comes to set
+    /// it aside.
+    #[tokio::test]
+    async fn a_code_costs_a_searched_folder_its_row_only_in_the_same_mailbox() {
+        const ALL: &str = "[Gmail]/All Mail";
+        let other = || vec![("acct-a", ALL, 12, "<other@example.com>")];
+        for (server, replaced, unsure, kept) in [
+            (other(), true, false, true),
+            (vec![], true, false, true),
+            (other(), false, true, true),
+            (vec![], false, true, true),
+            (vec![], false, false, false),
+            (other(), false, false, false),
+        ] {
+            let db = Db::new("searched");
+            db.put("acct-a", ALL, 12, MID, "j@kestrel.example");
+            let w = Fake { server, replaced, unsure, ..Default::default() };
+            assert!(run(&db, &w, "delete_email", json!({"id": cx(MID), "confirmed": true})).await.is_err());
+            let stored = db::messages::message_id_at(&db.open().unwrap(), "acct-a", ALL, 12).unwrap();
+            assert_eq!(stored.is_some(), kept, "{:?} {replaced} {unsure}", w.server);
+        }
+    }
+
     #[test]
     fn every_tool_that_takes_a_message_accepts_a_code_or_says_why_not() {
         let server = super::super::server::CxMailMcp::new("/nonexistent/codes.db".into());
@@ -1130,9 +1354,14 @@ mod tests {
     fn no_tool_reaches_a_message_over_imap_without_saying_which() {
         let src = include_str!("server.rs");
         let code = &src[..src.find("#[cfg(test)]\nmod tests {").unwrap()];
-        let named = code.matches("At { folder:").count();
-        assert!(named >= 6, "read, preview, move, archive, flag and delete: {named}");
+        let named = code.matches("At { folder").count();
+        assert!(named >= 3, "read, preview and every action: {named}");
         assert_eq!(code.matches("expect: expect.as_deref() }").count(), named);
+        // The actions go through `act_on_email`, which asks the server first.
+        assert_eq!(code.matches("confirm_on_server(").count(), 1);
+        assert!(code.contains("if !codes::confirm_on_server("), "nothing is sent for one that has left");
+        assert_eq!(code.matches(".act(").count(), 1);
+        assert_eq!(code.matches("self.act_on_email(").count(), 4, "move, archive, flag and delete");
         for call in ["imap::fetch_body(", "imap::fetch_raw_headers("] {
             for (i, _) in code.match_indices(call) {
                 assert!(code[i.saturating_sub(700)..i].contains("imap::confirm_message("), "{}", &code[i..i + 120]);

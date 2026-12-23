@@ -97,3 +97,26 @@ describe("setWindowKey — the key follows the draft", () => {
     expect(useWindowStore.getState().focusWindowByKey(draftWindowKey("a", "Drafts", 1))).toBeNull();
   });
 });
+
+// Gotcha #75: the folder's drafts are gone, and their UIDs will be other drafts'.
+it("forgetDrafts takes the draft away from the windows of that folder and leaves the rest alone", () => {
+  const store = useWindowStore.getState();
+  const compose = (accountId: string, folder: string, key?: string) =>
+    store.openWindow({ type: "compose", title: "t", props: { defaultBody: "x", draftContext: { accountId, folder, uid: 1 } }, key });
+  const opened = compose("a", "Drafts", draftWindowKey("a", "Drafts", 1));
+  const fresh = open(draftWindowKey("a", "Drafts", 2)); // a new message, saved since
+  const others = [
+    compose("b", "Drafts", draftWindowKey("b", "Drafts", 1)),
+    compose("a", "Drafts/Old", draftWindowKey("a", "Drafts/Old", 1)),
+    open(emailWindowKey("a", "Drafts", 1), "email"),
+  ];
+  store.minimizeWindow(opened);
+  const before = windows();
+  store.forgetDrafts("a", "Drafts");
+  const now = (id: string) => windows().find((w) => w.id === id)!;
+  expect([now(opened).key, now(opened).props.draftGone, now(opened).props.defaultBody]).toEqual([undefined, true, "x"]);
+  expect([now(fresh).key, now(fresh).props.draftGone]).toEqual([undefined, undefined]);
+  for (const id of others) expect(now(id)).toBe(before.find((w) => w.id === id));
+  // The draft that has the number now is another one, and gets its own window.
+  expect(compose("a", "Drafts", draftWindowKey("a", "Drafts", 1))).not.toBe(opened);
+});

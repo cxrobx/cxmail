@@ -4,6 +4,7 @@ import { useKeyboardShortcuts } from '@/hooks/useKeyboardShortcuts';
 import { messageSelectionKey, useMailStore } from '@/stores/mailStore';
 import { useUIStore } from '@/stores/uiStore';
 import { api } from '@/lib/tauri';
+import { queueMessageAction } from '@/lib/messageActions';
 
 vi.mock('@/lib/tauri', () => ({
   api: {
@@ -13,6 +14,8 @@ vi.mock('@/lib/tauri', () => ({
       toggleMute: vi.fn(() => Promise.resolve()),
       togglePin: vi.fn(() => Promise.resolve()),
       delete: vi.fn(() => Promise.resolve()),
+      move: vi.fn(() => Promise.resolve()),
+      choose: vi.fn(() => Promise.resolve([[7, 70]])),
     },
     system: { logClientError: vi.fn() },
   },
@@ -69,8 +72,39 @@ describe('archive and trash shortcuts', () => {
     const toast = useUIStore.getState().toasts[0];
     act(() => useUIStore.getState().removeToast(toast.id));
     await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
-    expect(api.messages.delete).toHaveBeenCalledExactlyOnceWith('a', 'Projects', [7]);
+    expect(api.messages.delete).toHaveBeenCalledExactlyOnceWith('a', 'Projects', [7], [[7, 70]]);
     expect(useMailStore.getState().messages[0].uid).toBe(7);
+  });
+
+  // Which emails were picked is settled at the key press. Asked after the Undo,
+  // the folder may have started again and the UID be somebody else's.
+  it('ties the action to the folder as it was when the key was pressed', async () => {
+    vi.useFakeTimers();
+    setup();
+    act(() => { press(document.body, { key: 'e', metaKey: true }); });
+    expect(api.messages.choose).toHaveBeenCalledExactlyOnceWith('a', 'INBOX', [7]);
+    vi.mocked(api.messages.choose).mockResolvedValue([[7, 90]]);
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+    expect(api.messages.archive).toHaveBeenCalledExactlyOnceWith('a', 'INBOX', [7], [[7, 70]]);
+    vi.mocked(api.messages.choose).mockResolvedValue([[7, 70]]);
+  });
+
+  it('and so does moving back to the Inbox', async () => {
+    vi.useFakeTimers();
+    queueMessageAction({ accountId: 'a', folder: 'Archive' }, [{ uid: 7 } as never], 'inbox');
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+    expect(api.messages.move).toHaveBeenCalledExactlyOnceWith('a', 'Archive', [7], 'INBOX', [[7, 70]]);
+  });
+
+  it('moves nothing when the picked email is no longer stored', async () => {
+    vi.useFakeTimers();
+    vi.mocked(api.messages.choose).mockRejectedValueOnce(new Error('reloaded'));
+    setup();
+    act(() => { press(document.body, { key: 'e', metaKey: true }); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+    expect(api.messages.archive).not.toHaveBeenCalled();
+    expect(useMailStore.getState().pendingMessageActionKeys.size).toBe(0);
+    expect(useUIStore.getState().toasts.map((t) => t.message).join()).toContain('Couldn’t archive');
   });
 });
 

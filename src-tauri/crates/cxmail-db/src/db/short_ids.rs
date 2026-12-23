@@ -197,7 +197,10 @@ pub fn forget(conn: &Connection, copy: &Copy) -> Result<bool, AppError> {
     let Some(stored) = stored.filter(|id| normalize_message_id(id).as_deref() == Some(&copy.message_id)) else {
         return Ok(false);
     };
-    let removed = conn.execute("DELETE FROM messages WHERE id = ?1 AND message_id = ?2", params![copy.row_id, stored])?;
+    let removed = conn.execute(
+        "DELETE FROM messages WHERE id = ?1 AND message_id = ?2 AND folder_name = ?3",
+        params![copy.row_id, stored, copy.folder],
+    )?;
     Ok(removed > 0)
 }
 

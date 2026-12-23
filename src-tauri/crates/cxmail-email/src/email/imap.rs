@@ -2,7 +2,7 @@ use crate::db::accounts::Account;
 use crate::email::oauth2;
 use crate::email::providers::{self, TlsMode};
 use crate::error::AppError;
-use async_imap::types::{Fetch, NameAttribute};
+use async_imap::types::NameAttribute;
 use futures::StreamExt;
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
@@ -236,6 +236,12 @@ pub fn background_cooldown_remaining(account_email: &str) -> Option<std::time::D
     let h = CONNECT_HEALTH.lock().ok()?.get(account_email).copied()?;
     let until = h.retry_after?;
     until.checked_duration_since(Instant::now())
+}
+
+/// Forget past connect failures: the account has just been signed in to again,
+/// so the refusals on record were about a sign-in that is no longer used.
+pub fn clear_cooldown(account_email: &str) {
+    note_connect_outcome(account_email, true);
 }
 
 /// Consecutive connect failures on record, for logging.
@@ -902,10 +908,11 @@ pub fn classify_folder(name: &str, provider: &str) -> String {
 }
 
 /// Select a folder and return (UIDVALIDITY, UIDNEXT).
-pub async fn select_folder(
-    session: &mut ImapSession,
+pub async fn select_folder<S: ImapIo>(
+    session: &mut async_imap::Session<S>,
     folder: &str,
 ) -> Result<(u32, u32), AppError> {
+    crate::db::old_mail::check_on_server(folder)?;
     let mailbox = session
         .select(folder)
         .await
@@ -925,6 +932,7 @@ pub async fn select_folder(
 /// mailbox can change flags or the mailbox, so it is the only way bulk reads of
 /// mail we must not disturb (the risk eval over Spam) open a folder.
 pub async fn examine_folder(session: &mut ImapSession, folder: &str) -> Result<u32, AppError> {
+    crate::db::old_mail::check_on_server(folder)?;
     let mailbox = session
         .examine(folder)
         .await
@@ -945,30 +953,98 @@ pub async fn uid_search_all(session: &mut ImapSession) -> Result<Vec<u32>, AppEr
 }
 
 /// Fetch message headers by UID range.
-pub async fn fetch_headers(
-    session: &mut ImapSession,
+///
+/// All of them or an error. The sync records how far it got from this, so a
+/// dropped connection read as "that's all" would skip mail for good. The one
+/// exception is a message the server refuses by itself while it gives the
+/// others: that one is left out, or the folder would never get past it.
+pub async fn fetch_headers<S: ImapIo>(
+    session: &mut async_imap::Session<S>,
     uid_start: u32,
     uid_end: u32,
 ) -> Result<Vec<ImapMessageHeader>, AppError> {
-    let range = format!("{}:{}", uid_start, uid_end);
-    let mut fetch_stream = session
-        .uid_fetch(
-            &range,
-            "(UID ENVELOPE FLAGS INTERNALDATE RFC822.SIZE BODY.PEEK[HEADER.FIELDS (MESSAGE-ID IN-REPLY-TO REFERENCES LIST-UNSUBSCRIBE LIST-UNSUBSCRIBE-POST PRECEDENCE X-CXMAIL-DRAFT-ID DELIVERED-TO X-ORIGINAL-TO ORIGINAL-RECIPIENT)])",
-        )
-        .await
-        .map_err(|e| AppError::Imap(format!("FETCH headers failed: {}", e)))?;
-
+    use async_imap::error::Error;
+    /// Enough to find a few bad messages. A server that is just busy refuses more.
+    const MAX_REFUSALS: usize = 40;
     let mut headers = Vec::new();
-    while let Some(item) = fetch_stream.next().await {
-        let fetch = item.map_err(|e| AppError::Imap(format!("FETCH item error: {}", e)))?;
-        if let Some(uid) = fetch.uid {
-            let header = parse_fetch_to_header(uid, &fetch);
-            headers.push(header);
+    let mut left = vec![(uid_start, uid_end)];
+    let mut alone = Vec::new();
+    let mut refusals = 0;
+    while let Some((start, end)) = left.pop() {
+        match fetch_headers_in(session, &format!("{start}:{end}")).await {
+            Ok(found) => headers.extend(found),
+            Err(Error::No(_) | Error::Bad(_)) if refusals < MAX_REFUSALS && start < end => {
+                refusals += 1;
+                let middle = start + (end - start) / 2;
+                left.extend([(middle + 1, end), (start, middle)]);
+            }
+            Err(Error::No(_) | Error::Bad(_)) if refusals < MAX_REFUSALS && uid_start < uid_end => {
+                refusals += 1;
+                alone.push(start);
+            }
+            Err(e) => return Err(headers_failed(&format!("{start}:{end}"), e)),
         }
     }
-
+    // Ask for those once more, now that the others have come through.
+    for uid in alone {
+        match fetch_headers_in(session, &uid.to_string()).await {
+            Ok(found) => headers.extend(found),
+            Err(e @ (Error::No(_) | Error::Bad(_))) => {
+                // When there were no others, the newest one in the folder shows
+                // whether it's the server or this message.
+                if headers.is_empty() && !fetch_headers_in(session, "*").await.is_ok_and(|newest| !newest.is_empty()) {
+                    return Err(headers_failed(&uid.to_string(), e));
+                }
+                log::error!("The mail server won't give the headers of UID {uid}, so that message is missing here: {e}");
+            }
+            Err(e) => return Err(headers_failed(&uid.to_string(), e)),
+        }
+    }
     Ok(headers)
+}
+
+fn headers_failed(uids: &str, e: async_imap::error::Error) -> AppError {
+    AppError::Imap(format!("FETCH headers for {uids} failed: {e}"))
+}
+
+async fn fetch_headers_in<S: ImapIo>(
+    session: &mut async_imap::Session<S>,
+    uids: &str,
+) -> Result<Vec<ImapMessageHeader>, async_imap::error::Error> {
+    use async_imap::imap_proto::{AttributeValue, Response};
+    let command = format!(
+        "UID FETCH {uids} (UID ENVELOPE FLAGS INTERNALDATE RFC822.SIZE BODY.PEEK[HEADER.FIELDS (MESSAGE-ID IN-REPLY-TO REFERENCES LIST-UNSUBSCRIBE LIST-UNSUBSCRIBE-POST PRECEDENCE X-CXMAIL-DRAFT-ID DELIVERED-TO X-ORIGINAL-TO ORIGINAL-RECIPIENT)])"
+    );
+    let mut headers = Vec::new();
+    run_to_completion(session, &command, |resp| {
+        let Response::Fetch(_, attrs) = resp else { return };
+        // Without an envelope it is news about a message's flags, not an answer.
+        if !attrs.iter().any(|a| matches!(a, AttributeValue::Envelope(_))) {
+            return;
+        }
+        if let Some(uid) = fetched_uid(attrs) {
+            headers.push(parse_header(uid, attrs));
+        }
+    })
+    .await?;
+    Ok(headers)
+}
+
+/// The UID a FETCH response is about.
+pub fn fetched_uid(attrs: &[async_imap::imap_proto::AttributeValue<'_>]) -> Option<u32> {
+    attrs.iter().find_map(|a| match a {
+        async_imap::imap_proto::AttributeValue::Uid(uid) => Some(*uid),
+        _ => None,
+    })
+}
+
+/// The text a FETCH response has for the one section that was asked for.
+/// `Some(None)` is a section the server has nothing in.
+pub fn fetched_section<'a>(attrs: &'a [async_imap::imap_proto::AttributeValue<'_>]) -> Option<Option<&'a [u8]>> {
+    attrs.iter().find_map(|a| match a {
+        async_imap::imap_proto::AttributeValue::BodySection { data, .. } => Some(data.as_deref()),
+        _ => None,
+    })
 }
 
 /// Run one command and read every response up to its own tagged completion,
@@ -1053,6 +1129,78 @@ pub async fn fetch_message_id_checked<S: ImapIo>(
 ) -> Result<Option<String>, async_imap::error::Error> {
     let raw = fetch_body_section(session, uid, "BODY.PEEK[HEADER.FIELDS (MESSAGE-ID)]").await?;
     Ok(raw.map(|raw| extract_message_id(&String::from_utf8_lossy(&raw)).unwrap_or_default()))
+}
+
+/// The Message-IDs of `uids` in the SELECTed folder, normalized. A UID the
+/// server doesn't have is left out; None is a message without a Message-ID.
+pub async fn fetch_message_ids_checked<S: ImapIo>(
+    session: &mut async_imap::Session<S>,
+    uids: &[u32],
+) -> Result<HashMap<u32, Option<String>>, async_imap::error::Error> {
+    use async_imap::imap_proto::Response;
+    let mut found = HashMap::new();
+    for sequence in build_uid_sequences(uids, 250) {
+        let command = format!("UID FETCH {sequence} BODY.PEEK[HEADER.FIELDS (MESSAGE-ID)]");
+        run_to_completion(session, &command, |resp| {
+            let Response::Fetch(_, attrs) = resp else { return };
+            // The server may add news about other messages, without this part.
+            if let (Some(uid), Some(header)) = (fetched_uid(attrs), fetched_section(attrs)) {
+                let id = header.and_then(|d| extract_message_id(&String::from_utf8_lossy(d)));
+                found.insert(uid, id.and_then(|id| crate::email::message_id::normalize_message_id(&id)));
+            }
+        })
+        .await?;
+    }
+    Ok(found)
+}
+
+/// What the server has under the UIDs of stored messages.
+#[derive(Debug, Default)]
+pub struct Compared {
+    /// Another email. Two without a Message-ID can't be told apart, and count as
+    /// the same one.
+    pub other: HashSet<u32>,
+    /// Nothing. That it was removed there is only true in the same mailbox.
+    pub absent: HashSet<u32>,
+}
+
+impl Compared {
+    /// Was `uid` one of the `stored` messages that were compared, and does the
+    /// server still have it?
+    pub fn is_there(&self, stored: &[(u32, Option<String>)], uid: u32) -> bool {
+        stored.iter().any(|(at, _)| *at == uid) && !self.other.contains(&uid) && !self.absent.contains(&uid)
+    }
+}
+
+/// Compare the `stored` messages (UID and Message-ID) with the SELECTed folder.
+/// An error when the server won't say: then nobody knows.
+pub async fn compare_emails<S: ImapIo>(
+    session: &mut async_imap::Session<S>,
+    stored: &[(u32, Option<String>)],
+) -> Result<Compared, AppError> {
+    let uids: Vec<u32> = stored.iter().map(|(uid, _)| *uid).collect();
+    let there = fetch_message_ids_checked(session, &uids)
+        .await
+        .map_err(|e| AppError::Imap(format!("FETCH Message-ID failed: {e}")))?;
+    let mut compared = Compared::default();
+    for (uid, here) in stored {
+        match there.get(uid) {
+            None => compared.absent.insert(*uid),
+            Some(there) if *there != here.as_deref().and_then(crate::email::message_id::normalize_message_id) => {
+                compared.other.insert(*uid)
+            }
+            Some(_) => continue,
+        };
+    }
+    Ok(compared)
+}
+
+/// Which of the `stored` messages have their UID taken by another email.
+pub async fn other_emails<S: ImapIo>(
+    session: &mut async_imap::Session<S>,
+    stored: &[(u32, Option<String>)],
+) -> Result<HashSet<u32>, AppError> {
+    Ok(compare_emails(session, stored).await?.other)
 }
 
 /// Is what the server has at `uid` the message the caller means? `found` is
@@ -1165,45 +1313,34 @@ pub async fn fetch_raw_headers(
     Ok(block.to_vec())
 }
 
-pub async fn fetch_flags(
-    session: &mut ImapSession,
+/// The flags of `uids`. All or an error, like everything a sync decides on.
+pub async fn fetch_flags<S: ImapIo>(
+    session: &mut async_imap::Session<S>,
     uids: &[u32],
 ) -> Result<Vec<ImapMessageFlags>, AppError> {
+    use async_imap::imap_proto::{AttributeValue, Response};
     let mut flags = Vec::new();
     for sequence in build_uid_sequences(uids, 250) {
-        let mut fetch_stream = session
-            .uid_fetch(&sequence, "(UID FLAGS)")
-            .await
-            .map_err(|e| AppError::Imap(format!("FETCH flags failed for {}: {}", sequence, e)))?;
-
-        while let Some(item) = fetch_stream.next().await {
-            let fetch =
-                item.map_err(|e| AppError::Imap(format!("FETCH flags item error: {}", e)))?;
-            if let Some(uid) = fetch.uid {
-                let flag_list: Vec<async_imap::types::Flag> = fetch.flags().collect();
-                let is_read = flag_list
-                    .iter()
-                    .any(|f| matches!(f, async_imap::types::Flag::Seen));
-                let is_flagged = flag_list
-                    .iter()
-                    .any(|f| matches!(f, async_imap::types::Flag::Flagged));
-                flags.push(ImapMessageFlags {
-                    uid,
-                    is_read,
-                    is_flagged,
-                });
+        run_to_completion(session, &format!("UID FETCH {sequence} (UID FLAGS)"), |resp| {
+            let Response::Fetch(_, attrs) = resp else { return };
+            let set = attrs.iter().find_map(|a| match a {
+                AttributeValue::Flags(set) => Some(set),
+                _ => None,
+            });
+            if let (Some(uid), Some(set)) = (fetched_uid(attrs), set) {
+                let has = |name: &str| set.iter().any(|flag| flag.eq_ignore_ascii_case(name));
+                flags.push(ImapMessageFlags { uid, is_read: has("\\Seen"), is_flagged: has("\\Flagged") });
             }
-        }
+        })
+        .await
+        .map_err(|e| AppError::Imap(format!("FETCH flags failed for {sequence}: {e}")))?;
     }
-
     Ok(flags)
 }
 
-pub async fn search_unseen(session: &mut ImapSession) -> Result<HashSet<u32>, AppError> {
-    session
-        .uid_search("UNSEEN")
-        .await
-        .map_err(|e| AppError::Imap(format!("SEARCH UNSEEN failed: {}", e)))
+pub async fn search_unseen<S: ImapIo>(session: &mut async_imap::Session<S>) -> Result<HashSet<u32>, AppError> {
+    let unseen = search_checked(session, "UNSEEN").await;
+    Ok(unseen.map_err(|e| AppError::Imap(format!("SEARCH UNSEEN failed: {e}")))?.into_iter().collect())
 }
 
 /// Run an arbitrary UID SEARCH query in the currently-selected folder.
@@ -1224,41 +1361,29 @@ pub async fn search_folder(
 
 /// Fetch headers for an explicit UID set (compacted into ranges). Same FETCH
 /// items as `fetch_headers` so results feed the normal ingest path.
-pub async fn fetch_headers_for_uids(
-    session: &mut ImapSession,
+pub async fn fetch_headers_for_uids<S: ImapIo>(
+    session: &mut async_imap::Session<S>,
     uids: &[u32],
 ) -> Result<Vec<ImapMessageHeader>, AppError> {
     let mut headers = Vec::new();
     for sequence in build_uid_sequences(uids, 250) {
-        let mut fetch_stream = session
-            .uid_fetch(
-                &sequence,
-                "(UID ENVELOPE FLAGS INTERNALDATE RFC822.SIZE BODY.PEEK[HEADER.FIELDS (MESSAGE-ID IN-REPLY-TO REFERENCES LIST-UNSUBSCRIBE LIST-UNSUBSCRIBE-POST PRECEDENCE X-CXMAIL-DRAFT-ID DELIVERED-TO X-ORIGINAL-TO ORIGINAL-RECIPIENT)])",
-            )
-            .await
-            .map_err(|e| AppError::Imap(format!("FETCH headers for {} failed: {}", sequence, e)))?;
-        while let Some(item) = fetch_stream.next().await {
-            let fetch = item.map_err(|e| AppError::Imap(format!("FETCH item error: {}", e)))?;
-            if let Some(uid) = fetch.uid {
-                headers.push(parse_fetch_to_header(uid, &fetch));
-            }
-        }
+        headers.extend(fetch_headers_in(session, &sequence).await.map_err(|e| headers_failed(&sequence, e))?);
     }
     Ok(headers)
 }
 
-pub async fn uid_search_range(
-    session: &mut ImapSession,
+/// Which of `uids` the server still has. What it doesn't is about to be deleted
+/// here, so a refusal or a dropped connection must not read as "none of them".
+pub async fn uid_search_range<S: ImapIo>(
+    session: &mut async_imap::Session<S>,
     uids: &[u32],
 ) -> Result<HashSet<u32>, AppError> {
     let mut existing = HashSet::new();
     for sequence in build_uid_sequences(uids, 250) {
-        let query = format!("UID {}", sequence);
-        let result = session
-            .uid_search(&query)
+        let found = search_checked(session, &format!("UID {sequence}"))
             .await
-            .map_err(|e| AppError::Imap(format!("UID SEARCH {} failed: {}", query, e)))?;
-        existing.extend(result);
+            .map_err(|e| AppError::Imap(format!("UID SEARCH UID {sequence} failed: {e}")))?;
+        existing.extend(found);
     }
     Ok(existing)
 }
@@ -1297,7 +1422,7 @@ pub async fn uid_search_range(
 /// silently.
 pub async fn store_flags<S: ImapIo>(
     session: &mut async_imap::Session<S>,
-    uid: u32,
+    uid: impl std::fmt::Display,
     add: bool,
     flags: &str,
 ) -> Result<(), AppError> {
@@ -1328,39 +1453,62 @@ pub async fn move_message<S: ImapIo>(
     uid: u32,
     destination: &str,
 ) -> Result<(), AppError> {
-    match session.uid_mv(uid.to_string(), destination).await {
+    move_messages(session, &[uid], destination).await
+}
+
+/// [`move_message`] for several at once.
+pub async fn move_messages<S: ImapIo>(
+    session: &mut async_imap::Session<S>,
+    uids: &[u32],
+    destination: &str,
+) -> Result<(), AppError> {
+    crate::db::old_mail::check_on_server(destination)?;
+    let set = uid_set(uids);
+    match session.uid_mv(&set, destination).await {
         Ok(()) => Ok(()),
         Err(async_imap::error::Error::Bad(resp)) => {
             log::warn!("UID MOVE answered BAD ({}); copying and removing instead", resp.trim());
-            copy_and_remove(session, uid, destination).await
+            copy_and_remove(session, uids, destination).await
         }
-        Err(e) => Err(AppError::Imap(format!("UID MOVE {} to {} failed: {}", uid, destination, e))),
+        Err(e) => Err(AppError::Imap(format!("UID MOVE {} to {} failed: {}", set, destination, e))),
     }
+}
+
+/// `1,2,5`, every UID spelled out: none that the caller didn't name.
+fn uid_set(uids: &[u32]) -> String {
+    uids.iter().map(u32::to_string).collect::<Vec<_>>().join(",")
 }
 
 /// The pre-RFC 6851 move: COPY, mark the original `\Deleted`, expunge it.
 /// Never retry this after the COPY went out: the copy may have landed.
 pub async fn copy_and_remove<S: ImapIo>(
     session: &mut async_imap::Session<S>,
-    uid: u32,
+    uids: &[u32],
     destination: &str,
 ) -> Result<(), AppError> {
     // Quoted here: unlike `uid_mv`, the library's `uid_copy` sends the name
     // as given, so "Deleted Messages" would reach the server as two words.
     let quoted = quote_mailbox(destination).map_err(|e| AppError::Imap(format!("COPY failed: {}", e)))?;
     session
-        .uid_copy(uid.to_string(), quoted)
+        .uid_copy(uid_set(uids), quoted)
         .await
         .map_err(|e| AppError::Imap(format!("COPY failed: {}", e)))?;
-    // Through `store_flags`, not a second inline `uid_store` + drain: that had
-    // the swallowed-refusal bug (see its doc comment), and here a refused
-    // `\Deleted` used to mean the copy landed, the original was never marked,
-    // and the message was silently duplicated rather than moved. Failing here
-    // leaves the copy behind, which is visible and recoverable.
-    store_flags(session, uid, true, "\\Deleted").await?;
-    // This one UID only: a mailbox-wide EXPUNGE would also purge whatever
-    // another client has marked `\Deleted` in the folder.
-    uid_expunge(session, uid).await
+    remove_messages(session, uids).await
+}
+
+/// Mark `uids` `\Deleted` and expunge them, and nothing else: a mailbox-wide
+/// EXPUNGE would also purge whatever another client has marked in the folder.
+///
+/// The STORE goes through `store_flags`, not a second inline `uid_store` +
+/// drain: that had the swallowed-refusal bug (see its doc comment). A refused
+/// one stops here, which after a COPY leaves a duplicate, visible and
+/// recoverable.
+pub async fn remove_messages<S: ImapIo>(
+    session: &mut async_imap::Session<S>,
+    uids: &[u32],
+) -> Result<(), AppError> {
+    store_flags(session, uid_set(uids), true, "\\Deleted").await?;
+    uid_expunge(session, uids).await
 }
 
 /// Mailbox-wide EXPUNGE. Through `run_command_and_check_ok`: draining the
@@ -1373,7 +1521,7 @@ pub async fn expunge<S: ImapIo>(session: &mut async_imap::Session<S>) -> Result<
         .map_err(|e| AppError::Imap(format!("EXPUNGE failed: {}", e)))
 }
 
-/// Expunge exactly one UID (`UID EXPUNGE`, RFC 4315 UIDPLUS).
+/// Expunge exactly these UIDs (`UID EXPUNGE`, RFC 4315 UIDPLUS).
 ///
 /// A mailbox-wide `EXPUNGE` also purges every message *another client* has
 /// marked `\Deleted` in the folder — collateral the draft-replace path has no
@@ -1382,11 +1530,11 @@ pub async fn expunge<S: ImapIo>(session: &mut async_imap::Session<S>) -> Result<
 /// #38), and the BAD is the one signal this needs — it is how a server without
 /// UIDPLUS answers an unknown command. A NO is a refusal and propagates.
 ///
-/// Such a server has only the mailbox-wide form, so that is used when `uid` is
-/// the one message marked `\Deleted` and refused otherwise. `uid` then stays
-/// marked, which is visible and can be undone; an expunged stranger can't be.
-pub async fn uid_expunge<S: ImapIo>(session: &mut async_imap::Session<S>, uid: u32) -> Result<(), AppError> {
-    let command = format!("UID EXPUNGE {}", uid);
+/// Such a server has only the mailbox-wide form, so that is used when these and
+/// nothing else are marked `\Deleted`, and refused otherwise. They then stay marked,
+/// which is visible and can be undone; an expunged stranger can't be.
+pub async fn uid_expunge<S: ImapIo>(session: &mut async_imap::Session<S>, uids: &[u32]) -> Result<(), AppError> {
+    let command = format!("UID EXPUNGE {}", uid_set(uids));
     match session.run_command_and_check_ok(&command).await {
         Ok(()) => Ok(()),
         Err(async_imap::error::Error::Bad(resp)) => {
@@ -1395,10 +1543,18 @@ pub async fn uid_expunge<S: ImapIo>(session: &mut async_imap::Session<S>, uid: u
                 command,
                 resp.trim()
             );
-            if deleted_uids(session).await? != [uid] {
+            let marked = deleted_uids(session).await?;
+            // One of these that isn't marked would stay there while the caller
+            // takes all of them for gone.
+            let unmarked: Vec<u32> = uids.iter().copied().filter(|uid| !marked.contains(uid)).collect();
+            if marked.is_empty()
+                || marked.iter().any(|uid| !uids.contains(uid))
+                || !uid_search_range(session, &unmarked).await?.is_empty()
+            {
                 return Err(AppError::Imap(format!(
-                    "This mail server can't remove one message by itself, and others in the folder are marked deleted. \
-                     Nothing was removed; message UID {uid} is marked deleted."
+                    "This mail server can't remove single messages, and these aren't the only ones in the folder marked \
+                     deleted, or not all of them are. Nothing was removed; UID {} may be marked deleted.",
+                    uid_set(uids)
                 )));
             }
             expunge(session).await
@@ -1407,18 +1563,29 @@ pub async fn uid_expunge<S: ImapIo>(session: &mut async_imap::Session<S>, uid: u
     }
 }
 
-/// Every UID in the selected folder that is marked `\Deleted`. Read through the
-/// tagged completion: the library's search reports a refusal as "no matches".
-async fn deleted_uids<S: ImapIo>(session: &mut async_imap::Session<S>) -> Result<Vec<u32>, AppError> {
+/// `UID SEARCH query` in the SELECTed folder, read through the tagged
+/// completion: the library's search reports a refusal or a hang-up as "no
+/// matches".
+pub async fn search_checked<S: ImapIo>(
+    session: &mut async_imap::Session<S>,
+    query: &str,
+) -> Result<Vec<u32>, async_imap::error::Error> {
     use async_imap::imap_proto::{MailboxDatum, Response};
     let mut uids = Vec::new();
-    run_to_completion(session, "UID SEARCH DELETED", |resp| {
+    run_to_completion(session, &format!("UID SEARCH {query}"), |resp| {
         if let Response::MailboxData(MailboxDatum::Search(found)) = resp {
             uids.extend(found);
         }
     })
-    .await
-    .map_err(|e| AppError::Imap(format!("UID SEARCH DELETED failed: {e}")))?;
+    .await?;
+    Ok(uids)
+}
+
+/// Every UID in the selected folder that is marked `\Deleted`.
+async fn deleted_uids<S: ImapIo>(session: &mut async_imap::Session<S>) -> Result<Vec<u32>, AppError> {
+    let mut uids = search_checked(session, "DELETED")
+        .await
+        .map_err(|e| AppError::Imap(format!("UID SEARCH DELETED failed: {e}")))?;
     uids.sort_unstable();
     uids.dedup();
     Ok(uids)
@@ -1674,8 +1841,12 @@ fn envelope_addresses_to_json(
 }
 
 /// Parse an async-imap Fetch response into our header struct.
-fn parse_fetch_to_header(uid: u32, fetch: &Fetch) -> ImapMessageHeader {
-    let envelope = fetch.envelope();
+fn parse_header(uid: u32, attrs: &[async_imap::imap_proto::AttributeValue<'_>]) -> ImapMessageHeader {
+    use async_imap::imap_proto::AttributeValue;
+    let envelope = attrs.iter().find_map(|a| match a {
+        AttributeValue::Envelope(envelope) => Some(envelope),
+        _ => None,
+    });
 
     let subject = envelope
         .as_ref()
@@ -1710,7 +1881,15 @@ fn parse_fetch_to_header(uid: u32, fetch: &Fetch) -> ImapMessageHeader {
         .and_then(|d| std::str::from_utf8(d).ok())
         .map(|s| normalize_date_to_iso8601(s));
 
-    let flag_list: Vec<async_imap::types::Flag> = fetch.flags().collect();
+    let flag_list: Vec<async_imap::types::Flag> = attrs
+        .iter()
+        .filter_map(|a| match a {
+            AttributeValue::Flags(flags) => Some(flags),
+            _ => None,
+        })
+        .flatten()
+        .map(|flag| async_imap::types::Flag::from(&**flag))
+        .collect();
     let flags: Vec<String> = flag_list.iter().map(|f| format!("{:?}", f)).collect();
     let is_read = flag_list
         .iter()
@@ -1719,12 +1898,21 @@ fn parse_fetch_to_header(uid: u32, fetch: &Fetch) -> ImapMessageHeader {
         .iter()
         .any(|f| matches!(f, async_imap::types::Flag::Flagged));
 
-    let size = fetch.size.unwrap_or(0);
+    let size = attrs
+        .iter()
+        .find_map(|a| match a {
+            AttributeValue::Rfc822Size(size) => Some(*size),
+            _ => None,
+        })
+        .unwrap_or(0);
 
     // Extract custom headers from the header fields body
-    let header_text = fetch
-        .header()
-        .and_then(|h| std::str::from_utf8(h).ok())
+    let header_text = attrs
+        .iter()
+        .find_map(|a| match a {
+            AttributeValue::BodySection { data: Some(data), .. } => std::str::from_utf8(data).ok(),
+            _ => None,
+        })
         .unwrap_or("");
 
     let message_id = extract_message_id(header_text);
@@ -1773,7 +1961,7 @@ pub use cxmail_core::mail::date::{normalize_date_to_iso8601, DATE_SENTINEL};
 /// The Message-ID in raw header text. A long one is folded onto its own line
 /// (`Message-ID:\r\n <a@b>`), which read as empty gave the message no short ID.
 /// The sync and the check before a change both read it here, so they agree.
-fn extract_message_id(headers: &str) -> Option<String> {
+pub(crate) fn extract_message_id(headers: &str) -> Option<String> {
     let unfolded = headers.replace("\r\n", "\n").replace("\n ", " ").replace("\n\t", " ");
     extract_header_value(&unfolded, "Message-ID")
 }

@@ -29,6 +29,8 @@ import ChatPanel from "@/components/chat/ChatPanel";
 import AccountSetup from "@/components/accounts/AccountSetup";
 import { useUIStore, applyTheme } from "@/stores/uiStore";
 import { useVaultLookSync } from "@/hooks/useVaultLookSync";
+import { noteFolderStartedOver } from "@/lib/folderRuns";
+import { getFolderDisplayName } from "@/lib/folderNames";
 import { useWindowStore } from "@/stores/windowStore";
 import { useAccountStore } from "@/stores/accountStore";
 import { useMailStore } from "@/stores/mailStore";
@@ -523,6 +525,32 @@ export default function AppLayout() {
         useAccountStore.getState().setAccounts(await api.accounts.list());
         await runBackgroundSync();
       });
+      // A folder starts again from nothing (gotcha #75): every UID held here
+      // for it is about to be another email. `kept` is where its earlier mail
+      // went, when the server no longer has it.
+      const u17 = await listen<{ account_id: string; email: string; folder: string; kept: string | null }>(
+        "folder-started-over",
+        async (event) => {
+          const { account_id, email, folder, kept } = event.payload;
+          noteFolderStartedOver({ accountId: account_id, folder });
+          useMailStore.getState().forgetFolder(account_id, folder);
+          const { windows, closeWindow, forgetDrafts } = useWindowStore.getState();
+          forgetDrafts(account_id, folder);
+          for (const w of windows) {
+            if (w.type === "email" && w.props.accountId === account_id && w.props.folder === folder) closeWindow(w.id);
+          }
+          if (kept) {
+            const name = getFolderDisplayName({ name: folder, display_name: null });
+            useUIStore.getState().addToast({
+              message: `The server replaced the mail in ${name} for ${email}. What was there before is kept on this Mac, in “${kept}”.`,
+              type: "info",
+              duration: 15000,
+            });
+            useMailStore.getState().setAccountFolders(account_id, await api.folders.list(account_id));
+          }
+          window.dispatchEvent(new CustomEvent("cxmail:refresh-messages"));
+        },
+      );
       const u8 = await listen("sync-account-done", () => {
         window.dispatchEvent(new CustomEvent("cxmail:refresh-messages"));
       });
@@ -597,7 +625,7 @@ export default function AppLayout() {
           duration: 2500,
         });
       });
-      unlisteners.push(u1, u2, u3, u4, u5, u6, u7, u8, u9, u10, u11, u12, u13, u14, u15, u16);
+      unlisteners.push(u1, u2, u3, u4, u5, u6, u7, u8, u9, u10, u11, u12, u13, u14, u15, u16, u17);
     };
     setup();
     return () => unlisteners.forEach((u) => u());

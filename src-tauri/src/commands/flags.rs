@@ -1,7 +1,7 @@
 //! The outbox for Seen and Flagged changes. One worker serializes IMAP
 //! writes. Editors can replace a queued intent while a STORE is in flight.
 use crate::db::{self, pending_flags as flags};
-use crate::email::imap;
+use crate::email::{flag_delivery, imap};
 use crate::error::AppError;
 use crate::{AppState, LockExt};
 use std::sync::{Arc, Mutex};
@@ -71,27 +71,7 @@ async fn deliver(db: &Db, batch: &[flags::Change]) -> Result<(), AppError> {
         return Ok(());
     };
     let mut session = imap::connect_for_account(&account).await?;
-    let result = async {
-        let (epoch, _) = imap::select_folder(&mut session, &first.folder).await?;
-        if epoch != first.epoch {
-            // The same UID could now be someone else's message.
-            flags::invalidate(&db.safe_lock(), first)?;
-            return Ok(());
-        }
-        for change in batch {
-            if !flags::current(&db.safe_lock(), change)? {
-                continue;
-            }
-            let name = match change.flag {
-                flags::Flag::Seen => "\\Seen",
-                flags::Flag::Star => "\\Flagged",
-            };
-            imap::store_flags(&mut session, change.uid, change.desired, name).await?;
-            flags::acknowledge(&db.safe_lock(), change)?;
-        }
-        Ok(())
-    }
-    .await;
+    let result = flag_delivery::deliver(&mut session, db, batch).await;
     let _ = imap::disconnect(session, &account.email).await;
     result
 }

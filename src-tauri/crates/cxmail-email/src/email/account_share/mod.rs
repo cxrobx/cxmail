@@ -745,6 +745,9 @@ impl<V: Vault, P: Probe> Mac<'_, V, P> {
             return Ok(None);
         }
         put_all(self.vault, &mail_items(account, &theirs.mail, &proof))?;
+        // The next sync is the one that shows the mail: it must not wait out
+        // the refusals of the sign-in just replaced.
+        crate::email::imap::clear_cooldown(&account.email);
         Ok(Some(Outcome::Repaired))
     }
 

@@ -8,6 +8,7 @@ import NudgeBadge from "./NudgeBadge";
 import { useUIStore } from "@/stores/uiStore";
 import { useResolvedTheme } from "@/hooks/useResolvedTheme";
 import { messageSelectionKey, useMailStore } from "@/stores/mailStore";
+import { messageKey } from "@/lib/folderRuns";
 import { api } from "@/lib/tauri";
 import { prepareEmailHtml } from "@/lib/emailTheme";
 import { openMessageWindow } from "@/lib/openMessageWindow";
@@ -164,7 +165,7 @@ export default function MessageListItem({ message, isSelected, isMultiSelected, 
   // previous occupant would render under the wrong header.
   const aid = accountId ?? message.account_id ?? null;
   const fld = message.folder_name ?? folder ?? "INBOX";
-  const bodyKey = aid ? `${aid}|${fld}|${message.uid}` : null;
+  const bodyKey = aid ? messageKey(aid, fld, message.uid) : null;
 
   const [fullBody, setFullBody] = useState<{ key: string; html: string | null; text: string } | null>(null);
   const [bodyLoading, setBodyLoading] = useState(false);

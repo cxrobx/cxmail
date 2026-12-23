@@ -23,6 +23,11 @@ All notable changes to CXMail are documented here.
 - **Paper-toned light mode on iPhone.** The inbox, reader, chat and composer use a warm paper canvas (#F4F1EC) with lighter cards (#FAF8F4) instead of a near-white.
 
 ### Fixed
+- **A dropped connection can't lose mail any more.** If the server hung up halfway through a sync, CXMail took what it had for the whole answer: it could skip the rest of the new mail for good, or remove emails that were still there. It now stops and tries again. One message the server can't hand over no longer holds up the rest. Deleting many emails through an agent also stops when the folder can't be opened, and only removes what the server really deleted.
+- **An email account that was deleted and made again shows its new mail.** Under the same address, CXMail kept showing the old account's mail and none of the new, because the server reuses the same message numbers. It now notices, moves the old mail to folders of its own ("Old Inbox", "Old Sent Mail") where you can still read and search it, and loads the new mail.
+- **An action never lands on another email.** If a folder is reloaded between your click and the change reaching the server, archiving, deleting, moving or starring is dropped instead of hitting whichever email has that number now. A download that turns out to be another email is no longer saved, and an open draft is saved as a new one instead of replacing whichever draft took its place.
+- **Changing From keeps to the right draft.** If a saved draft was autosaved or discarded just as you switched it to another account, CXMail could edit or delete a different draft in the new account. It now removes the draft from the account it was saved in, and nothing else.
+- **A repaired account syncs at once.** After your other Mac fixed a sign-in, the account could wait up to 15 minutes before it tried again.
 - **A mistyped password no longer signs you out.** Adding an iCloud or IMAP account that was already there saved the new password before testing it, and deleted it when it failed, the working one included. It's now tested first.
 - **Claude's mail tools notice a new sign-in.** They could keep using the one they had read at startup until they were restarted.
 - **Changing a mail account's server can't mix up passwords.** The account and its password are now saved together or not at all.

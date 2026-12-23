@@ -261,7 +261,7 @@ mod tests {
                 [],
             )
             .unwrap();
-        cxmail_db::db::drafts::link(&desktop, "draft", "a", "Drafts", 42, 7).unwrap();
+        cxmail_db::db::drafts::link(&desktop, "draft", "a", "Drafts", 42, 7, None).unwrap();
         let mut draft = SourceDraft {
             folder: "Drafts".into(),
             uid: 7,
@@ -289,7 +289,7 @@ mod tests {
             .execute("UPDATE send_epochs SET uidvalidity=1", [])
             .unwrap();
         validate_source(&desktop, Some(&phone), "a", &mut draft).unwrap();
-        cxmail_db::db::drafts::link(&desktop, "draft", "a", "Drafts", 42, 8).unwrap();
+        cxmail_db::db::drafts::link(&desktop, "draft", "a", "Drafts", 42, 8, None).unwrap();
         assert!(validate_source(&desktop, None, "a", &mut draft).is_err());
         draft.uid = 8;
         validate_source(&desktop, None, "a", &mut draft).unwrap();

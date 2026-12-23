@@ -137,6 +137,8 @@ interface MailState {
   updateMessageCategory: (uid: number, category: EmailCategory, accountId?: string | null) => void;
   updateMessagesCategory: (uids: Set<string>, category: EmailCategory) => void;
   removeMessages: (keys: Set<string>) => void;
+  /** Drop every listed message of a folder that started again on the server. */
+  forgetFolder: (accountId: string, folder: string) => void;
   setSearchResults: (
     query: string,
     results: SearchResult[],
@@ -158,6 +160,26 @@ interface MailState {
 }
 
 export { cacheKey, groupCacheKey, messageSelectionKey };
+
+/** The state without the messages whose `messageSelectionKey` is `gone`: out of
+ * every list, cached or shown, the ticked rows and the open one. */
+function withoutMessages(state: MailState, gone: (key: string) => boolean): Partial<MailState> {
+  const stays = (m: Pick<MessageSummary, "account_id" | "uid"> & { folder_name?: string | null }) =>
+    !gone(messageSelectionKey(m.account_id, m.uid, m.folder_name));
+  const messageCache: Record<string, MessageSummary[]> = {};
+  for (const [key, list] of Object.entries(state.messageCache)) messageCache[key] = list.filter(stays);
+  const accountId = state.selectedMessageAccountId ?? (!state.isUnifiedInbox ? state.selectedAccountId : null);
+  const folder = state.selectedMessageFolder
+    ?? (state.isUnifiedInbox || state.selectedGroupId !== null ? "INBOX" : state.selectedFolder);
+  const closes = state.selectedMessageUid !== null && gone(messageSelectionKey(accountId, state.selectedMessageUid, folder));
+  return {
+    messages: state.messages.filter(stays),
+    searchResults: state.searchResults.filter(stays),
+    messageCache,
+    selectedMessageUids: new Set([...state.selectedMessageUids].filter((key) => !gone(key))),
+    ...(closes ? { selectedMessageUid: null, selectedMessageAccountId: null, selectedMessageFolder: null } : {}),
+  };
+}
 
 export const useMailStore = create<MailState>((set, get) => ({
   selectedAccountId: null,
@@ -500,32 +522,11 @@ export const useMailStore = create<MailState>((set, get) => ({
         selectedMessageUids: new Set(),
       };
     }),
-  removeMessages: (keys) =>
+  removeMessages: (keys) => set((state) => withoutMessages(state, (key) => keys.has(key))),
+  forgetFolder: (accountId, folder) =>
     set((state) => {
-      const drop = (m: MessageSummary) => keys.has(messageSelectionKey(m.account_id, m.uid, m.folder_name));
-      const nextCache: Record<string, MessageSummary[]> = {};
-      for (const [k, list] of Object.entries(state.messageCache)) {
-        nextCache[k] = list.filter((m) => !drop(m));
-      }
-      const selectedAccountId =
-        state.selectedMessageAccountId ?? (!state.isUnifiedInbox ? state.selectedAccountId : null);
-      const selectedFolder = state.selectedMessageFolder
-        ?? (state.isUnifiedInbox || state.selectedGroupId !== null ? "INBOX" : state.selectedFolder);
-      const selectedKey = state.selectedMessageUid !== null
-        ? messageSelectionKey(selectedAccountId, state.selectedMessageUid, selectedFolder)
-        : null;
-      const clearSelection = selectedKey !== null && keys.has(selectedKey);
-      const nextMulti = new Set(state.selectedMessageUids);
-      for (const k of keys) nextMulti.delete(k);
-      return {
-        messages: state.messages.filter((m) => !drop(m)),
-        searchResults: state.searchResults.filter((m) => !keys.has(messageSelectionKey(m.account_id, m.uid, m.folder_name))),
-        messageCache: nextCache,
-        selectedMessageUids: nextMulti,
-        ...(clearSelection
-          ? { selectedMessageUid: null, selectedMessageAccountId: null, selectedMessageFolder: null }
-          : {}),
-      };
+      const place = messageSelectionKey(accountId, 0, folder).slice(0, -1);
+      return withoutMessages(state, (key) => key.slice(0, key.lastIndexOf(":") + 1) === place);
     }),
   setSearchResults: (query, results, filters, opts) =>
     set((state) => ({

@@ -1,14 +1,17 @@
 use crate::db;
 use crate::email::imap;
+use crate::email::message_id::normalize_message_id;
 use crate::error::AppError;
+use crate::LockExt;
 use chrono::{DateTime, NaiveDateTime, Utc};
-use rusqlite::Connection;
-use std::collections::HashSet;
+use rusqlite::{Connection, Transaction, TransactionBehavior};
+use std::collections::{BTreeSet, HashSet};
+use std::sync::Mutex;
 use std::time::Duration;
 
 const FETCH_BATCH_SIZE: u32 = 250;
 const LIMITED_FLAG_WINDOW: u32 = 250;
-const FULL_EXISTENCE_WINDOW: u32 = 500;
+const FULL_EXISTENCE_WINDOW: usize = 500;
 const LIMITED_FLAG_RECONCILE_INTERVAL: Duration = Duration::from_secs(30 * 60);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -25,6 +28,8 @@ pub struct PreparedFolderSync {
 
 #[derive(Debug, Clone)]
 pub struct SelectedPlan {
+    /// `SyncStateRow::generation` of the folder this was planned for.
+    pub generation: i64,
     pub uidvalidity: u32,
     pub uidnext: u32,
     pub initial_last_uid: u32,
@@ -34,6 +39,7 @@ pub struct SelectedPlan {
 
 #[derive(Debug)]
 pub struct ReconciliationPlan {
+    generation: i64,
     reconcile_flags: bool,
     flag_uids: Vec<u32>,
     reconcile_existence: bool,
@@ -70,48 +76,337 @@ pub fn prepare_folder_sync(
     })
 }
 
-/// Select the folder on the IMAP server and compute the fetch plan from the
-/// current `sync_state`. Pure IMAP + planning — does not touch SQLite.
-pub async fn select_and_plan(
-    session: &mut imap::ImapSession,
+/// Where a folder sync starts: what to fetch, and what was already here.
+#[derive(Debug)]
+pub struct FolderStart {
+    pub plan: SelectedPlan,
+    pub existing_uids: HashSet<u32>,
+    /// The folder is being filled from nothing, so its mail isn't news. True as
+    /// well for whoever carries on after a start that somebody else made.
+    pub was_reset: bool,
+    /// The UIDs stored here before are no longer valid. The window must be told:
+    /// what it holds in memory for this folder is about other emails.
+    pub started_over: bool,
+    /// The mailbox was replaced, and its old mail is now in the folder shown
+    /// under this name.
+    pub kept: Option<String>,
+}
+
+/// Who may give a folder a new start. The helper leaves it to the app, which
+/// has a window full of what the folder held before.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NewStart {
+    Allowed,
+    LeaveToTheApp,
+}
+
+/// SELECT the folder, deal with a mailbox that is no longer the one stored
+/// here, and work out what to fetch. The one way any sync starts: the app, its
+/// IDLE watcher and the helper all call this, so none can skip the check.
+///
+/// Two things can have happened to the numbers stored here. The server
+/// renumbered the same mail (a new UIDVALIDITY): the folder's rows go, and the
+/// same mail comes back under its new numbers. Or there is another mailbox
+/// (gotcha #75): the mail stored here exists nowhere else, so it moves to old
+/// folders first. Rows are only ever deleted when the server has been seen to
+/// hold the same mail.
+pub async fn start_folder_sync<S: imap::ImapIo>(
+    session: &mut async_imap::Session<S>,
+    db: &Mutex<Connection>,
+    account_id: &str,
     folder: &str,
-    sync_state: &db::sync_state::SyncStateRow,
-) -> Result<SelectedPlan, AppError> {
+    new_start: NewStart,
+) -> Result<FolderStart, AppError> {
+    let mut stored = prepare_folder_sync(&db.safe_lock(), account_id, folder)?;
     let (uidvalidity, uidnext) = imap::select_folder(session, folder).await?;
-    let plan = build_sync_plan(
-        sync_state.uidvalidity,
-        sync_state.last_uid,
-        uidvalidity,
-        uidnext,
-    );
-    Ok(SelectedPlan {
+    let mut plan = plan_for(&stored, uidvalidity, uidnext);
+    let found = judge(session, db, account_id, folder, &stored, &plan).await?;
+    if found == Found::TheSame {
+        let was_reset = stored.sync_state.last_synced.is_none();
+        if plan.reset_required {
+            // Nobody had said which mailbox these numbers are from, and it is
+            // this one. Rows that no sync brought say nothing of what is below.
+            stored.sync_state.uidvalidity = Some(uidvalidity);
+            if was_reset {
+                stored.sync_state.last_uid = 0;
+            }
+            plan = plan_for(&stored, uidvalidity, uidnext);
+        }
+        return Ok(FolderStart { plan, existing_uids: stored.existing_uids, was_reset, started_over: false, kept: None });
+    }
+    if new_start == NewStart::LeaveToTheApp {
+        return Err(AppError::General(format!("{folder} needs loading again, which CXMail does when it's open.")));
+    }
+
+    let conn = db.safe_lock();
+    let kept = clear_for(found, &conn, account_id, folder, stored.sync_state.generation)?;
+    // Whether that was this sync or one that got here first, the folder now
+    // starts from what is stored for the new mailbox.
+    let stored = prepare_folder_sync(&conn, account_id, folder)?;
+    let plan = plan_for(&stored, uidvalidity, uidnext);
+    if plan.reset_required {
+        return Err(AppError::General(format!("{folder} changed again while it was being reloaded.")));
+    }
+    Ok(FolderStart { plan, existing_uids: stored.existing_uids, was_reset: true, started_over: true, kept })
+}
+
+/// Empty a folder that turned out not to be [`Found::TheSame`]. Returns what the
+/// folder is called that has its mail now, when the server doesn't have it.
+fn clear_for(
+    found: Found,
+    conn: &Connection,
+    account_id: &str,
+    folder: &str,
+    generation: i64,
+) -> Result<Option<String>, AppError> {
+    if found == Found::Another {
+        log::warn!("{folder} was replaced on the server for account {account_id}: keeping its mail in an old folder");
+        return db::old_mail::set_aside(conn, account_id, folder, generation);
+    }
+    db::sync_state::start_over(conn, account_id, folder, generation)?;
+    Ok(None)
+}
+
+/// Make `start` read the whole folder again ("Force full sync"). Only for a
+/// folder that [`start_folder_sync`] has just looked at: what it goes by, the
+/// last UID and the UIDVALIDITY, is what this winds back.
+pub fn read_again(
+    conn: &Connection,
+    account_id: &str,
+    folder: &str,
+    start: &mut FolderStart,
+) -> Result<(), AppError> {
+    db::sync_state::read_again(conn, start.plan.generation, start.plan.uidvalidity)?;
+    let stored = prepare_folder_sync(conn, account_id, folder)?;
+    start.plan = plan_for(&stored, start.plan.uidvalidity, start.plan.uidnext);
+    start.existing_uids = stored.existing_uids;
+    Ok(())
+}
+
+fn plan_for(stored: &PreparedFolderSync, uidvalidity: u32, uidnext: u32) -> SelectedPlan {
+    let plan = build_sync_plan(stored.sync_state.uidvalidity, stored.sync_state.last_uid, uidvalidity, uidnext);
+    SelectedPlan {
+        generation: stored.sync_state.generation,
         uidvalidity,
         uidnext,
         initial_last_uid: plan.initial_last_uid,
         reset_required: plan.reset_required,
         batches: plan.batches,
-    })
+    }
 }
 
-/// If `plan.reset_required`, wipe the folder cache and reset sync_state.
-/// Returns `true` when a reset occurred so callers can also clear their
-/// in-memory `existing_uids` snapshot. Note: in-memory clearing is the
-/// caller's responsibility — a future caller that forgets it will compute
-/// `new_count` against pre-reset UIDs and report 0 new for re-inserted
-/// messages.
-pub fn apply_reset_if_needed(
-    conn: &Connection,
+/// What the SELECTed folder is to the one stored here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Found {
+    TheSame,
+    /// The same mail under new numbers.
+    Renumbered,
+    /// Other mail.
+    Another,
+}
+
+/// How many stored messages to ask the server about, spread over the folder.
+const SAMPLE: usize = 20;
+/// How many when too few of those are still on the server to tell.
+const WIDE_SAMPLE: usize = 500;
+
+/// Is the folder on the server still the one stored here? For whoever is about
+/// to drop a stored email because the server doesn't have it: in a replaced
+/// mailbox that is no reason (gotcha #75). Leaves the folder SELECTed.
+pub async fn is_same_mailbox<S: imap::ImapIo>(
+    session: &mut async_imap::Session<S>,
+    db: &Mutex<Connection>,
     account_id: &str,
     folder: &str,
-    plan: &SelectedPlan,
 ) -> Result<bool, AppError> {
-    if plan.reset_required {
-        db::messages::delete_folder_cache(conn, account_id, folder)?;
-        db::sync_state::reset_for_uidvalidity_change(conn, account_id, folder)?;
-        Ok(true)
-    } else {
-        Ok(false)
+    Ok(look_at(session, db, account_id, folder).await?.0 == Found::TheSame)
+}
+
+/// SELECT `folder` and compare it, changing nothing here. Also says whether it
+/// is a folder that gets synced.
+async fn look_at<S: imap::ImapIo>(
+    session: &mut async_imap::Session<S>,
+    db: &Mutex<Connection>,
+    account_id: &str,
+    folder: &str,
+) -> Result<(Found, bool), AppError> {
+    let (uidvalidity, uidnext) = imap::select_folder(session, folder).await?;
+    let (stored, synced) = {
+        let conn = db.safe_lock();
+        let state = db::sync_state::get(&conn, account_id, folder)?;
+        let existing_uids: HashSet<u32> =
+            db::messages::get_uids_for_folder(&conn, account_id, folder)?.into_iter().collect();
+        let synced = state.is_some();
+        // Never synced: what is stored are a few finds of a search. Nobody noted
+        // the UIDVALIDITY, so only the numbers and the emails can speak.
+        let sync_state = state.unwrap_or_else(|| db::sync_state::SyncStateRow {
+            last_uid: existing_uids.iter().copied().max().unwrap_or(0),
+            uidvalidity: Some(uidvalidity),
+            ..Default::default()
+        });
+        (PreparedFolderSync { sync_state, existing_uids }, synced)
+    };
+    let plan = plan_for(&stored, uidvalidity, uidnext);
+    Ok((judge(session, db, account_id, folder, &stored, &plan).await?, synced))
+}
+
+/// Headers of mail a search found in `folder`, to store outside a sync.
+///
+/// While the mailbox there is another one than the one stored here, new mail
+/// among the old would speak for it when the next sync asks (gotcha #75). So a
+/// folder that gets synced gets none: its sync brings them in. No sync comes to
+/// a folder that was only ever searched, so that one starts again right here.
+/// `started_over` is told so, and what the folder is called that has its mail
+/// now, before anything new is fetched: a window may be showing the old mail.
+pub async fn headers_to_store<S: imap::ImapIo>(
+    session: &mut async_imap::Session<S>,
+    db: &Mutex<Connection>,
+    account_id: &str,
+    folder: &str,
+    uids: &[u32],
+    started_over: impl FnOnce(Option<String>),
+) -> Result<Vec<imap::ImapMessageHeader>, AppError> {
+    if uids.is_empty() {
+        return Ok(Vec::new());
     }
+    let (found, synced) = look_at(session, db, account_id, folder).await?;
+    if found != Found::TheSame {
+        let kept = {
+            let conn = db.safe_lock();
+            if synced || db::sync_state::get(&conn, account_id, folder)?.is_some() {
+                return Ok(Vec::new());
+            }
+            // Clearing the folder takes this row away again.
+            let state = db::sync_state::seed_if_missing_from_local_max(&conn, account_id, folder)?;
+            clear_for(found, &conn, account_id, folder, state.generation)?
+        };
+        started_over(kept);
+    }
+    imap::fetch_headers_for_uids(session, uids).await
+}
+
+/// Is the mail in the SELECTed folder the mail stored here?
+///
+/// UIDVALIDITY is meant to answer that and doesn't: Gmail gives an account made
+/// again under the same address the same value. So the emails are asked instead.
+///
+/// - Every sync compares a sample of the stored messages with what the server
+///   has under the same numbers. In one mailbox a number never changes hands,
+///   so two that did, and more than didn't, are proof. One that did has more of
+///   the folder compared before anything is decided, and so has a sample the
+///   server has nothing of: then it's asked which numbers are still there.
+/// - When that settles nothing and the numbers look wrong (a new or unknown
+///   UIDVALIDITY, a last number the server hasn't reached, one message that
+///   differs and none that agrees), it looks for the sample by Message-ID.
+///
+/// Numbers that can't be right (the first two of those) need more than half of
+/// the sample to agree. A few always can: a search or a saved draft puts mail of
+/// the new mailbox here before its folder is synced.
+///
+/// `Renumbered` gets the rows deleted, so it takes most of the sample being on
+/// the server. A folder that would need that and can't show it is `Another`:
+/// its mail is kept.
+///
+/// A server that refuses the question has said nothing, so the sync fails and
+/// is tried again. Going on would mix new mail in, and that mail would vouch
+/// for the old next time. Only a new UIDVALIDITY doesn't wait for a search the
+/// server may never allow.
+///
+/// One replacement can't be told from an ordinary clear-out: the UIDVALIDITY is
+/// the same, the new folder has already passed the old one's last number, and
+/// not one of its messages has a number that is stored here.
+async fn judge<S: imap::ImapIo>(
+    session: &mut async_imap::Session<S>,
+    db: &Mutex<Connection>,
+    account_id: &str,
+    folder: &str,
+    stored: &PreparedFolderSync,
+    plan: &SelectedPlan,
+) -> Result<Found, AppError> {
+    let void = plan.reset_required || stored.sync_state.last_uid >= plan.uidnext;
+    let mut uids: Vec<u32> = stored.existing_uids.iter().copied().collect();
+    if uids.is_empty() {
+        // Nothing to keep. How far it was read still says what to skip.
+        return Ok(if void { Found::Renumbered } else { Found::TheSame });
+    }
+    uids.sort_unstable_by(|a, b| b.cmp(a));
+    let ids = |uids: &[u32]| -> Result<Vec<(u32, Option<String>)>, AppError> {
+        let rows = db::old_mail::message_ids(&db.safe_lock(), account_id, folder, uids)?;
+        Ok(rows.into_iter().map(|(uid, id)| (uid, id.as_deref().and_then(normalize_message_id))).collect())
+    };
+    let failed = |e| AppError::Imap(format!("Could not check that {folder} is still the same mailbox: {e}"));
+
+    let mut suspect = void;
+    // Under another UIDVALIDITY the same number is no longer the same message.
+    let numbers_hold = stored.sync_state.uidvalidity.is_none_or(|v| v == plan.uidvalidity);
+    if numbers_hold {
+        let mut could_be: Vec<u32> = uids.iter().copied().filter(|uid| *uid < plan.uidnext).collect();
+        for size in [SAMPLE, WIDE_SAMPLE] {
+            if size == WIDE_SAMPLE {
+                let range = format!("UID {}:{}", could_be[could_be.len() - 1], could_be[0]);
+                let there: HashSet<u32> =
+                    imap::search_checked(session, &range).await.map_err(failed)?.into_iter().collect();
+                could_be.retain(|uid| there.contains(uid));
+            }
+            let asked = spread(&could_be, size);
+            // First: by the time the server answers, another sync may have put
+            // other mail here.
+            let here = ids(&asked)?;
+            let there = imap::fetch_message_ids_checked(session, &asked).await.map_err(failed)?;
+            let (mut same, mut other) = (0, 0);
+            for (uid, here) in here {
+                match there.get(&uid) {
+                    // Two without a Message-ID can't be told apart.
+                    Some(None) if here.is_none() => {}
+                    Some(there) if *there == here => same += 1,
+                    Some(_) => other += 1,
+                    None => {}
+                }
+            }
+            suspect |= other > 0;
+            let asked_all = could_be.len() <= size;
+            if other > 0 && size == SAMPLE && !asked_all {
+                continue;
+            }
+            if other >= 2 && other > same {
+                return Ok(Found::Another);
+            }
+            // With the numbers to back it, one that agrees is enough.
+            if same > 0 && (!void || 2 * same > uids.len().min(size)) {
+                return Ok(Found::TheSame);
+            }
+            if same + other >= 2 || asked_all {
+                break;
+            }
+        }
+    }
+    if !suspect {
+        return Ok(Found::TheSame);
+    }
+
+    // Copies of one email are found together, so they count once.
+    let sample = spread(&uids, SAMPLE);
+    let names: BTreeSet<String> = ids(&sample)?.into_iter().filter_map(|(_, id)| id).collect();
+    let mut found = 0;
+    for id in names {
+        let Some(query) = crate::email::server_search::message_id_query(&id) else { continue };
+        match imap::search_checked(session, &query).await {
+            Ok(hits) if hits.is_empty() => {}
+            Ok(_) => found += 1,
+            Err(async_imap::error::Error::No(_) | async_imap::error::Error::Bad(_)) if plan.reset_required => break,
+            Err(e) => return Err(failed(e)),
+        }
+        if found > 0 && !void {
+            return Ok(Found::TheSame);
+        }
+    }
+    Ok(if void && found > sample.len() / 2 { Found::Renumbered } else { Found::Another })
+}
+
+/// Up to `n` of `sorted`, evenly spaced, the first always among them.
+fn spread(sorted: &[u32], n: usize) -> Vec<u32> {
+    let n = n.min(sorted.len());
+    (0..n).map(|i| sorted[i * sorted.len() / n]).collect()
 }
 
 /// Insert one batch of fetched headers (INSERT OR IGNORE — never clobbers an
@@ -120,9 +415,10 @@ pub fn apply_reset_if_needed(
 /// batches still move the floor — otherwise a dead range (e.g. all UIDs
 /// expunged) would force every subsequent sync to re-scan it.
 ///
-/// `upsert_success` also clears `last_error` / `last_error_at` and bumps
+/// `sync_state::advance` also clears `last_error` / `last_error_at` and bumps
 /// `last_synced`, so each successful batch advertises forward progress even
-/// when an outer per-account timeout later cancels the loop.
+/// when an outer per-account timeout later cancels the loop. A folder's first
+/// load only counts as synced once it's complete: until then its mail isn't news.
 /// Classify new message headers and update their category in the database.
 ///
 /// Called by `apply_header_batch`, which is the ONLY way a message row is
@@ -275,8 +571,12 @@ pub fn apply_header_batch(
     folder: &str,
     headers: &[imap::ImapMessageHeader],
     batch_end_uid: u32,
-    uidvalidity: u32,
+    plan: &SelectedPlan,
 ) -> Result<(), AppError> {
+    // First, and in one transaction with the rows: a folder that has started
+    // again since the plan was made must not get this batch under its numbers.
+    let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+    db::sync_state::advance(conn, plan.generation, batch_end_uid, plan.uidvalidity)?;
     if !headers.is_empty() {
         let batch = headers_to_insert_batch(headers);
         db::messages::insert_batch(conn, account_id, folder, &batch)?;
@@ -295,18 +595,18 @@ pub fn apply_header_batch(
             && db::folders::is_drafts_folder(conn, account_id, folder)?;
         for h in headers.iter().filter(|_| drafts) {
             if let Some(id) = h.draft_id.as_deref() {
-                if let Err(e) = db::drafts::link(conn, id, account_id, folder, uidvalidity, h.uid) {
+                if let Err(e) = db::drafts::link(conn, id, account_id, folder, plan.uidvalidity, h.uid, h.message_id.as_deref()) {
                     log::warn!("sync: linking draft {id} to UID {} in {folder} failed: {e}", h.uid);
                 }
             }
         }
     }
-    db::sync_state::upsert_success(conn, account_id, folder, batch_end_uid, uidvalidity)?;
+    tx.commit()?;
     Ok(())
 }
 
-/// Final write at the end of a header sync. Always re-runs `upsert_success`
-/// (so a zero-batch sync still bumps `last_synced` and clears any stale
+/// Final write at the end of a header sync. Always runs `sync_state::finish` (so
+/// a zero-batch sync still bumps `last_synced` and clears any stale
 /// `last_error`) and updates the folders-table metadata. Caller passes
 /// `final_last_uid` = batches.last().end_uid (or `plan.initial_last_uid` if
 /// no batches ran).
@@ -315,19 +615,20 @@ pub fn finalize_header_sync(
     account_id: &str,
     folder: &str,
     final_last_uid: u32,
-    uidvalidity: u32,
-    uidnext: u32,
+    plan: &SelectedPlan,
 ) -> Result<(), AppError> {
-    db::sync_state::upsert_success(conn, account_id, folder, final_last_uid, uidvalidity)?;
-    db::folders::update_sync_info(conn, account_id, folder, uidvalidity, uidnext)?;
+    db::sync_state::finish(conn, plan.generation, final_last_uid, plan.uidvalidity)?;
+    db::folders::update_sync_info(conn, account_id, folder, plan.uidvalidity, plan.uidnext)?;
     Ok(())
 }
 
+/// `synced` is the plan the headers were just fetched by, on the same session.
 pub fn prepare_reconciliation(
     conn: &Connection,
     account_id: &str,
     folder: &str,
     mode: SyncMode,
+    synced: &SelectedPlan,
 ) -> Result<ReconciliationPlan, AppError> {
     let sync_state = db::sync_state::get(conn, account_id, folder)?.ok_or_else(|| {
         AppError::General("sync_state row missing during reconciliation".to_string())
@@ -356,15 +657,20 @@ pub fn prepare_reconciliation(
         |row| row.get(0),
     )?;
     let reconcile_existence = is_drafts || matches!(mode, SyncMode::Full);
-    let existence_uids = if is_drafts {
-        db::messages::get_uids_for_folder(conn, account_id, folder)?
-    } else if reconcile_existence {
-        db::messages::get_recent_uids_for_folder(conn, account_id, folder, FULL_EXISTENCE_WINDOW)?
-    } else {
-        Vec::new()
-    };
+    let mut existence_uids = Vec::new();
+    if reconcile_existence {
+        existence_uids = db::messages::get_uids_for_folder(conn, account_id, folder)?;
+        // A message past the last number the server gave out was never on it: it
+        // was imported here. That it isn't there now is no reason to delete it.
+        existence_uids.retain(|uid| *uid < synced.uidnext);
+        if !is_drafts {
+            existence_uids.sort_unstable_by(|a, b| b.cmp(a));
+            existence_uids.truncate(FULL_EXISTENCE_WINDOW);
+        }
+    }
 
     Ok(ReconciliationPlan {
+        generation: synced.generation,
         reconcile_flags,
         flag_uids,
         reconcile_existence,
@@ -418,6 +724,12 @@ pub fn apply_reconciliation(
     plan: &ReconciliationPlan,
     fetched: FetchedReconciliation,
 ) -> Result<(u32, u32), AppError> {
+    // One transaction for the check and everything it allows.
+    let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+    if !db::sync_state::is_current(conn, plan.generation)? {
+        // The folder started again meanwhile: this is about its former mail.
+        return Ok((0, 0));
+    }
     if let Some(ref unseen_uids) = fetched.unseen_uids {
         db::folders::update_counts(conn, account_id, folder, unseen_uids.len() as i32)?;
     }
@@ -451,6 +763,7 @@ pub fn apply_reconciliation(
         db::sync_state::mark_existence_reconciled(conn, account_id, folder)?;
     }
 
+    tx.commit()?;
     Ok((updated_count, deleted_count))
 }
 
@@ -580,6 +893,23 @@ fn build_fetch_batches(start_uid: u32, end_uid: u32, batch_size: u32) -> Vec<(u3
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn plan(conn: &Connection, account: &str, folder: &str, uidvalidity: u32, uidnext: u32) -> SelectedPlan {
+        let stored = prepare_folder_sync(conn, account, folder).unwrap();
+        SelectedPlan { uidvalidity, ..plan_for(&stored, uidvalidity, uidnext) }
+    }
+
+    /// A sync that found the folder as it is now and fetched `headers`.
+    fn apply_header_batch(
+        conn: &Connection,
+        account: &str,
+        folder: &str,
+        headers: &[imap::ImapMessageHeader],
+        end: u32,
+        uidvalidity: u32,
+    ) -> Result<(), AppError> {
+        super::apply_header_batch(conn, account, folder, headers, end, &plan(conn, account, folder, uidvalidity, end + 1))
+    }
 
     #[test]
     fn first_sync_after_seed_with_existing_messages_triggers_reset() {
@@ -798,7 +1128,7 @@ mod tests {
         ).unwrap();
         for folder in ["INBOX", "Brouillons"] {
             apply_header_batch(&conn, "a", folder, &[header(1, "old"), header(2, "current")], 2, 9).unwrap();
-            let plan = prepare_reconciliation(&conn, "a", folder, SyncMode::Limited).unwrap();
+            let plan = prepare_reconciliation(&conn, "a", folder, SyncMode::Limited, &plan(&conn, "a", folder, 9, 3)).unwrap();
             if folder == "INBOX" {
                 assert!(!plan.reconcile_existence);
                 continue;
@@ -831,6 +1161,7 @@ mod tests {
         conn.execute("INSERT INTO folders (account_id, name, folder_type) VALUES ('acct', 'Drafts', 'drafts')", []).unwrap();
         let mut newer = header(12, "v2");
         newer.draft_id = Some("d1".into());
+        newer.message_id = Some("<v2@cxmail.app>".into());
         let mut older = header(10, "v1");
         older.draft_id = Some("d1".into());
         let mut plain = header(11, "not a draft");
@@ -986,66 +1317,11 @@ mod tests {
     }
 
     #[test]
-    fn apply_reset_if_needed_wipes_when_reset_true() {
-        let conn = setup_db();
-        // Pre-populate messages + sync_state
-        apply_header_batch(&conn, "acc-1", "INBOX", &[header(1, "x")], 100, 7).unwrap();
-        let count_before: i64 = conn
-            .query_row("SELECT COUNT(*) FROM messages", [], |r| r.get(0))
-            .unwrap();
-        assert_eq!(count_before, 1);
-
-        let plan = SelectedPlan {
-            uidvalidity: 8,
-            uidnext: 200,
-            initial_last_uid: 0,
-            reset_required: true,
-            batches: vec![(1, 199)],
-        };
-        let was_reset = apply_reset_if_needed(&conn, "acc-1", "INBOX", &plan).unwrap();
-        assert!(was_reset);
-
-        let count_after: i64 = conn
-            .query_row("SELECT COUNT(*) FROM messages", [], |r| r.get(0))
-            .unwrap();
-        assert_eq!(count_after, 0);
-
-        let (last_uid, uidvalidity, _, _) = read_sync_state(&conn);
-        assert_eq!(last_uid, 0);
-        assert_eq!(uidvalidity, None);
-    }
-
-    #[test]
-    fn apply_reset_if_needed_no_op_when_reset_false() {
-        let conn = setup_db();
-        apply_header_batch(&conn, "acc-1", "INBOX", &[header(1, "x")], 100, 7).unwrap();
-
-        let plan = SelectedPlan {
-            uidvalidity: 7,
-            uidnext: 200,
-            initial_last_uid: 100,
-            reset_required: false,
-            batches: vec![(101, 199)],
-        };
-        let was_reset = apply_reset_if_needed(&conn, "acc-1", "INBOX", &plan).unwrap();
-        assert!(!was_reset);
-
-        let count: i64 = conn
-            .query_row("SELECT COUNT(*) FROM messages", [], |r| r.get(0))
-            .unwrap();
-        assert_eq!(count, 1);
-
-        let (last_uid, uidvalidity, _, _) = read_sync_state(&conn);
-        assert_eq!(last_uid, 100);
-        assert_eq!(uidvalidity, Some(7));
-    }
-
-    #[test]
     fn finalize_header_sync_clears_last_error_with_zero_batches() {
         let conn = setup_db();
         db::sync_state::record_error(&conn, "acc-1", "INBOX", "Timed out").unwrap();
 
-        finalize_header_sync(&conn, "acc-1", "INBOX", 42, 7, 43).unwrap();
+        finalize_header_sync(&conn, "acc-1", "INBOX", 42, &plan(&conn, "acc-1", "INBOX", 7, 43)).unwrap();
 
         let (last_uid, uidvalidity, last_error, last_synced) = read_sync_state(&conn);
         assert_eq!(last_uid, 42);
@@ -1065,3 +1341,7 @@ mod tests {
         assert_eq!(fn_, Some(43));
     }
 }
+
+#[cfg(test)]
+#[path = "sync_replaced_tests.rs"]
+mod replaced_tests;

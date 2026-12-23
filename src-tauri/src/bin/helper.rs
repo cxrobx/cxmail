@@ -241,50 +241,14 @@ async fn mini_sync(
     account_id: &str,
     email: &str,
 ) {
-    let mut prepared = {
-        let conn = db.safe_lock();
-        match sync::prepare_folder_sync(&conn, account_id, "INBOX") {
-            Ok(prepared) => prepared,
-            Err(e) => {
-                log::warn!(
-                    "IDLE daemon mini_sync: failed to prepare sync state for {}: {}",
-                    email,
-                    e
-                );
-                return;
-            }
-        }
-    };
-
-    let plan = match sync::select_and_plan(session, "INBOX", &prepared.sync_state).await {
-        Ok(plan) => plan,
+    let start = sync::start_folder_sync(session, db, account_id, "INBOX", sync::NewStart::LeaveToTheApp).await;
+    let sync::FolderStart { plan, existing_uids, was_reset, .. } = match start {
+        Ok(start) => start,
         Err(e) => {
-            log::warn!(
-                "IDLE daemon mini_sync: select_and_plan failed for {}: {}",
-                email,
-                e
-            );
+            log::warn!("IDLE daemon mini_sync: could not start for {}: {}", email, e);
             return;
         }
     };
-
-    let was_reset = {
-        let conn = db.safe_lock();
-        match sync::apply_reset_if_needed(&conn, account_id, "INBOX", &plan) {
-            Ok(r) => r,
-            Err(e) => {
-                log::warn!("IDLE daemon mini_sync: reset failed for {}: {}", email, e);
-                return;
-            }
-        }
-    };
-    if was_reset {
-        // Keep in-memory snapshot in sync with the now-empty cache so per-batch
-        // notification filtering doesn't suppress legitimate new mail.
-        prepared.existing_uids.clear();
-    }
-
-    let existing_uids = prepared.existing_uids;
     let mut total_new = 0usize;
     // Every UID this sync added, read or not: their bodies are prefetched
     // below on this same session, so the phone never logs in to open them.
@@ -317,7 +281,7 @@ async fn mini_sync(
                 "INBOX",
                 &batch_headers,
                 end_uid,
-                plan.uidvalidity,
+                &plan,
             ) {
                 log::warn!(
                     "IDLE daemon mini_sync: apply_header_batch {}..{} failed for {}: {}",
@@ -362,8 +326,7 @@ async fn mini_sync(
             account_id,
             "INBOX",
             final_last_uid,
-            plan.uidvalidity,
-            plan.uidnext,
+            &plan,
         ) {
             log::warn!(
                 "IDLE daemon mini_sync: finalize failed for {}: {}",
@@ -402,7 +365,7 @@ async fn mini_sync(
 
     let reconciliation_plan = {
         let conn = db.safe_lock();
-        match sync::prepare_reconciliation(&conn, account_id, "INBOX", sync::SyncMode::Limited) {
+        match sync::prepare_reconciliation(&conn, account_id, "INBOX", sync::SyncMode::Limited, &plan) {
             Ok(plan) => plan,
             Err(e) => {
                 log::warn!(

@@ -2,9 +2,11 @@ import { act, render, waitFor } from "@testing-library/react";
 import { listen } from "@tauri-apps/api/event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import AppLayout from "@/components/layout/AppLayout";
+import { messageKey } from "@/lib/folderRuns";
 import { api } from "@/lib/tauri";
 import { useAccountStore } from "@/stores/accountStore";
 import { useMailStore } from "@/stores/mailStore";
+import { useUIStore } from "@/stores/uiStore";
 import { useWindowStore } from "@/stores/windowStore";
 
 vi.mock("@/components/layout/Sidebar", () => ({ default: () => <div>Sidebar</div> }));
@@ -23,6 +25,7 @@ vi.mock("@/components/accounts/AccountSetup", () => ({ default: () => <div>Accou
 vi.mock("@/hooks/useKeyboardShortcuts", () => ({ useKeyboardShortcuts: () => {} }));
 vi.mock("@/lib/tauri", () => ({
   api: {
+    folders: { list: vi.fn(() => Promise.resolve([])) },
     messages: {
       sync: vi.fn(),
       syncAllInboxes: vi.fn(),
@@ -152,5 +155,62 @@ describe("AppLayout sync events", () => {
     });
 
     expect(syncAllInboxesMock).toHaveBeenCalledTimes(1);
+  });
+
+  describe("when a folder starts again on the server", () => {
+    const old = { id: 9, account_id: "acc-1", name: "CXMail old mail 1", display_name: "Old Inbox", folder_type: "old" };
+    const startOver = async (kept: string | null) => {
+      useUIStore.setState({ toasts: [] });
+      await renderLayout();
+      await waitFor(() => expect(listeners.get("folder-started-over")).toBeDefined());
+      await act(async () => {
+        await listeners.get("folder-started-over")?.({
+          payload: { account_id: "acc-1", email: "person@example.com", folder: "INBOX", kept },
+        });
+      });
+    };
+
+    it("says where the earlier mail went and shows its folder", async () => {
+      vi.mocked(api.folders.list).mockResolvedValue([old as never]);
+      const refreshed = vi.fn();
+      window.addEventListener("cxmail:refresh-messages", refreshed);
+      await startOver("Old Inbox");
+      expect(useMailStore.getState().foldersByAccount["acc-1"]).toEqual([old]);
+      expect(refreshed).toHaveBeenCalled();
+      expect(useUIStore.getState().toasts.map((t) => t.message).join()).toContain(
+        "replaced the mail in Inbox for person@example.com. What was there before is kept on this Mac, in “Old Inbox”",
+      );
+      window.removeEventListener("cxmail:refresh-messages", refreshed);
+    });
+
+    it("lets go of the emails it held under that folder's numbers, and of no others", async () => {
+      const row = (account_id: string, folder_name: string) => ({ uid: 7, account_id, folder_name }) as never;
+      const here = [row("acc-1", "INBOX"), row("acc-1", "Projects"), row("acc-2", "INBOX")];
+      useMailStore.setState({
+        messages: here, searchResults: here, messageCache: { x: here }, isUnifiedInbox: true,
+        selectedMessageUid: 7, selectedMessageAccountId: "acc-1", selectedMessageFolder: "INBOX",
+        selectedMessageUids: new Set(["acc-1:INBOX:7", "acc-1:Projects:7"]),
+      });
+      const open = (type: "email" | "compose", accountId: string) =>
+        useWindowStore.getState().openWindow({ type, title: `${type} ${accountId}`, props: { accountId, folder: "INBOX", uid: 7 } });
+      open("email", "acc-1"); open("email", "acc-2"); open("compose", "acc-1");
+      const draft = useWindowStore.getState().openWindow({
+        type: "compose", title: "draft", props: { draftContext: { accountId: "acc-1", folder: "INBOX", uid: 7 } },
+      });
+      const before = messageKey("acc-1", "INBOX", 7);
+      const elsewhere = messageKey("acc-1", "Projects", 7);
+
+      await startOver(null);
+
+      const state = useMailStore.getState();
+      for (const list of [state.messages, state.searchResults, state.messageCache.x]) expect(list).toEqual(here.slice(1));
+      expect(state.selectedMessageUid).toBeNull();
+      expect([...state.selectedMessageUids]).toEqual(["acc-1:Projects:7"]);
+      expect(useWindowStore.getState().windows.map((w) => w.title)).toEqual(["email acc-2", "compose acc-1", "draft"]);
+      expect(useWindowStore.getState().windows.find((w) => w.id === draft)?.props.draftGone).toBe(true);
+      expect(messageKey("acc-1", "INBOX", 7)).not.toBe(before);
+      expect(messageKey("acc-1", "Projects", 7)).toBe(elsewhere);
+      expect(useUIStore.getState().toasts).toEqual([]);
+    });
   });
 });

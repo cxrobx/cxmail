@@ -1,8 +1,11 @@
 use crate::error::AppError;
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct SyncStateRow {
+    /// Changes when the folder starts again from nothing: what was worked out
+    /// from an earlier row says nothing about the mail there now.
+    pub generation: i64,
     pub account_id: String,
     pub folder_name: String,
     pub last_uid: u32,
@@ -22,7 +25,7 @@ pub fn get(
     conn.query_row(
         "SELECT account_id, folder_name, last_uid, uidvalidity, last_synced,
                 last_flags_reconciled_at, last_existence_reconciled_at,
-                last_error, last_error_at
+                last_error, last_error_at, id
          FROM sync_state
          WHERE account_id = ?1 AND folder_name = ?2",
         params![account_id, folder_name],
@@ -37,6 +40,7 @@ pub fn get(
                 last_existence_reconciled_at: row.get(6)?,
                 last_error: row.get(7)?,
                 last_error_at: row.get(8)?,
+                generation: row.get(9)?,
             })
         },
     )
@@ -69,6 +73,70 @@ pub fn seed_if_missing_from_local_max(
         .ok_or_else(|| AppError::General("Failed to seed sync_state row".to_string()))
 }
 
+/// Is the folder still the one this row was read from?
+pub fn is_current(conn: &Connection, generation: i64) -> Result<bool, AppError> {
+    Ok(conn.query_row("SELECT EXISTS (SELECT 1 FROM sync_state WHERE id = ?1)", [generation], |r| r.get(0))?)
+}
+
+/// Record that a sync has fetched everything up to `last_uid`. Refused when the
+/// folder has started again since the sync was planned: another process is
+/// loading it from UID 1, and this would skip the part it hasn't reached.
+///
+/// `last_synced` stays empty until [`finish`] has set it once: a folder that is
+/// still being filled has mail that isn't news.
+pub fn advance(conn: &Connection, generation: i64, last_uid: u32, uidvalidity: u32) -> Result<(), AppError> {
+    record_progress(conn, generation, last_uid, uidvalidity, false)
+}
+
+/// [`advance`] for the end of a sync: the folder has everything now.
+pub fn finish(conn: &Connection, generation: i64, last_uid: u32, uidvalidity: u32) -> Result<(), AppError> {
+    record_progress(conn, generation, last_uid, uidvalidity, true)
+}
+
+fn record_progress(
+    conn: &Connection,
+    generation: i64,
+    last_uid: u32,
+    uidvalidity: u32,
+    complete: bool,
+) -> Result<(), AppError> {
+    let kept = conn.execute(
+        "UPDATE sync_state SET last_uid = ?2, uidvalidity = ?3,
+                last_synced = CASE WHEN ?4 OR last_synced IS NOT NULL THEN datetime('now') END,
+                last_error = NULL, last_error_at = NULL
+          WHERE id = ?1",
+        params![generation, last_uid, uidvalidity, complete],
+    )?;
+    if kept == 0 {
+        return Err(reloaded());
+    }
+    Ok(())
+}
+
+fn reloaded() -> AppError {
+    AppError::General("This folder was reloaded while it was syncing. The next sync carries on from there.".into())
+}
+
+/// Forget a folder's messages, because the server has given the same mail new
+/// numbers. Does nothing when another process already has (`generation`).
+pub fn start_over(
+    conn: &Connection,
+    account_id: &str,
+    folder_name: &str,
+    generation: i64,
+) -> Result<(), AppError> {
+    let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+    if is_current(&tx, generation)? {
+        super::messages::delete_folder_cache(&tx, account_id, folder_name)?;
+        // This row too. The next sync makes a new one, for a folder that was
+        // never synced.
+        super::old_mail::forget_the_server(&tx, account_id, folder_name)?;
+        tx.commit()?;
+    }
+    Ok(())
+}
+
+/// Set a folder's progress outright. A sync uses [`advance`] and [`finish`].
 pub fn upsert_success(
     conn: &Connection,
     account_id: &str,
@@ -109,23 +177,18 @@ pub fn record_error(
     Ok(())
 }
 
-pub fn reset_for_uidvalidity_change(
-    conn: &Connection,
-    account_id: &str,
-    folder_name: &str,
-) -> Result<(), AppError> {
-    conn.execute(
-        "INSERT INTO sync_state (
-            account_id, folder_name, last_uid, uidvalidity,
-            last_flags_reconciled_at, last_existence_reconciled_at
-         ) VALUES (?1, ?2, 0, NULL, NULL, NULL)
-         ON CONFLICT(account_id, folder_name) DO UPDATE SET
-            last_uid = 0,
-            uidvalidity = NULL,
-            last_flags_reconciled_at = NULL,
-            last_existence_reconciled_at = NULL",
-        params![account_id, folder_name],
+/// Have the next sync read the whole folder again. The mail stays, so its
+/// `last_synced` does too. A new id, because a sync that is under way would put
+/// `last_uid` back where it was: see `generation`.
+pub fn read_again(conn: &Connection, generation: i64, uidvalidity: u32) -> Result<(), AppError> {
+    let kept = conn.execute(
+        "INSERT OR REPLACE INTO sync_state (account_id, folder_name, last_uid, uidvalidity, last_synced, last_error, last_error_at)
+         SELECT account_id, folder_name, 0, ?2, last_synced, last_error, last_error_at FROM sync_state WHERE id = ?1",
+        params![generation, uidvalidity],
     )?;
+    if kept == 0 {
+        return Err(reloaded());
+    }
     Ok(())
 }
 
@@ -234,18 +297,24 @@ mod tests {
     }
 
     #[test]
-    fn reset_clears_checkpoint_after_uidvalidity_change() {
+    fn reading_again_starts_at_the_beginning_and_forgets_nothing_else() {
         let conn = setup_conn();
         upsert_success(&conn, "acc-1", "INBOX", 123, 456).unwrap();
         mark_flags_reconciled(&conn, "acc-1", "INBOX").unwrap();
         mark_existence_reconciled(&conn, "acc-1", "INBOX").unwrap();
+        let before = get(&conn, "acc-1", "INBOX").unwrap().unwrap().generation;
 
-        reset_for_uidvalidity_change(&conn, "acc-1", "INBOX").unwrap();
+        read_again(&conn, before, 456).unwrap();
         let state = get(&conn, "acc-1", "INBOX").unwrap().unwrap();
 
-        assert_eq!(state.last_uid, 0);
-        assert_eq!(state.uidvalidity, None);
+        assert_eq!((state.last_uid, state.uidvalidity), (0, Some(456)));
+        assert!(state.last_synced.is_some(), "its mail isn't news");
         assert!(state.last_flags_reconciled_at.is_none());
         assert!(state.last_existence_reconciled_at.is_none());
+        // A sync that was under way would move the checkpoint past the mail
+        // this is meant to look over again.
+        assert!(advance(&conn, before, 200, 456).is_err());
+        assert!(read_again(&conn, before, 456).is_err());
+        assert_eq!(get(&conn, "acc-1", "INBOX").unwrap().unwrap().last_uid, 0);
     }
 }

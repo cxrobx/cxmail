@@ -50,6 +50,12 @@ interface WindowStore {
    * churn the store.
    */
   setWindowKey: (id: string, key: string | null) => void;
+  /**
+   * The server has none of this folder's drafts any more (gotcha #75). The
+   * windows editing them, minimized ones too, keep their text and lose the
+   * draft it was saved as: its UID is about to be another one.
+   */
+  forgetDrafts: (accountId: string, folder: string) => void;
   closeWindow: (id: string) => void;
   updatePosition: (id: string, position: { x: number; y: number }) => void;
   updateSize: (id: string, size: { w: number; h: number }) => void;
@@ -105,6 +111,19 @@ export const useWindowStore = create<WindowStore>((set, get) => ({
       if (!target || target.key === next) return s;
       return { windows: s.windows.map((w) => (w.id === id ? { ...w, key: next } : w)) };
     });
+  },
+
+  forgetDrafts: (accountId, folder) => {
+    const key = draftWindowKey(accountId, folder, 0).slice(0, -1);
+    set((s) => ({
+      windows: s.windows.map((w) => {
+        const draft = w.props.draftContext as { accountId: string; folder: string } | undefined;
+        const opened = w.type === "compose" && draft?.accountId === accountId && draft.folder === folder;
+        const saved = w.key?.startsWith(key);
+        if (!opened && !saved) return w;
+        return { ...w, key: saved ? undefined : w.key, props: opened ? { ...w.props, draftGone: true } : w.props };
+      }),
+    }));
   },
 
   closeWindow: (id) => {

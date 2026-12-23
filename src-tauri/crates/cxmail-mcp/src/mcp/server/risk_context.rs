@@ -207,7 +207,7 @@ mod tests {
             direction(&c, "a", "Writing", 105, &src, false).unwrap(),
             Direction::DraftCopy
         );
-        crate::db::drafts::link(&c, "abc", "a", "Writing", 2, 105).unwrap();
+        crate::db::drafts::link(&c, "abc", "a", "Writing", 2, 105, None).unwrap();
         assert_eq!(
             direction(&c, "a", "Writing", 105, &src, false).unwrap(),
             Direction::TrackedDraft
