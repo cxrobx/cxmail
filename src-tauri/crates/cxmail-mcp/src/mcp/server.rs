@@ -5258,7 +5258,7 @@ impl CxMailMcp {
         }
         message = message.subject(&email.subject);
         let styled_html = crate::email::inline_styles::apply_inline_font_styles(&email.html_body);
-        message = message.html_body(&styled_html);
+        message.html_body = Some(crate::email::body_images::html_part(&styled_html));
         if let Some(ref reply_to) = email.in_reply_to {
             // Pass the bare ID — mail-builder re-wraps in `<` `>`.
             message = message.in_reply_to(smtp::strip_message_id_brackets(reply_to));
@@ -5816,7 +5816,7 @@ impl CxMailMcp {
                 message = message.bcc(smtp::to_address_list(&bcc_rcpts));
             }
             message = message.subject(&params.subject);
-            message = message.html_body(&styled_html);
+            message.html_body = Some(crate::email::body_images::html_part(&styled_html));
             if let Some(ref reply_to) = in_reply_to {
                 // Pass the bare ID — mail-builder re-wraps in `<` `>`.
                 message = message.in_reply_to(smtp::strip_message_id_brackets(reply_to));

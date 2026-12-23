@@ -88,7 +88,7 @@ export default function DraftComparison({
               "",
             files:
               remote.attachments
-                ?.filter((a) => !a.is_inline)
+                ?.filter((a) => !(a.is_inline && a.content_id))
                 .map((a) => a.filename)
                 .join(", ") ?? "",
           }}

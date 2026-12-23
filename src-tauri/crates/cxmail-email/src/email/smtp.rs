@@ -116,7 +116,7 @@ pub fn build_outgoing_wire_message(
     let wire = {
         let mut message = outgoing_headers(email, &msg_id);
         if let Some(ref html) = styled_html {
-            message = message.html_body(html.as_str());
+            message.html_body = Some(super::body_images::html_part(html));
         }
         if let Some(plain) = &email.plain_body {
             message = message.text_body(plain);

@@ -307,6 +307,7 @@ fn parse_message_opts(raw: &[u8], extract_attachment_text: bool) -> ParsedMessag
     }
     let mut calendar_events = Vec::new();
     let attachment_indices = real_attachment_indices(&message, orphan);
+    let referenced = referenced_cids(&message);
     let attachments: Vec<AttachmentMeta> = attachment_indices
         .iter()
         .filter_map(|&i| {
@@ -352,7 +353,7 @@ fn parse_message_opts(raw: &[u8], extract_attachment_text: bool) -> ParsedMessag
                 content_type: content_type.clone(),
                 size_bytes: part.len() as u64,
                 content_id,
-                is_inline: content_type.starts_with("image/"),
+                is_inline: is_body_image(part, &referenced),
             })
         })
         .collect();
@@ -414,7 +415,16 @@ fn parse_message_opts(raw: &[u8], extract_attachment_text: bool) -> ParsedMessag
             }
 
             if !cid_parts.is_empty() {
-                let rewritten = inline_cid_images(html, &cid_parts);
+                // A draft CXMail saved had these pictures in its body, however
+                // large: one left as `cid:` would be lost on the next save.
+                let ours = message
+                    .header(crate::email::draft_local::DRAFT_ID_HEADER)
+                    .is_some();
+                let rewritten = if ours {
+                    inline_cid_images_within(html, &cid_parts, usize::MAX, usize::MAX)
+                } else {
+                    inline_cid_images(html, &cid_parts)
+                };
                 sanitized_html = Some(rewritten);
             }
         }
@@ -800,17 +810,41 @@ fn draft_filename(part: &mail_parser::MessagePart<'_>) -> String {
 fn draft_file_parts<'a, 'r>(
     message: &'a mail_parser::Message<'r>,
 ) -> impl Iterator<Item = &'a mail_parser::MessagePart<'r>> + 'a {
+    let referenced = referenced_cids(message);
     real_attachment_indices(message, orphan_body_index(message))
         .into_iter()
-        .filter_map(|index| {
+        .filter_map(move |index| {
             let part = message.attachment(index)?;
-            let disposition = part.content_disposition();
-            let attached = disposition.is_some_and(|d| d.is_attachment());
-            let inline = disposition.is_some_and(|d| d.is_inline())
-                || (part.content_id().is_some()
-                    && part.content_type().is_some_and(|ct| ct.ctype().eq_ignore_ascii_case("image")));
-            (attached || !inline).then_some(part)
+            (!is_body_image(part, &referenced)).then_some(part)
         })
+}
+
+/// Content-IDs the HTML body points at, normalized.
+fn referenced_cids(message: &mail_parser::Message<'_>) -> HashSet<String> {
+    static CID_REF: OnceLock<Regex> = OnceLock::new();
+    let re = CID_REF.get_or_init(|| Regex::new(r#"(?i)cid:([^"'\s<>)]+)"#).expect("valid cid reference regex"));
+    let mut cids = HashSet::new();
+    for id in &message.html_body {
+        let Some(mail_parser::PartType::Html(html)) = message.parts.get(*id).map(|p| &p.body) else { continue };
+        cids.extend(re.captures_iter(html).map(|c| normalize_cid(&c[1])));
+    }
+    cids
+}
+
+/// Is this part a picture shown in the body, rather than a file?
+///
+/// The one definition for the stored `is_inline` flag, the files reloaded when a
+/// draft is opened, and the files listed in draft review. They have to agree: a
+/// part called a body picture is not reloaded as a file, so a wrong yes drops it
+/// from the draft on the next save. The type alone doesn't decide it (an
+/// attached PNG is a file), and neither does a Content-ID, because Gmail puts
+/// one on every attachment: a part marked `attachment` is a body picture only
+/// when the body points at it.
+fn is_body_image(part: &mail_parser::MessagePart<'_>, referenced: &HashSet<String>) -> bool {
+    let image = part.content_type().is_some_and(|ct| ct.ctype().eq_ignore_ascii_case("image"));
+    let Some(cid) = part.content_id().filter(|_| image) else { return false };
+    let attached = part.content_disposition().is_some_and(|d| d.is_attachment());
+    !attached || referenced.contains(&normalize_cid(cid))
 }
 
 pub fn file_digest(data: &[u8]) -> String {
@@ -846,12 +880,13 @@ pub fn extract_attachment(raw: &[u8], index: usize) -> Option<(String, Vec<u8>)>
 /// sent. The `is_inline` flag marks cid: body images that are already embedded
 /// as `data:` URIs in the sanitized HTML (see `inline_cid_images`); the caller
 /// drops those to avoid duplicating body images, while keeping genuine file
-/// attachments (PDFs, docs, and images sent with `Content-Disposition: attachment`).
+/// attachments (see `is_body_image`).
 pub fn extract_all_attachments(raw: &[u8]) -> Vec<(String, String, Vec<u8>, bool)> {
     let Some(message) = mail_parser::MessageParser::default().parse(raw) else {
         return Vec::new();
     };
     let indices = real_attachment_indices(&message, orphan_body_index(&message));
+    let referenced = referenced_cids(&message);
     let mut out = Vec::with_capacity(indices.len());
     for i in indices {
         let Some(part) = message.attachment(i) else {
@@ -869,20 +904,7 @@ pub fn extract_all_attachments(raw: &[u8]) -> Vec<(String, String, Vec<u8>, bool
             .unwrap_or_else(|| "application/octet-stream".to_string());
         let filename =
             filename_from_headers(headers).unwrap_or_else(|| "attachment".to_string());
-        let disposition_inline = headers
-            .iter()
-            .find(|h| h.name == mail_parser::HeaderName::ContentDisposition)
-            .and_then(|h| h.value.as_content_type())
-            .map(|cd| cd.ctype().eq_ignore_ascii_case("inline"))
-            .unwrap_or(false);
-        let has_content_id = headers
-            .iter()
-            .any(|h| h.name == mail_parser::HeaderName::ContentId);
-        // Embedded body images (cid:) are already inlined as data: URIs in the
-        // sanitized HTML, so don't reload them as separate attachments. A real
-        // image attachment uses `Content-Disposition: attachment` with no cid.
-        let is_inline =
-            disposition_inline || (has_content_id && content_type.starts_with("image/"));
+        let is_inline = is_body_image(part, &referenced);
         out.push((filename, content_type, part.contents().to_vec(), is_inline));
     }
     out
@@ -1080,6 +1102,15 @@ pub fn inline_cid_images(
     html: &str,
     parts: &HashMap<String, (String, Vec<u8>)>,
 ) -> String {
+    inline_cid_images_within(html, parts, CID_INLINE_PER_IMAGE_CAP, CID_INLINE_TOTAL_CAP)
+}
+
+fn inline_cid_images_within(
+    html: &str,
+    parts: &HashMap<String, (String, Vec<u8>)>,
+    per_image_cap: usize,
+    total_cap: usize,
+) -> String {
     if parts.is_empty() {
         return html.to_string();
     }
@@ -1097,7 +1128,7 @@ pub fn inline_cid_images(
                 return captures.get(0).map_or(String::new(), |m| m.as_str().to_string());
             };
 
-            if bytes.len() > CID_INLINE_PER_IMAGE_CAP {
+            if bytes.len() > per_image_cap {
                 log::warn!(
                     "inline_cid_images: skipping cid={} (size={} > per-image cap)",
                     cid_raw,
@@ -1105,7 +1136,7 @@ pub fn inline_cid_images(
                 );
                 return captures.get(0).map_or(String::new(), |m| m.as_str().to_string());
             }
-            if total_inlined.saturating_add(bytes.len()) > CID_INLINE_TOTAL_CAP {
+            if total_inlined.saturating_add(bytes.len()) > total_cap {
                 log::warn!(
                     "inline_cid_images: skipping cid={} (would exceed total cap)",
                     cid_raw
@@ -1549,6 +1580,42 @@ Content-Type: multipart/mixed; boundary=\"B\"\r\n\r\n\
         let (name, bytes) = extract_attachment(raw.as_bytes(), 0).expect("index 0 still the file");
         assert_eq!(name, "x.html");
         assert!(String::from_utf8_lossy(&bytes).contains("file"));
+    }
+
+    #[test]
+    fn an_attached_image_is_a_file_and_a_body_image_is_not() {
+        let part = |headers: &str| format!("--B\r\nContent-Type: image/png\r\nContent-Transfer-Encoding: base64\r\n{headers}\r\niVBORw0KGgo=\r\n");
+        let raw = format!(
+            "From: a@example.com\r\nSubject: T\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"B\"\r\n\r\n\
+             --B\r\nContent-Type: text/html\r\n\r\n<p><img src=\"cid:body%40x\"><img src=\"cid:marked@x\"></p>\r\n{}{}{}{}{}--B--\r\n",
+            part("Content-Disposition: attachment; filename=\"plain.png\"\r\n"),
+            // Gmail gives every attachment a Content-ID.
+            part("Content-Disposition: attachment; filename=\"gmail.png\"\r\nContent-ID: <f_1>\r\n"),
+            // Apple Mail marks a photo inline without one; no body shows it.
+            part("Content-Disposition: inline; filename=\"apple.png\"\r\n"),
+            part("Content-Disposition: inline; filename=\"body.png\"\r\nContent-ID: <body@x>\r\n"),
+            part("Content-Disposition: attachment; filename=\"marked.png\"\r\nContent-ID: <marked@x>\r\n"),
+        );
+        let files = ["plain.png", "gmail.png", "apple.png"];
+        let parsed = parse_message(raw.as_bytes());
+        let listed: Vec<_> = parsed.attachments.iter().filter(|a| !a.is_inline).map(|a| a.filename.clone().unwrap()).collect();
+        assert_eq!(parsed.attachments.len(), 5);
+        assert_eq!(listed, files, "stored metadata");
+        let loaded: Vec<_> = extract_all_attachments(raw.as_bytes()).into_iter().filter(|a| !a.3).map(|a| a.0).collect();
+        assert_eq!(loaded, files, "bytes reloaded into the composer");
+        assert_eq!(super::draft_attachment_names(raw.as_bytes()), files, "draft review");
+    }
+
+    #[test]
+    fn our_own_draft_gets_a_large_body_image_back() {
+        let big = base64::Engine::encode(&super::BASE64_STANDARD, vec![0xAB; super::CID_INLINE_PER_IMAGE_CAP + 1]);
+        let raw = |own: &str| format!(
+            "From: a@example.com\r\n{own}Subject: T\r\nMIME-Version: 1.0\r\nContent-Type: multipart/related; boundary=\"B\"\r\n\r\n\
+             --B\r\nContent-Type: text/html\r\n\r\n<img src=\"cid:a@x\">\r\n\
+             --B\r\nContent-Type: image/png\r\nContent-ID: <a@x>\r\nContent-Transfer-Encoding: base64\r\n\r\n{big}\r\n--B--\r\n");
+        let html = |own: &str| parse_message(raw(own).as_bytes()).sanitized_html.unwrap();
+        assert!(html("X-CXMail-Draft-Id: d1\r\n").contains(&big));
+        assert!(html("").contains("cid:a@x"), "received mail keeps the cap");
     }
 
     #[test]

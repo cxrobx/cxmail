@@ -170,7 +170,7 @@ fn build_draft_raw(
         );
     }
     let styled_html = crate::email::inline_styles::apply_inline_font_styles(&email.html_body);
-    message = message.html_body(&styled_html);
+    message.html_body = Some(crate::email::body_images::html_part(&styled_html));
 
     for att in &email.attachments {
         let decoded = base64::engine::general_purpose::STANDARD
@@ -650,11 +650,17 @@ pub async fn fetch_outgoing_attachments(
     // (`persist_local_draft`), so the common reopen never touches IMAP —
     // which on 2026-08-25 was a fresh connection, an 8.8 MB FETCH and a 5 s
     // LOGOUT timeout, per open, on an account that could barely connect.
-    let cached = {
+    // A cache with fewer files than the draft lists was written when an attached
+    // image counted as a body picture; it goes to IMAP instead.
+    let (cached, listed) = {
         let conn = state.db.safe_lock();
-        db::draft_blobs::get(&conn, &account_id, &folder, uid)?
+        let listed = db::messages::get_attachments(&conn, &account_id, &folder, uid)?
+            .iter()
+            .filter(|a| !(a.is_inline && a.content_id.is_some()))
+            .count();
+        (db::draft_blobs::get(&conn, &account_id, &folder, uid)?, listed)
     };
-    if !cached.is_empty() {
+    if !cached.is_empty() && cached.len() >= listed {
         log::info!(
             "fetch_outgoing_attachments: account={} folder={} uid={} -> {} attachment(s) (cached)",
             account_id,
@@ -697,6 +703,36 @@ pub async fn fetch_outgoing_attachments(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Gmail strips `data:` pictures, so a saved draft carries them as parts,
+    /// next to an attached image that stays a file.
+    #[test]
+    fn a_draft_carries_body_pictures_as_parts() {
+        let email: smtp::OutgoingEmail = serde_json::from_value(serde_json::json!({
+            "from_email": "me@example.com", "from_name": null,
+            "to": [{ "name": null, "email": "friend@example.com" }], "cc": [], "bcc": [],
+            "subject": "Pictures",
+            "html_body": "<p>See <img src=\"data:image/png;base64,iVBORw0KGgo=\"></p>",
+            "attachments": [{ "filename": "a.png", "content_type": "image/png", "data_base64": "iVBORw0KGgo=" }]
+        })).unwrap();
+        let from = db::identities::SendAsAddress {
+            account_id: "acct".into(),
+            email: "me@example.com".into(),
+            display_name: None,
+            signature_html: None,
+            is_primary: true,
+            identity_id: None,
+            from_sent: false,
+        };
+        let raw = build_draft_raw(&from, &email, "id@cxmail.app", "d1").unwrap();
+        assert!(raw.contains("multipart/related") && raw.contains("cid:") && !raw.contains("data:image"));
+        let files: Vec<_> = crate::email::parser::extract_all_attachments(raw.as_bytes())
+            .into_iter().filter(|a| !a.3).map(|a| a.0).collect();
+        assert_eq!(files, ["a.png"]);
+        let (_, wire) = smtp::build_outgoing_wire_message(&email, None).unwrap();
+        let wire = String::from_utf8(wire).unwrap();
+        assert!(wire.contains("multipart/related") && !wire.contains("data:image"));
+    }
 
     /// The draft path used to hardcode the account's own address, so an alias
     /// draft came back From the primary. The resolved send-as is what must

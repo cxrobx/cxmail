@@ -146,11 +146,17 @@ describe("openDraftForEdit is idempotent", () => {
     expect(fetchAttachments).toHaveBeenCalledWith(A, "Drafts", 619);
     expect(windows()[0].props.defaultAttachments).toEqual(bytes);
 
+    // A row stored when every image was marked inline: still a file.
+    fetchBody.mockResolvedValue(draft({ attachments: [{ ...pdf, filename: "a.png", content_type: "image/png", is_inline: true }] }));
+    await openDraftForEdit(A, "Drafts", 621);
+    expect(fetchAttachments).toHaveBeenCalledTimes(2);
+    expect(windows()[1].props.defaultAttachments).toEqual(bytes);
+
     fetchAttachments.mockClear();
     fetchBody.mockResolvedValue(draft({ attachments: [{ ...pdf, is_inline: true, content_id: "img1" }] }));
     await openDraftForEdit(A, "Drafts", 620);
     expect(fetchAttachments).not.toHaveBeenCalled();
-    expect(windows()[1].props.defaultAttachments).toEqual([]);
+    expect(windows()[2].props.defaultAttachments).toEqual([]);
   });
 
   // Gotcha #75: what loaded was one draft, and its number is another's now.

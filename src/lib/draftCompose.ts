@@ -121,9 +121,11 @@ export function openDraftForEdit(accountId: string, folder: string, uid: number)
 }
 
 export async function draftFiles(detail: MessageDetail, accountId: string, folder: string, uid: number) {
-  const count = detail.attachments?.filter(a => !a.is_inline).length ?? 0;
+  // Same rule as the attachment list. An image without a content_id is a file, even
+  // on a row stored when every image was marked inline.
+  const count = detail.attachments?.filter(a => !(a.is_inline && a.content_id)).length ?? 0;
   if (!count) return [];
   const files = await api.compose.fetchOutgoingAttachments(accountId,folder,uid);
-  if (files.length !== count) throw new Error("Some draft attachments are unavailable.");
+  if (files.length < count) throw new Error("Some draft attachments are unavailable.");
   return files;
 }
