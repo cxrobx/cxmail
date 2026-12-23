@@ -34,37 +34,70 @@ COMPACT_SKIPS = [
     CAMPAIGNS + '/testCampaignsSplitInOpenDuoWindow',
     CAMPAIGNS + '/testDeleteInOpenDuoWindowClearsDetail',
 ]
-# Everything except the last batch. Never mix -only-testing with -skip-testing in one
-# batch: -only-testing wins, so a class listed here must have no COMPACT_SKIPS tests. Test seconds are from the 2026-12-22 run.
-COMPACT = [
-    ('proposals', ['CXMailUITests/SendProposalsUITests']),  # 412s, one test is 322s
-    ('campaigns', [CAMPAIGNS + '/' + name for name in (  # 420s
-        'testStoppedAndCompletedAreSeparateSections', 'testStartDateHoldsAnApprovedCampaignUntilCleared',
-        'testOpenFromMailboxReviewSamplesAndApprove', 'testCampaignStepOpensItsFullMessage',
-        'testDeleteNeverSentDraftReturnsToList', 'testSettingsSwitchesAndPostalAddress')]),
-    ('drafts', [UI + name for name in (  # 326s
-        'testPastedPhotoGoesWithEmailAndChat', 'testCompactSendToolbarScheduleAndCancel',
-        'testDraftAttachmentPreviewAndExpiredReview', 'testSaveFollowsANewerRevisionAndKeepsPhotos',
-        'testComposeReviewAndExplicitSend', 'testPastePhotoIntoSavedDraft',
-        'testInboxReaderReplyRecovery', 'testComposerProtectsUnsavedEditsWhenNewerRevisionArrives',
-        'testComposerShowsSignatureBelowWritingArea', 'testEditSavedDraftFromReview',
-        'testSendRefusesStaleDraftAndRefreshesToNewVersion', 'testEditFormattedDraftKeepsFormatting',
-        'testMissingDraftRefreshesListAndOpensCurrentDraft', 'testStaleDraftCannotSendOrBlindlyRetry')]),
-    ('mailbox', [UI + name for name in (  # 356s
-        'testThemeChoiceRepaintsCanvasAndPersists', 'testOfflineAndEmptyStates', 'testNeedsFeedback',
-        'testAccountTabRenamePersistsAndCanBeReset', 'testInboxContextMenuNotifyMeToggles',
-        'testSmartNotificationSettingsStayInsideFixture', 'testTrustedSenderImagesAndAuthenticationDetails',
-        'testAppearanceSelectionPersistsAcrossRelaunch', 'testOutreachAccountsStayInAClosedFolderUntilOpened',
-        'testChatContextPickerKeepsConversationAndDraft', 'testSearchAndAccountSelection',
-        'testSingleTapBlankRowAreaOpensWhileReadAcknowledgementIsPending', 'testChatMarkdownAndComposer',
-        'testInboxContextMenuOpensT3WithOptionalMessage')] + [
-        CAMPAIGNS + '/testChangedCampaignReloadsInsteadOfResendingStaleFingerprints',
-        CAMPAIGNS + '/testStopNeedsDestructiveConfirmation']),
-]  # the rest: 428s, including unit tests
-WIDE = [('links', [  # 353s, the rest 369s
-    DRAFT_LINKS, CAMPAIGNS + '/testCampaignsSplitInOpenDuoWindow',
-    CAMPAIGNS + '/testDeleteInOpenDuoWindowClearsDetail', UI + 'testExactOpenDuoViewport'])]
-LONG_SECONDS = 480
+TARGET_SECONDS = 150
+LONG_SECONDS = 180
+
+
+def timings(profile):
+    # Successful Dec 22 runs, with newer measurements taking precedence.
+    return json.loads(Path(__file__).with_name('simulator_timings.json').read_text())[profile]
+
+
+def estimate(name, history):
+    # A class selector stays intact to keep automatically covering new methods.
+    return sum(t for key, t in history.items() if key == name or key.startswith(name + '/')) or 25
+
+
+def groups(names, history):
+    """Keep related tests together. Never split one XCTest or a whole-class allowlist entry."""
+    # On the headless iPad the docking and search cases sometimes spend
+    # minutes waiting for animation notifications. Let other tests finish first.
+    outliers = [UI + 'testSearchKeyboardInActualWideWindow', UI + 'testDockChatResizeAndPopOut']
+    batches = []
+    elapsed = 0
+    for name in names:
+        if name in outliers:
+            continue
+        seconds = estimate(name, history)
+        if not batches or elapsed + seconds > TARGET_SECONDS:
+            batches.append([])
+            elapsed = 0
+        batches[-1].append(name)
+        elapsed += seconds
+    # A separate start for a handful of seconds usually costs more than the tests.
+    if len(batches) > 1 and elapsed < 30 and elapsed + sum(
+            estimate(n, history) for n in batches[-2]) <= LONG_SECONDS:
+        tail = batches.pop()
+        batches[-1].extend(tail)
+    yield from batches
+    for name in outliers:
+        if name in names:
+            yield [name]
+
+
+def timed_plan(profile):
+    history = timings(profile)
+    if profile == 'wide':
+        # A class on the allowlist must remain a class. A fixed method list
+        # would silently omit future additions to that class.
+        allowed = wide_allowlist()
+        items = sorted(allowed, key=lambda n: (n.count('/'), n))
+        return [('wide-%02d' % i, only(batch))
+                for i, batch in enumerate(groups(items, history), 1)]
+    proposals = 'CXMailUITests/SendProposalsUITests'
+    items = [n for n in sorted(history) if n not in COMPACT_SKIPS and not n.startswith(proposals + '/')]
+    items.sort(key=lambda n: not n.startswith(CAMPAIGNS + '/'))
+    batches = list(groups(items, history))
+    # Unit tests, future tests and the final group run via one catch-all.
+    # Never mix -only-testing and -skip-testing in the same command.
+    plan = [('proposals', only([proposals]))]
+    taken = [proposals]
+    for i, batch in enumerate(batches[:-1]):
+        plan.append(('campaigns' if i == 0 else 'compact-%02d' % (i+1), only(batch)))
+        taken.extend(batch)
+    return plan + [('rest', skip(COMPACT_SKIPS + taken))]
+
+
 # Code a quick check must not cover on its own. A new file counts too if it does any of SENSITIVE.
 # In display code only the lines around a server call count.
 SENSITIVE_FILES = re.compile(r'(APIClient|AgentMode|ChatStore|Composer|Campaign|SendProposal|ScheduledSends|Mail(Store|Cache)|Models|Draft|'
@@ -89,19 +122,12 @@ def plan(profile, unsplit=False):
     if profile == 'compact':
         if unsplit:
             return [('all', skip(COMPACT_SKIPS))]
-        taken = [name for _, names in COMPACT for name in names]
-        return [(batch, only(names)) for batch, names in COMPACT] + [
-            ('rest', skip(COMPACT_SKIPS + taken))]
+        return timed_plan(profile)
     if profile != 'wide':
         raise SystemExit('Unknown profile: ' + profile)
-    allowed = wide_allowlist()
     if unsplit:
-        return [('all', only(allowed))]
-    # A name dropped from the allowlist also leaves its batch.
-    batches = [(batch, [name for name in names if name in allowed]) for batch, names in WIDE]
-    taken = {name for _, names in batches for name in names}
-    batches.append(('rest', [name for name in allowed if name not in taken]))
-    return [(batch, only(names)) for batch, names in batches if names]
+        return [('all', only(wide_allowlist()))]
+    return timed_plan(profile)
 
 
 def quick_plan(profile, wanted):
@@ -170,7 +196,7 @@ def check(log, offset, name, filters):
             missing = True
             print('  {} did not run. Check for a rename, removal or interrupted batch.'.format(wanted))
     if name != 'all' and seconds > LONG_SECONDS:
-        print('  warning: {} is over {}s; move tests to another batch in scripts/simulator_batches.py'.format(
+        print('  warning: {} is over {}s; check scripts/simulator_timings.json and any indivisible selections'.format(
             name, LONG_SECONDS))
     return int(missing and name != 'all')
 

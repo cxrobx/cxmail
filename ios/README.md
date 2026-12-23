@@ -228,13 +228,19 @@ if code that sends mail, signs in or stores data differs from every version the 
 suites have passed on this Mac. Run the first form before installing then. The files
 are listed in `SENSITIVE_FILES` in `scripts/simulator_batches.py`.
 
-Each suite is built once, then tested in batches of about 5 to 8 minutes. Every
+On the mini, running `bash scripts/verify.sh` without arguments selects the shared
+Duo and wide iPad with `cx-sim-pool`. Passing explicit IDs keeps those devices.
+Each suite is built once. The planner targets 150 seconds of tests per batch
+using recorded XCTest times. Startup, queueing and individual long tests can
+extend a turn. A wide whole-class selector stays together to include new methods.
+The wide keyboard search and docking tests run separately at the end because
+XCTest sometimes waits several minutes for animation notifications. Each
 batch queues again in the xcodebuild guard, so other work can use the simulator
 slot in between. With an empty queue, the mini can reuse a simulator the previous
 batch started. A profile still gets one log and one merged result bundle. New
 compact tests run automatically. Add new wide tests to
-`simulator-policy.json`. When a batch is reported as too long, move tests in
-`scripts/simulator_batches.py`. Set `CXMAIL_UNSPLIT=1` to run each suite in one go.
+`simulator-policy.json`. When a batch is reported as too long, refresh its measured seconds in
+`scripts/simulator_timings.json`. Set `CXMAIL_UNSPLIT=1` to run each suite in one go.
 Test the script itself with `/usr/bin/python3 -m unittest discover -s scripts/tests`.
 
 The compact suite covers reading rendered HTML, reply recovery after relaunch,

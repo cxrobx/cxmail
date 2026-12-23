@@ -107,9 +107,36 @@ class PlanTests(unittest.TestCase):
 
     def test_listed_names_exist(self):
         names = catalog()
-        listed = b.COMPACT_SKIPS + [n for _, group in b.COMPACT + b.WIDE for n in group] + b.wide_allowlist()
+        listed = b.COMPACT_SKIPS + list(b.timings("compact")) + b.wide_allowlist()
         for item in listed:
             self.assertTrue(any((n + '/').startswith(item + '/') for n in names), item)
+
+    def test_timed_selections_are_bounded(self):
+        for profile in ('compact', 'wide'):
+            history = b.timings(profile)
+            for label, filters in b.plan(profile):
+                seconds = sum(t for n, t in history.items() if selects(filters, n))
+                if seconds > b.LONG_SECONDS:
+                    self.assertEqual(filters, ['-only-testing:' + b.DRAFT_LINKS])
+                self.assertGreater(seconds, 0, label)
+
+    def test_slots_default_to_shared_devices_only_when_unspecified(self):
+        shell = (SCRIPTS/'verify.sh').read_text().split('/usr/bin/python3 scripts/simulator_policy.py')[0]
+        shell = shell.replace('cd "$(dirname "$0")/.."', ':')
+        with tempfile.TemporaryDirectory() as folder:
+            pool = Path(folder)/'cx-sim-pool'
+            pool.write_text('#!/bin/sh\n[ "$*" = "duo wide" ] || exit 1\necho selected-duo selected-wide\n')
+            pool.chmod(0o700)
+            env = dict(os.environ, PATH=folder+':'+os.environ['PATH'])
+            for args, expected in [([], 'selected-duo selected-wide'), (['phone', 'pad'], 'phone pad')]:
+                done = subprocess.run(['/bin/bash', '-s', '--', *args], env=env, text=True, capture_output=True,
+                                      input=shell+'\necho "$COMPACT $WIDE"\n', timeout=10)
+                self.assertEqual(done.returncode, 0, done.stderr)
+                self.assertEqual(done.stdout.strip(), expected)
+
+    def test_slow_docking_case_gets_its_own_final_turn(self):
+        self.assertEqual(b.plan('wide')[-2][1], b.only([UI + 'testSearchKeyboardInActualWideWindow']))
+        self.assertEqual(b.plan('wide')[-1][1], b.only([UI + 'testDockChatResizeAndPopOut']))
 
     def test_wide_batches_pass_the_guard_policy(self):
         pad = 'CCCCCCCC-1111-2222-3333-444444444444'
@@ -205,11 +232,12 @@ class MatrixTests(unittest.TestCase):
         done = self.run_matrix()
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         split = self.results()
+        compact, wide = (len(b.plan(profile)) for profile in ('compact', 'wide'))
         self.assertEqual([c[1] for c in self.calls],
-                         ['build-for-testing'] + ['test-without-building'] * 5 +
-                         ['build-for-testing'] + ['test-without-building'] * 2)
+                         ['build-for-testing'] + ['test-without-building'] * compact +
+                         ['build-for-testing'] + ['test-without-building'] * wide)
         self.assertEqual([c[3] for c in self.calls if c[1] == 'test-without-building'],
-                         ['1', '1', '1', '1', '0', '1', '0'])
+                         ['1'] * (compact-1) + ['0'] + ['1'] * (wide-1) + ['0'])
         self.assertEqual(len(list((self.root/'out').glob('*.xcresult'))), 2)
         logs = {p.name.split('-')[0]: p.read_text().count('Test Case') for p in (self.root/'out').glob('*.log')}
         self.assertEqual(logs, {k: len(v) for k, v in split.items()})
@@ -247,7 +275,7 @@ class MatrixTests(unittest.TestCase):
         done = self.run_matrix(STUB_MODE='fail:proposals')
         self.assertEqual(done.returncode, 1)
         self.assertIn('compact FAILED in: proposals', done.stdout)
-        self.assertEqual([c[0] for c in self.calls], ['compact'] * 6)
+        self.assertEqual([c[0] for c in self.calls], ['compact'] * (1 + len(b.plan('compact'))))
         self.assertEqual(list(self.results()), ['compact'])
 
     def test_guard_stop_and_empty_batch_stop_the_run(self):
@@ -275,7 +303,7 @@ class MatrixTests(unittest.TestCase):
     def test_failed_merge_keeps_every_batch(self):
         done = self.run_matrix(STUB_MERGE_FAILS='1')
         self.assertEqual(done.returncode, 0)
-        self.assertEqual(len(list((self.root/'out').glob('*.xcresult'))), 7)
+        self.assertEqual(len(list((self.root/'out').glob('*.xcresult'))), sum(len(b.plan(p)) for p in ('compact', 'wide')))
         self.assertIn('could not merge', done.stdout)
 
 

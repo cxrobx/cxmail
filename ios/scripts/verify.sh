@@ -5,6 +5,13 @@
 # install. Run the full suites straight after. It refuses unverified sending, sign-in or storage code.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+# Use the mini's verified shared pair when the caller did not request specific
+# devices. Explicit IDs are always respected. No device is created or erased.
+if [ "$#" -eq 0 ] && command -v cx-sim-pool >/dev/null 2>&1; then
+  POOL=$(cx-sim-pool duo wide)
+  read -r COMPACT WIDE <<< "$POOL"
+  set -- "$COMPACT" "$WIDE"
+fi
 COMPACT=${1:?Usage: bash scripts/verify.sh compact-simulator-udid wide-ipad-simulator-udid}
 WIDE=${2:?Pass an iPad simulator for the exact open-Duo viewport}
 /usr/bin/python3 scripts/simulator_policy.py simulator-policy.json "compact=$COMPACT" "wide=$WIDE"
