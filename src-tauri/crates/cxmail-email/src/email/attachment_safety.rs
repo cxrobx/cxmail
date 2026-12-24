@@ -98,7 +98,9 @@ pub fn sniff(bytes: &[u8]) -> &'static str {
 
 fn zip_entry_names(bytes: &[u8]) -> Option<Vec<String>> {
     let zip = zip::ZipArchive::new(Cursor::new(bytes)).ok()?;
-    Some(zip.file_names().take(5000).map(str::to_string).collect())
+    // Bytes that aren't UTF-8 are read as CP437, which has a character for every
+    // byte, so no name is lost here (`a_zip_entry_with_a_broken_name_still_counts`).
+    Some(zip.file_names().take(5000).filter_map(|n| n.ok().map(|n| n.into_owned())).collect())
 }
 
 fn zip_kind(bytes: &[u8]) -> &'static str {
@@ -371,6 +373,18 @@ mod tests {
             "docx-with-macros"
         );
         assert_eq!(sniff(b"plain words"), "text");
+    }
+
+    /// The zip library can report a name as an error, and those are skipped. A
+    /// sender must not be able to hide the entry that marks a file as risky that way.
+    #[test]
+    fn a_zip_entry_with_a_broken_name_still_counts() {
+        let mut z = zip_with(&[("word/document.xml", b"<x/>"), ("word/évbaProject.bin", b"x")]);
+        let accent = "é".as_bytes();
+        while let Some(at) = z.windows(2).position(|w| w == accent) {
+            z[at..at + 2].copy_from_slice(&[0xFF, 0xFF]);
+        }
+        assert_eq!(sniff(&z), "docx-with-macros");
     }
 
     #[test]

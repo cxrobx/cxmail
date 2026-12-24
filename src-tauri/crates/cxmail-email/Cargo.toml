@@ -39,11 +39,15 @@ mail-parser = "0.9"
 ammonia = "4"
 
 # SMTP
-mail-send = "0.4"
+# No `dkim`: we send plain messages, and it pulls in mail-auth, whose old
+# hickory, zip and rustls-webpki copies carry known flaws.
+mail-send = { version = "0.4", default-features = false, features = ["builder", "cram-md5", "digest-md5", "ring", "tls12"] }
 mail-builder = "0.3"
 
 # OAuth2 + HTTP
-oauth2 = "4"
+# Builds the sign-in link only; tokens go through our own reqwest. Its default
+# client is reqwest 0.11 on a rustls-webpki with known flaws.
+oauth2 = { version = "4", default-features = false }
 reqwest = { version = "0.12", features = ["json", "rustls-tls", "stream"], default-features = false }
 
 futures = "0.3"
@@ -57,8 +61,8 @@ sha2 = "0.10"
 # rustls, so this adds no new code to the build.
 ring = "0.17"
 libc = "0.2"
-zip = { version = "2", default-features = false, features = ["deflate"] }
-hickory-resolver = { version = "0.25.2", default-features = false, features = ["tokio", "system-config"] }
+zip = { version = "9.0.5", default-features = false, features = ["deflate"] }
+hickory-resolver = { version = "0.26.2", default-features = false, features = ["tokio", "system-config"] }
 
 [dev-dependencies]
 dirs = { workspace = true }

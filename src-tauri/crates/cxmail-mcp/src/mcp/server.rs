@@ -12,7 +12,7 @@ use crate::email::body_fetch::{At, MailAction};
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{
-    CallToolResult, Content, InitializeRequestParams, InitializeResult, ServerCapabilities,
+    CallToolResult, ContentBlock, InitializeRequestParams, InitializeResult, ServerCapabilities,
     ServerInfo,
 };
 use rmcp::service::RequestContext;
@@ -2453,7 +2453,7 @@ fn code_search_results(
     code: &str,
     params: &SearchEmailsParams,
     skipped_note: Option<&str>,
-) -> Result<Option<Vec<Content>>, McpError> {
+) -> Result<Option<Vec<ContentBlock>>, McpError> {
     use db::short_ids::Resolution;
     let copies = match db::short_ids::resolve(conn, code, None)
         .map_err(|e| McpError::internal_error(format!("{e}"), None))?
@@ -2506,13 +2506,13 @@ fn code_search_results(
         .collect();
     let rows: Vec<_> = copies.iter().map(|c| (c.account_id.clone(), c.folder.clone(), c.uid)).collect();
     let note = skipped_note.map(|n| format!("\n{n}")).unwrap_or_default();
-    let mut content = vec![Content::text(format!("{}{note}", lines.join("\n")))];
+    let mut content = vec![ContentBlock::text(format!("{}{note}", lines.join("\n")))];
     content.extend(search_links_note(conn, &rows));
     Ok(Some(content))
 }
 
 /// The server-authored links note `search_emails` adds after its listing.
-fn search_links_note(conn: &rusqlite::Connection, rows: &[(String, String, u32)]) -> Option<Content> {
+fn search_links_note(conn: &rusqlite::Connection, rows: &[(String, String, u32)]) -> Option<ContentBlock> {
     let lines = super::message_links::links_for_rows(conn, rows);
     super::message_links::listing_note("Links to these messages", None, lines)
         .map(super::untrusted::server_note)
@@ -2564,7 +2564,7 @@ fn campaign_handoff<'a>(
     ids: impl IntoIterator<Item = &'a str>,
     base: Option<&str>,
 ) -> CallToolResult {
-    let mut content = vec![Content::text(json)];
+    let mut content = vec![ContentBlock::text(json)];
     let host = base.and_then(phone_link_host);
     let mut lines = Vec::new();
     for id in ids {
@@ -3786,7 +3786,7 @@ impl CxMailMcp {
         // and return the whole mailbox in date order (BUG-04).
         let query = params.query.trim();
         if query.is_empty() {
-            return Ok(CallToolResult::success(vec![Content::text(
+            return Ok(CallToolResult::success(vec![ContentBlock::text(
                 "No results found. (empty search query)".to_string(),
             )]));
         }
@@ -3861,7 +3861,7 @@ impl CxMailMcp {
                         .iter()
                         .map(|r| (r.account_id.clone(), r.folder_name.clone(), r.uid))
                         .collect();
-                    let mut content = vec![Content::text(with_note(text))];
+                    let mut content = vec![ContentBlock::text(with_note(text))];
                     content.extend(search_links_note(&conn, &rows));
                     return Ok(CallToolResult::success(content));
                 }
@@ -3967,7 +3967,7 @@ impl CxMailMcp {
         } else {
             results.join("\n")
         };
-        let mut content = vec![Content::text(with_note(text))];
+        let mut content = vec![ContentBlock::text(with_note(text))];
         content.extend(search_links_note(&conn, &rows));
         Ok(CallToolResult::success(content))
     }
@@ -4001,7 +4001,7 @@ impl CxMailMcp {
         let payload = project_repo_payload(resolved.as_ref(), is_dir, has_claude_md);
         let text = serde_json::to_string_pretty(&payload)
             .map_err(|e| McpError::internal_error(format!("serialize: {}", e), None))?;
-        Ok(CallToolResult::success(vec![Content::text(text)]))
+        Ok(CallToolResult::success(vec![ContentBlock::text(text)]))
     }
 
     #[tool(
@@ -4112,7 +4112,7 @@ impl CxMailMcp {
             let risk = risk_note(&self.db_path, &params.account_id, &params.folder, params.uid, None).await;
             let mut content = vec![
                 super::untrusted::server_note(risk),
-                Content::text(format!("{}{}", header, text)),
+                ContentBlock::text(format!("{}{}", header, text)),
             ];
             content.extend(links_note(db_message_id.as_deref()));
             return Ok(CallToolResult::success(content));
@@ -4147,7 +4147,7 @@ impl CxMailMcp {
         );
         let mut content = vec![
             super::untrusted::server_note(risk),
-            Content::text(format!("{}{}", header, text)),
+            ContentBlock::text(format!("{}{}", header, text)),
         ];
         content.extend(links);
         Ok(CallToolResult::success(content))
@@ -4236,7 +4236,7 @@ impl CxMailMcp {
         let mut content = vec![
             super::untrusted::server_note(format!("{}{note}{}", risk_context::policy(&causes),
                 if unchecked > 0 { format!("\n{unchecked} not checked. Read the full message before acting.") } else { String::new() })),
-            Content::text(if text.is_empty() {
+            ContentBlock::text(if text.is_empty() {
                 "No messages in thread.".to_string()
             } else {
                 text
@@ -4347,7 +4347,7 @@ impl CxMailMcp {
                 params.folder, params.uid, source, body
             )
         };
-        Ok(CallToolResult::success(vec![Content::text(text)]))
+        Ok(CallToolResult::success(vec![ContentBlock::text(text)]))
     }
 
     #[tool(
@@ -4384,14 +4384,14 @@ impl CxMailMcp {
         };
 
         if html.trim().is_empty() {
-            return Ok(CallToolResult::success(vec![Content::text(format!(
+            return Ok(CallToolResult::success(vec![ContentBlock::text(format!(
                 "(no HTML body stored for Folder: {} UID: {} — it may be plain-text-only)",
                 params.folder, params.uid
             ))]));
         }
 
         let risk = risk_note(&self.db_path, &params.account_id, &params.folder, params.uid, None).await;
-        Ok(CallToolResult::success(vec![super::untrusted::server_note(risk), Content::text(format!(
+        Ok(CallToolResult::success(vec![super::untrusted::server_note(risk), ContentBlock::text(format!(
             "Raw stored HTML for Folder: {} UID: {} — structural inspection only, NOT a rendered preview:\n\n{}",
             params.folder,
             params.uid,
@@ -4433,7 +4433,7 @@ impl CxMailMcp {
             }
         }
 
-        Ok(CallToolResult::success(vec![Content::text(
+        Ok(CallToolResult::success(vec![ContentBlock::text(
             lines.join("\n"),
         )]))
     }
@@ -4508,7 +4508,7 @@ impl CxMailMcp {
             .collect::<Vec<_>>()
             .join("\n");
 
-        Ok(CallToolResult::success(vec![Content::text(text)]))
+        Ok(CallToolResult::success(vec![ContentBlock::text(text)]))
     }
 
     #[tool(
@@ -4546,7 +4546,7 @@ impl CxMailMcp {
 
         let text = serde_json::to_string_pretty(&out)
             .map_err(|e| McpError::internal_error(format!("serialize: {}", e), None))?;
-        Ok(CallToolResult::success(vec![Content::text(text)]))
+        Ok(CallToolResult::success(vec![ContentBlock::text(text)]))
     }
 
     #[tool(
@@ -4597,7 +4597,7 @@ impl CxMailMcp {
         } else {
             format!("Rule id={id} was already pinned for {target}:\n  • {rule}\n\nNothing changed — no duplicate created.")
         };
-        Ok(CallToolResult::success(vec![Content::text(text)]))
+        Ok(CallToolResult::success(vec![ContentBlock::text(text)]))
     }
 
     #[tool(
@@ -4645,7 +4645,7 @@ impl CxMailMcp {
         });
         let text = serde_json::to_string_pretty(&payload)
             .map_err(|e| McpError::internal_error(format!("serialize: {}", e), None))?;
-        Ok(CallToolResult::success(vec![Content::text(text)]))
+        Ok(CallToolResult::success(vec![ContentBlock::text(text)]))
     }
 
     #[tool(
@@ -4672,7 +4672,7 @@ impl CxMailMcp {
         db::voice_pinned_rules::delete(&conn, params.id)
             .map_err(|e| McpError::internal_error(format!("{}", e), None))?;
 
-        Ok(CallToolResult::success(vec![Content::text(format!(
+        Ok(CallToolResult::success(vec![ContentBlock::text(format!(
             "Deleted pinned rule id={} ({} scope{}):\n  • {}",
             existing.id,
             existing.scope.as_str(),
@@ -4879,7 +4879,7 @@ impl CxMailMcp {
         });
         let text = serde_json::to_string_pretty(&payload)
             .map_err(|e| McpError::internal_error(format!("serialize: {}", e), None))?;
-        Ok(CallToolResult::success(vec![Content::text(text)]))
+        Ok(CallToolResult::success(vec![ContentBlock::text(text)]))
     }
 
     #[tool(
@@ -4928,7 +4928,7 @@ impl CxMailMcp {
                     });
                     let text = serde_json::to_string_pretty(&payload)
                         .map_err(|e| McpError::internal_error(format!("serialize: {}", e), None))?;
-                    return Ok(CallToolResult::success(vec![Content::text(text)]));
+                    return Ok(CallToolResult::success(vec![ContentBlock::text(text)]));
                 }
             }
         }
@@ -5004,7 +5004,7 @@ impl CxMailMcp {
         });
         let text = serde_json::to_string_pretty(&payload)
             .map_err(|e| McpError::internal_error(format!("serialize: {}", e), None))?;
-        Ok(CallToolResult::success(vec![Content::text(text)]))
+        Ok(CallToolResult::success(vec![ContentBlock::text(text)]))
     }
 
     // ─── Confirm tier ──────────────────────────────────────────
@@ -5363,7 +5363,7 @@ impl CxMailMcp {
         } else {
             format!(" with {} attachments", attachments_count)
         };
-        Ok(CallToolResult::success(vec![Content::text(format!(
+        Ok(CallToolResult::success(vec![ContentBlock::text(format!(
             "Draft saved to {} (UID {}) for {}{} — draft_id {} (address later edits by draft_id; the UID changes on every save){}{}{}{}{}{}{}{}{}",
             drafts_folder, uid, account.email, suffix, draft_id, quote_note, layout_note,
             dash_note, weekday_note, pinned_note, writer_note, from_note, sig_note,
@@ -6008,7 +6008,7 @@ impl CxMailMcp {
         } else {
             String::new()
         };
-        Ok(CallToolResult::success(vec![Content::text(format!(
+        Ok(CallToolResult::success(vec![ContentBlock::text(format!(
             "Draft UID {} replaced with UID {} in {} for {}{} — draft_id {}{}{}{}{}{}{}{}{}{}{}{}{}",
             target_uid,
             new_uid,
@@ -6114,7 +6114,7 @@ impl CxMailMcp {
                 // app cannot take focus on its own under macOS's cooperative
                 // activation — LaunchServices can, so ask it to.
                 activate_app(None).await;
-                Ok(CallToolResult::success(vec![Content::text(format!(
+                Ok(CallToolResult::success(vec![ContentBlock::text(format!(
                     "Opened the draft (UID {uid} in {folder}) in CXMail's compose window and brought CXMail to the front. Link for the user: {link}"
                 ))]))
             }
@@ -6122,7 +6122,7 @@ impl CxMailMcp {
                 // Not running: the deep link launches it, and the app reads the
                 // launch URL on start-up (AppLayout's cold-start getCurrent()).
                 if activate_app(Some(&link)).await {
-                    Ok(CallToolResult::success(vec![Content::text(format!(
+                    Ok(CallToolResult::success(vec![ContentBlock::text(format!(
                         "CXMail was not running — launched it with {link}; the draft opens in compose once the app has started (a few seconds)."
                     ))]))
                 } else {
@@ -6180,7 +6180,7 @@ impl CxMailMcp {
                 .as_deref()
                 .map(|l| format!(" Link for the user: {l}"))
                 .unwrap_or_default();
-            Ok(CallToolResult::success(vec![Content::text(format!(
+            Ok(CallToolResult::success(vec![ContentBlock::text(format!(
                 "{how} (UID {} in {}).{link}",
                 params.uid, params.folder
             ))]))
@@ -6237,7 +6237,7 @@ impl CxMailMcp {
         )
         .await;
 
-        Ok(CallToolResult::success(vec![Content::text(if done {
+        Ok(CallToolResult::success(vec![ContentBlock::text(if done {
             format!("Moved UID {} from {} to {}", params.uid, params.from_folder, params.to_folder)
         } else {
             already_left(&params.from_folder, params.uid)
@@ -6276,7 +6276,7 @@ impl CxMailMcp {
         )
         .await;
 
-        Ok(CallToolResult::success(vec![Content::text(if done {
+        Ok(CallToolResult::success(vec![ContentBlock::text(if done {
             format!("Archived UID {} from {}", params.uid, params.folder)
         } else {
             already_left(&params.folder, params.uid)
@@ -6318,7 +6318,7 @@ impl CxMailMcp {
         )
         .await;
 
-        Ok(CallToolResult::success(vec![Content::text(if done {
+        Ok(CallToolResult::success(vec![ContentBlock::text(if done {
             format!("Set {} on UID {}", params.flag, params.uid)
         } else {
             already_left(&params.folder, params.uid)
@@ -6358,14 +6358,14 @@ impl CxMailMcp {
         if let Some(enabled) = params.enabled {
             db::accounts::set_track_opens_enabled(&conn, &account.id, enabled)
                 .map_err(|e| McpError::internal_error(format!("DB error: {}", e), None))?;
-            Ok(CallToolResult::success(vec![Content::text(format!(
+            Ok(CallToolResult::success(vec![ContentBlock::text(format!(
                 "Open tracking {} for {} ({})",
                 if enabled { "ENABLED" } else { "DISABLED" },
                 account.email,
                 account.id
             ))]))
         } else {
-            Ok(CallToolResult::success(vec![Content::text(format!(
+            Ok(CallToolResult::success(vec![ContentBlock::text(format!(
                 "Open tracking is {} for {} ({})",
                 if account.track_opens_enabled { "ENABLED" } else { "DISABLED" },
                 account.email,
@@ -6394,7 +6394,7 @@ impl CxMailMcp {
         .map_err(|e| McpError::internal_error(format!("Calendar query failed: {e}"), None))?;
         let text = serde_json::to_string_pretty(&events)
             .map_err(|e| McpError::internal_error(format!("Serialization failed: {e}"), None))?;
-        Ok(CallToolResult::success(vec![Content::text(text)]))
+        Ok(CallToolResult::success(vec![ContentBlock::text(text)]))
     }
 
     #[tool(
@@ -6600,7 +6600,7 @@ impl CxMailMcp {
             "pending_notify": !attendees.is_empty(),
             "attendees_notified": false
         });
-        Ok(CallToolResult::success(vec![Content::text(
+        Ok(CallToolResult::success(vec![ContentBlock::text(
             serde_json::to_string_pretty(&output).unwrap_or_else(|_| output.to_string()),
         )]))
     }
@@ -6771,7 +6771,7 @@ impl CxMailMcp {
             .with_tool("update_calendar_event"),
         )
         .await;
-        Ok(CallToolResult::success(vec![Content::text(format!(
+        Ok(CallToolResult::success(vec![ContentBlock::text(format!(
             "{}{}",
             serde_json::to_string_pretty(&serde_json::json!({
                 "event_id": row.id,
@@ -6885,7 +6885,7 @@ impl CxMailMcp {
         )
         .await;
 
-        Ok(CallToolResult::success(vec![Content::text(
+        Ok(CallToolResult::success(vec![ContentBlock::text(
             serde_json::to_string_pretty(&serde_json::json!({
                 "event_id": row.id,
                 "status": "approval_pending",
@@ -6950,7 +6950,7 @@ impl CxMailMcp {
             "next_step": "Nothing is scheduled yet. Give the user the approve_link (or tell them to open CXMail → Scheduled → Awaiting approval, or CXMail Remote) to review every recipient and approve. You cannot approve it.",
         }))
         .map_err(|e| McpError::internal_error(format!("Serialize failed: {e}"), None))?;
-        Ok(CallToolResult::success(vec![Content::text(json)]))
+        Ok(CallToolResult::success(vec![ContentBlock::text(json)]))
     }
 
     #[tool(
@@ -6971,7 +6971,7 @@ impl CxMailMcp {
             "scheduled": false,
         }))
         .map_err(|e| McpError::internal_error(format!("Serialize failed: {e}"), None))?;
-        Ok(CallToolResult::success(vec![Content::text(json)]))
+        Ok(CallToolResult::success(vec![ContentBlock::text(json)]))
     }
 
     #[tool(
@@ -7061,7 +7061,7 @@ impl CxMailMcp {
         } else {
             "Moved to trash"
         };
-        Ok(CallToolResult::success(vec![Content::text(if done {
+        Ok(CallToolResult::success(vec![ContentBlock::text(if done {
             format!("{} UID {} from {}", action, params.uid, params.folder)
         } else {
             already_left(&params.folder, params.uid)
@@ -7083,7 +7083,7 @@ impl CxMailMcp {
             ));
         }
         if params.uids.is_empty() {
-            return Ok(CallToolResult::success(vec![Content::text(
+            return Ok(CallToolResult::success(vec![ContentBlock::text(
                 "No UIDs provided",
             )]));
         }
@@ -7143,7 +7143,7 @@ impl CxMailMcp {
                 removed.problems.join("\n  ")
             ));
         }
-        Ok(CallToolResult::success(vec![Content::text(msg)]))
+        Ok(CallToolResult::success(vec![ContentBlock::text(msg)]))
     }
 
     #[tool(
@@ -7160,7 +7160,7 @@ impl CxMailMcp {
                 .map_err(|e| McpError::internal_error(format!("DB error: {}", e), None))?;
 
         if atts.is_empty() {
-            return Ok(CallToolResult::success(vec![Content::text(
+            return Ok(CallToolResult::success(vec![ContentBlock::text(
                 "No attachments recorded in cache. If you expect attachments, call read_email for this message first (it populates the cache via IMAP), then retry list_attachments.".to_string(),
             )]));
         }
@@ -7202,7 +7202,7 @@ impl CxMailMcp {
         );
         Ok(CallToolResult::success(vec![
             super::untrusted::server_note(note),
-            Content::text(lines.join("\n")),
+            ContentBlock::text(lines.join("\n")),
         ]))
     }
 
@@ -7262,7 +7262,7 @@ impl CxMailMcp {
         }
         super::untrusted::quarantine(&target_path);
 
-        Ok(CallToolResult::success(vec![Content::text(format!(
+        Ok(CallToolResult::success(vec![ContentBlock::text(format!(
             "Saved {} bytes to {}",
             data.len(),
             target_path.display()
@@ -7306,7 +7306,7 @@ impl CxMailMcp {
         if !summary {
             return Ok(CallToolResult::success(vec![
                 super::untrusted::server_note(note),
-                Content::text(text),
+                ContentBlock::text(text),
             ]));
         }
 
@@ -7334,7 +7334,7 @@ impl CxMailMcp {
         note.push_str("\nMode: summary by CXMail's AI provider (no tools); the raw text was not returned.");
         Ok(CallToolResult::success(vec![
             super::untrusted::server_note(note),
-            Content::text(summary_text),
+            ContentBlock::text(summary_text),
         ]))
     }
 
@@ -7350,7 +7350,7 @@ impl CxMailMcp {
             .map_err(|e| McpError::internal_error(format!("DB error: {}", e), None))?;
         let json = serde_json::to_string_pretty(&groups)
             .map_err(|e| McpError::internal_error(format!("Serialize failed: {}", e), None))?;
-        Ok(CallToolResult::success(vec![Content::text(json)]))
+        Ok(CallToolResult::success(vec![ContentBlock::text(json)]))
     }
 
     #[tool(
@@ -7384,7 +7384,7 @@ impl CxMailMcp {
         // inbox. No specific message, so account_id/folder/uid are placeholders.
         notify(&Envelope::new("email-mutated", "", "", 0).with_tool("create_group")).await;
 
-        Ok(CallToolResult::success(vec![Content::text(format!(
+        Ok(CallToolResult::success(vec![ContentBlock::text(format!(
             "Created group id={} name={:?} ({} rules, {} accounts)",
             id,
             params.name,
@@ -7419,7 +7419,7 @@ impl CxMailMcp {
 
         notify(&Envelope::new("email-mutated", "", "", 0).with_tool("update_group")).await;
 
-        Ok(CallToolResult::success(vec![Content::text(format!(
+        Ok(CallToolResult::success(vec![ContentBlock::text(format!(
             "Updated group id={} ({} rules, {} accounts)",
             params.id,
             rules.len(),
@@ -7453,7 +7453,7 @@ impl CxMailMcp {
 
         notify(&Envelope::new("email-mutated", "", "", 0).with_tool("delete_group")).await;
 
-        Ok(CallToolResult::success(vec![Content::text(format!(
+        Ok(CallToolResult::success(vec![ContentBlock::text(format!(
             "Deleted group id={}",
             params.id
         ))]))
@@ -7471,7 +7471,7 @@ impl CxMailMcp {
             .map_err(|e| McpError::internal_error(format!("DB error: {}", e), None))?;
 
         if nudges.is_empty() {
-            return Ok(CallToolResult::success(vec![Content::text(
+            return Ok(CallToolResult::success(vec![ContentBlock::text(
                 "No stalled conversations. (Nudges only cover people who have replied to you \
                  before, threads 3–30 days old, and threads with a message in the inbox.)"
                     .to_string(),
@@ -7480,7 +7480,7 @@ impl CxMailMcp {
 
         let json = serde_json::to_string_pretty(&nudges)
             .map_err(|e| McpError::internal_error(format!("Serialize failed: {}", e), None))?;
-        Ok(CallToolResult::success(vec![Content::text(json)]))
+        Ok(CallToolResult::success(vec![ContentBlock::text(json)]))
     }
 
     #[tool(
@@ -7494,7 +7494,7 @@ impl CxMailMcp {
         let conn = self.open_db()?;
         db::nudges::dismiss(&conn, &params.account_id, &params.thread_key, &params.kind)
             .map_err(|e| McpError::invalid_params(format!("{}", e), None))?;
-        Ok(CallToolResult::success(vec![Content::text(format!(
+        Ok(CallToolResult::success(vec![ContentBlock::text(format!(
             "Dismissed the \"{}\" nudge for thread {}.",
             params.kind, params.thread_key
         ))]))
@@ -7535,7 +7535,7 @@ impl CxMailMcp {
 
         let json = serde_json::to_string_pretty(&annotated)
             .map_err(|e| McpError::internal_error(format!("Serialize failed: {}", e), None))?;
-        Ok(CallToolResult::success(vec![Content::text(json)]))
+        Ok(CallToolResult::success(vec![ContentBlock::text(json)]))
     }
 
     #[tool(
@@ -7580,7 +7580,7 @@ impl CxMailMcp {
 
         notify(&Envelope::new("email-mutated", "", "", 0).with_tool("create_mail_rule")).await;
 
-        Ok(CallToolResult::success(vec![Content::text(format!(
+        Ok(CallToolResult::success(vec![ContentBlock::text(format!(
             "Created mail rule id={} name={:?} ({}, {} conditions, {} actions, active={}).\n\
              Applies to mail synced from now on; existing messages are unaffected. \
              Use preview_mail_rule to see what it would match today, then \
@@ -7649,7 +7649,7 @@ impl CxMailMcp {
 
         notify(&Envelope::new("email-mutated", "", "", 0).with_tool("update_mail_rule")).await;
 
-        Ok(CallToolResult::success(vec![Content::text(format!(
+        Ok(CallToolResult::success(vec![ContentBlock::text(format!(
             "Updated mail rule id={} name={:?} ({}, {} conditions, {} actions, active={}).",
             params.id,
             rule.name,
@@ -7696,7 +7696,7 @@ impl CxMailMcp {
 
         notify(&Envelope::new("email-mutated", "", "", 0).with_tool("delete_mail_rule")).await;
 
-        Ok(CallToolResult::success(vec![Content::text(format!(
+        Ok(CallToolResult::success(vec![ContentBlock::text(format!(
             "Deleted mail rule id={} name={:?}. Messages already classified by it are unchanged.",
             params.id, name
         ))]))
@@ -7830,7 +7830,7 @@ impl CxMailMcp {
 
         let json = serde_json::to_string_pretty(&out)
             .map_err(|e| McpError::internal_error(format!("Serialize failed: {}", e), None))?;
-        Ok(CallToolResult::success(vec![Content::text(json)]))
+        Ok(CallToolResult::success(vec![ContentBlock::text(json)]))
     }
 
     #[tool(
@@ -8254,7 +8254,7 @@ impl CxMailMcp {
 
         let json = serde_json::to_string_pretty(&out)
             .map_err(|e| McpError::internal_error(format!("Serialize failed: {}", e), None))?;
-        Ok(CallToolResult::success(vec![Content::text(json)]))
+        Ok(CallToolResult::success(vec![ContentBlock::text(json)]))
     }
 
     // ── Campaigns ──
@@ -8294,7 +8294,7 @@ impl CxMailMcp {
 
         let json = serde_json::to_string_pretty(&change)
             .map_err(|e| McpError::internal_error(format!("Serialize failed: {e}"), None))?;
-        Ok(CallToolResult::success(vec![Content::text(json)]))
+        Ok(CallToolResult::success(vec![ContentBlock::text(json)]))
     }
 
     #[tool(
@@ -8324,7 +8324,7 @@ impl CxMailMcp {
             "postal_address": current,
         }))
         .map_err(|e| McpError::internal_error(format!("Serialize failed: {e}"), None))?;
-        Ok(CallToolResult::success(vec![Content::text(json)]))
+        Ok(CallToolResult::success(vec![ContentBlock::text(json)]))
     }
 
     #[tool(
@@ -8610,7 +8610,7 @@ impl CxMailMcp {
         let out = serde_json::json!({ "deleted": deleted });
         let json = serde_json::to_string_pretty(&out)
             .map_err(|e| McpError::internal_error(format!("Serialize failed: {}", e), None))?;
-        Ok(CallToolResult::success(vec![Content::text(json)]))
+        Ok(CallToolResult::success(vec![ContentBlock::text(json)]))
     }
 
     #[tool(
@@ -8634,7 +8634,7 @@ impl CxMailMcp {
 
         let json = serde_json::to_string_pretty(&entry)
             .map_err(|e| McpError::internal_error(format!("Serialize failed: {}", e), None))?;
-        Ok(CallToolResult::success(vec![Content::text(json)]))
+        Ok(CallToolResult::success(vec![ContentBlock::text(json)]))
     }
 
     // ─── Agent Mode ────────────────────────────────────────────
@@ -8657,7 +8657,7 @@ impl CxMailMcp {
         .map_err(|e| McpError::internal_error(e, None))?;
         let json = serde_json::to_string_pretty(&status)
             .map_err(|e| McpError::internal_error(format!("Serialize failed: {}", e), None))?;
-        Ok(CallToolResult::success(vec![Content::text(json)]))
+        Ok(CallToolResult::success(vec![ContentBlock::text(json)]))
     }
 
     #[tool(
@@ -8681,7 +8681,7 @@ impl CxMailMcp {
         });
         let json = serde_json::to_string_pretty(&payload)
             .map_err(|e| McpError::internal_error(format!("Serialize failed: {}", e), None))?;
-        Ok(CallToolResult::success(vec![Content::text(json)]))
+        Ok(CallToolResult::success(vec![ContentBlock::text(json)]))
     }
 
     #[tool(
@@ -8722,7 +8722,7 @@ impl CxMailMcp {
         });
         let json = serde_json::to_string_pretty(&payload)
             .map_err(|e| McpError::internal_error(format!("Serialize failed: {}", e), None))?;
-        Ok(CallToolResult::success(vec![Content::text(json)]))
+        Ok(CallToolResult::success(vec![ContentBlock::text(json)]))
     }
 
     #[tool(
@@ -8753,7 +8753,7 @@ impl CxMailMcp {
         .map_err(|e| McpError::invalid_params(e, None))?;
         let json = serde_json::to_string_pretty(&saved)
             .map_err(|e| McpError::internal_error(format!("Serialize failed: {}", e), None))?;
-        Ok(CallToolResult::success(vec![Content::text(json)]))
+        Ok(CallToolResult::success(vec![ContentBlock::text(json)]))
     }
 }
 

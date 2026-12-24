@@ -24,6 +24,7 @@
 //! spoofable without DNSSEC.
 
 use crate::email::providers;
+use hickory_resolver::proto::rr::RData;
 use serde::Serialize;
 
 /// The vendored ISPDB, as `&[(domain, xml)]` sorted by domain.
@@ -315,7 +316,7 @@ async fn fetch_isp_hosted(domain: &str, email: &str) -> Option<DiscoveredConfig>
 
 fn resolver() -> Option<hickory_resolver::TokioResolver> {
     hickory_resolver::TokioResolver::builder_tokio()
-        .map(|b| b.build())
+        .and_then(|b| b.build())
         .map_err(|e| log::warn!("autoconfig: DNS resolver unavailable: {e}"))
         .ok()
 }
@@ -339,16 +340,17 @@ async fn lookup_srv(domain: &str) -> Option<DiscoveredConfig> {
             .ok()?;
         // Lowest priority value wins, per RFC 2782.
         let mut best: Option<(u16, String, u16)> = None;
-        for srv in lookup.iter() {
-            if srv.target().is_root() {
+        for record in lookup.answers() {
+            let RData::SRV(srv) = &record.data else { continue }; // a CNAME on the way
+            if srv.target.is_root() {
                 continue; // "." = service not provided
             }
-            let host = srv.target().to_string().trim_end_matches('.').to_ascii_lowercase();
-            if host.is_empty() || srv.port() == 0 {
+            let host = srv.target.to_string().trim_end_matches('.').to_ascii_lowercase();
+            if host.is_empty() || srv.port == 0 {
                 continue;
             }
-            if best.as_ref().is_none_or(|(p, _, _)| srv.priority() < *p) {
-                best = Some((srv.priority(), host, srv.port()));
+            if best.as_ref().is_none_or(|(p, _, _)| srv.priority < *p) {
+                best = Some((srv.priority, host, srv.port));
             }
         }
         best.map(|(_, h, p)| (h, p))
@@ -410,12 +412,14 @@ async fn lookup_via_mx(domain: &str, email: &str) -> Option<DiscoveredConfig> {
         .ok()?;
 
     let mut hosts: Vec<(u16, String)> = lookup
+        .answers()
         .iter()
-        .map(|mx| {
-            (
-                mx.preference(),
-                mx.exchange().to_string().trim_end_matches('.').to_ascii_lowercase(),
-            )
+        .filter_map(|record| match &record.data {
+            RData::MX(mx) => Some((
+                mx.preference,
+                mx.exchange.to_string().trim_end_matches('.').to_ascii_lowercase(),
+            )),
+            _ => None,
         })
         .filter(|(_, h)| !h.is_empty())
         .collect();

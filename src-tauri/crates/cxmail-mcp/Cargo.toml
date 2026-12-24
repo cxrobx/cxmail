@@ -21,7 +21,7 @@ cxmail-core = { path = "../cxmail-core" }
 cxmail-db = { path = "../cxmail-db" }
 cxmail-email = { path = "../cxmail-email" }
 
-rmcp = { version = "1", features = ["server", "macros", "transport-io"] }
+rmcp = { version = "2", features = ["server", "macros", "transport-io"] }
 schemars = "1"
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -46,4 +46,4 @@ anyhow = "1"
 
 [dev-dependencies]
 # Builds DOCX fixtures for the read_attachment_text tests.
-zip = { version = "2", default-features = false, features = ["deflate"] }
+zip = { version = "9.0.5", default-features = false, features = ["deflate"] }
