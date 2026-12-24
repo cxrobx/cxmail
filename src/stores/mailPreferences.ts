@@ -3,6 +3,8 @@ import { persist } from "zustand/middleware";
 import { useMailStore } from "./mailStore";
 import { useAccountStore } from "./accountStore";
 import { useUIStore } from "./uiStore";
+import { getFolderDisplayName } from "@/lib/folderNames";
+import type { Account, Folder } from "@/types/email";
 
 type Mail = ReturnType<typeof useMailStore.getState>;
 type Target =
@@ -18,6 +20,51 @@ type Target =
     };
 export type Pin = Target & { label: string };
 export const pinKey = ({ label: _, ...target }: Pin) => JSON.stringify(target);
+
+// Build pins only here: `pinKey` reads the fields in the order they are written,
+// so a pin with its fields swapped would not match the one already saved.
+export const folderPin = (
+  account: Pick<Account, "id" | "display_name" | "email">,
+  folder: Pick<Folder, "name" | "display_name">,
+): Pin => {
+  const name = account.display_name || account.email;
+  return {
+    kind: "folder",
+    folder: folder.name,
+    account: account.id,
+    label:
+      folder.name === "INBOX"
+        ? name
+        : `${name} · ${getFolderDisplayName(folder)}`,
+  };
+};
+export const groupPin = (group: { id: number; name: string }): Pin => ({
+  kind: "group",
+  group: group.id,
+  label: group.name,
+});
+export const accountsPin = (name: string): Pin => ({
+  kind: "accounts",
+  name,
+  label: name,
+});
+export const viewPin = (view: {
+  view: NonNullable<Mail["specialView"]>;
+  label: string;
+}): Pin => ({ kind: "view", view: view.view, label: view.label });
+export const searchPin = (
+  query: string,
+  state: Pick<Mail, "searchScopeIds" | "selectedAccountGroup">,
+): Pin => {
+  const ids = state.searchScopeIds ? [...state.searchScopeIds].sort() : null;
+  return {
+    kind: "search",
+    query,
+    accounts: ids,
+    group: ids && ids.length > 1 ? state.selectedAccountGroup : null,
+    label: query,
+  };
+};
 
 interface Preferences {
   inboxTabs: "groups" | "accounts";

@@ -11,6 +11,9 @@ import AccountBadge from "@/components/accounts/AccountBadge";
 import FolderTree from "@/components/mail/FolderTree";
 import InboxGroupEditor from "@/components/mail/InboxGroupEditor";
 import ClaudeRepoSettings from "@/components/mail/ClaudeRepoSettings";
+import { PinContextMenu, PinMenuItem } from "@/components/shared/PinMenu";
+import { accountsPin, folderPin, groupPin, viewPin } from "@/stores/mailPreferences";
+import { applyCorrections } from "@/lib/queuePreferences";
 import { cn } from "@/lib/utils";
 import { isFailing } from "@/lib/syncHealth";
 import {
@@ -108,17 +111,22 @@ export default function Sidebar() {
       const request = ++generation;
       api.needsYou.list()
         .then((rows) => { if (request === generation) {
-          setNeedsYouCount(rows.filter(r => r.lane === "needs_response").length);
-          setWaitingCount(rows.filter(r => r.lane === "waiting").length);
+          // The same corrections the Needs You list applies, so the number
+          // here is the number of rows it opens on.
+          const current = applyCorrections(rows);
+          setNeedsYouCount(current.filter(r => (r.lane ?? "needs_response") === "needs_response").length);
+          setWaitingCount(current.filter(r => r.lane === "waiting").length);
         } })
         .catch(() => {});
     };
     refresh();
     window.addEventListener("cxmail:needs-you-changed", refresh);
+    window.addEventListener("cxmail:queue-preferences", refresh);
     window.addEventListener("cxmail:refresh-messages", refresh);
     return () => {
       generation++;
       window.removeEventListener("cxmail:needs-you-changed", refresh);
+      window.removeEventListener("cxmail:queue-preferences", refresh);
       window.removeEventListener("cxmail:refresh-messages", refresh);
     };
   }, []);
@@ -402,7 +410,13 @@ export default function Sidebar() {
     }
     const close = () => setAccountContextMenu(null);
     window.addEventListener("click", close);
-    return () => window.removeEventListener("click", close);
+    // Capture, so a right-click on another row closes this menu before that
+    // row opens its own.
+    window.addEventListener("contextmenu", close, true);
+    return () => {
+      window.removeEventListener("click", close);
+      window.removeEventListener("contextmenu", close, true);
+    };
   }, [accountContextMenu]);
 
   // Focus group name input
@@ -544,9 +558,31 @@ export default function Sidebar() {
   return (
     <div className="flex h-full flex-col bg-sidebar">
       <div className="h-2 shrink-0" />
-      {/* Unified Inbox */}
+      {/* What needs an answer, then all the mail */}
       {accounts.length > 0 && (
         <div className="px-2 pb-1">
+          <button
+            onClick={() => setSpecialView("needs_you")}
+            className={cn(
+              "sidebar-item mb-1 flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm transition-colors",
+              specialView === "needs_you" ? "bg-accent/15" : "hover:bg-surface"
+            )}
+          >
+            <ListChecks className={cn("h-4 w-4 shrink-0", needsYouCount > 0 || specialView === "needs_you" ? "text-accent" : "text-content-secondary")} />
+            <span className="min-w-0 flex-1">
+              <span className={cn("block font-medium", specialView === "needs_you" ? "text-accent" : "text-content")}>Needs You</span>
+              {waitingCount > 0 && (
+                <span className="block truncate text-[11px] text-content-muted">
+                  Waiting for {waitingCount} {waitingCount === 1 ? "reply" : "replies"}
+                </span>
+              )}
+            </span>
+            {needsYouCount > 0 && (
+              <span className="shrink-0 rounded-full bg-accent px-2 py-0.5 text-[11px] font-semibold tabular-nums leading-4 text-white">
+                {needsYouCount}
+              </span>
+            )}
+          </button>
           <button
             onClick={setUnifiedInbox}
             className={cn(
@@ -573,20 +609,6 @@ export default function Sidebar() {
                 <span className="text-xs font-medium text-content-secondary">{totalUnread}</span>
               ) : null;
             })()}
-          </button>
-          <button
-            onClick={() => setSpecialView("needs_you")}
-            className={cn(
-              "sidebar-item flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm transition-colors",
-              specialView === "needs_you"
-                ? "bg-accent/15 text-accent"
-                : "text-content-secondary hover:bg-surface"
-            )}
-          >
-            <ListChecks className="h-4 w-4 shrink-0" />
-            <span className="flex-1">Needs You</span>
-            {waitingCount > 0 && <span title="Waiting for a reply" className="text-[11px] text-content-muted">{waitingCount} waiting</span>}
-            {needsYouCount > 0 && <span className="text-xs font-medium text-content-secondary">{needsYouCount}</span>}
           </button>
         </div>
       )}
@@ -684,51 +706,57 @@ export default function Sidebar() {
               {accountGroups.map((groupName) => {
                 const groupAccounts = groupedAccountsMap.get(groupName) || [];
                 const isGroupCollapsed = !expandedAccountFolders.includes(groupName);
-                // The folder's list excludes hidden members, so its count must too.
+                // The folder's list is its members' inboxes without the hidden
+                // ones, so its count is too. Adding up every mail folder would
+                // count the same email again in All Mail, plus Spam and Drafts.
                 const groupUnread = groupAccounts
                   .filter((a) => !a.hidden_from_aggregates)
                   .reduce((sum, a) => {
                     const folders = foldersByAccount[a.id] || [];
-                    return sum + folders.reduce((s, f) => s + f.unread_count, 0);
+                    return sum + folders
+                      .filter((f) => f.folder_type === "inbox")
+                      .reduce((s, f) => s + f.unread_count, 0);
                   }, 0);
 
                 const isGroupActive = selectedAccountGroup === groupName;
 
                 return (
                   <div key={`group-${groupName}`} className="mt-1">
-                    <div
-                      className={cn(
-                        "flex w-full items-center gap-1.5 px-3 py-1.5 transition-colors",
-                        isGroupActive ? "bg-accent/15" : "hover:bg-surface"
-                      )}
-                    >
-                      <span
-                        onClick={(e) => { e.stopPropagation(); toggleGroupCollapse(groupName); }}
-                        className="cursor-pointer rounded p-0.5 hover:bg-elevated"
-                      >
-                        <ChevronRight
-                          className={cn(
-                            "h-3 w-3 shrink-0 text-content-muted transition-transform duration-150",
-                            !isGroupCollapsed && "rotate-90"
-                          )}
-                        />
-                      </span>
-                      <button
-                        onClick={() => setAccountGroupInbox(groupName)}
-                        className="flex flex-1 items-center gap-1.5 text-left"
-                      >
-                        <FolderOpen className={cn("h-3.5 w-3.5 shrink-0", isGroupActive ? "text-accent" : "text-content-muted")} />
-                        <span className={cn(
-                          "flex-1 text-xs font-semibold uppercase tracking-wider",
-                          isGroupActive ? "text-accent" : "text-content-muted"
-                        )}>
-                          {groupName}
-                        </span>
-                        {groupUnread > 0 && (
-                          <span className="text-xs font-medium text-content-secondary">{groupUnread}</span>
+                    <PinContextMenu pin={accountsPin(groupName)}>
+                      <div
+                        className={cn(
+                          "flex w-full items-center gap-1.5 px-3 py-1.5 transition-colors",
+                          isGroupActive ? "bg-accent/15" : "hover:bg-surface"
                         )}
-                      </button>
-                    </div>
+                      >
+                        <span
+                          onClick={(e) => { e.stopPropagation(); toggleGroupCollapse(groupName); }}
+                          className="cursor-pointer rounded p-0.5 hover:bg-elevated"
+                        >
+                          <ChevronRight
+                            className={cn(
+                              "h-3 w-3 shrink-0 text-content-muted transition-transform duration-150",
+                              !isGroupCollapsed && "rotate-90"
+                            )}
+                          />
+                        </span>
+                        <button
+                          onClick={() => setAccountGroupInbox(groupName)}
+                          className="flex flex-1 items-center gap-1.5 text-left"
+                        >
+                          <FolderOpen className={cn("h-3.5 w-3.5 shrink-0", isGroupActive ? "text-accent" : "text-content-muted")} />
+                          <span className={cn(
+                            "flex-1 text-xs font-semibold uppercase tracking-wider",
+                            isGroupActive ? "text-accent" : "text-content-muted"
+                          )}>
+                            {groupName}
+                          </span>
+                          {groupUnread > 0 && (
+                            <span className="text-xs font-medium text-content-secondary">{groupUnread}</span>
+                          )}
+                        </button>
+                      </div>
+                    </PinContextMenu>
                     {!isGroupCollapsed && (
                       <div>
                         {groupAccounts.map((account) =>
@@ -761,25 +789,26 @@ export default function Sidebar() {
             {inboxGroups.map((group) => {
               const Icon = GROUP_ICONS[group.icon] || Folder;
               return (
-                <button
-                  key={group.id}
-                  onClick={() => setSelectedGroup(group.id)}
-                  onDoubleClick={() => setEditingGroup(group.id)}
-                  className={cn(
-                    "sidebar-item flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm transition-colors",
-                    selectedGroupId === group.id
-                      ? "bg-accent/15 text-accent"
-                      : "text-content-secondary hover:bg-surface"
-                  )}
-                >
-                  <Icon className="h-4 w-4 shrink-0" style={{ color: group.color }} />
-                  <span className="flex-1 truncate">{group.name}</span>
-                  {group.unread_count > 0 && (
-                    <span className="text-xs font-medium text-content-secondary">
-                      {group.unread_count}
-                    </span>
-                  )}
-                </button>
+                <PinContextMenu key={group.id} pin={groupPin(group)}>
+                  <button
+                    onClick={() => setSelectedGroup(group.id)}
+                    onDoubleClick={() => setEditingGroup(group.id)}
+                    className={cn(
+                      "sidebar-item flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm transition-colors",
+                      selectedGroupId === group.id
+                        ? "bg-accent/15 text-accent"
+                        : "text-content-secondary hover:bg-surface"
+                    )}
+                  >
+                    <Icon className="h-4 w-4 shrink-0" style={{ color: group.color }} />
+                    <span className="flex-1 truncate">{group.name}</span>
+                    {group.unread_count > 0 && (
+                      <span className="text-xs font-medium text-content-secondary">
+                        {group.unread_count}
+                      </span>
+                    )}
+                  </button>
+                </PinContextMenu>
               );
             })}
           </div>
@@ -787,92 +816,102 @@ export default function Sidebar() {
 
         {/* Virtual folders */}
         <div className="mt-1 border-t border-border px-2 pt-2 pb-2 space-y-0.5">
-          <button
-            onClick={() => setSpecialView("snoozed")}
-            className={cn(
-              "sidebar-item flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm transition-colors",
-              specialView === "snoozed"
-                ? "bg-accent/15 text-accent"
-                : "text-content-secondary hover:bg-surface"
-            )}
-          >
-            <Clock className="h-4 w-4 shrink-0" />
-            <span className="flex-1">Snoozed</span>
-          </button>
-          <button
-            onClick={() => setSpecialView("scheduled")}
-            className={cn(
-              "sidebar-item flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm transition-colors",
-              specialView === "scheduled"
-                ? "bg-accent/15 text-accent"
-                : "text-content-secondary hover:bg-surface"
-            )}
-          >
-            <Send className="h-4 w-4 shrink-0" />
-            <span className="flex-1">Outbox</span>
-            {scheduledCount > 0 && (
-              <span className="ml-auto shrink-0 rounded-full bg-accent/20 px-1.5 py-0.5 text-[11px] font-medium leading-none text-accent">
-                {scheduledCount}
-              </span>
-            )}
-          </button>
-          <button
-            onClick={() => setSpecialView("followups")}
-            className={cn(
-              "sidebar-item flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm transition-colors",
-              specialView === "followups"
-                ? "bg-accent/15 text-accent"
-                : "text-content-secondary hover:bg-surface"
-            )}
-          >
-            <BellRing className="h-4 w-4 shrink-0" />
-            <span className="flex-1">Follow-ups</span>
-          </button>
-          <button
-            onClick={() => setSpecialView("calendar")}
-            className={cn(
-              "sidebar-item flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm transition-colors",
-              specialView === "calendar"
-                ? "bg-accent/15 text-accent"
-                : "text-content-secondary hover:bg-surface"
-            )}
-          >
-            <CalendarDays className="h-4 w-4 shrink-0" />
-            <span className="flex-1">Calendar</span>
-          </button>
-          <button
-            onClick={() => setSpecialView("campaigns")}
-            className={cn(
-              "sidebar-item flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm transition-colors",
-              specialView === "campaigns"
-                ? "bg-accent/15 text-accent"
-                : "text-content-secondary hover:bg-surface"
-            )}
-          >
-            <Megaphone className="h-4 w-4 shrink-0" />
-            <span className="flex-1">Campaigns</span>
-            {campaignSummary && campaignSummary.needs_approval > 0 ? (
-              <span
-                className="ml-auto shrink-0 rounded-full bg-warning/20 px-1.5 py-0.5 text-[11px] font-medium leading-none text-warning"
-                title="Campaigns waiting for approval"
-              >
-                {campaignSummary.needs_approval}
-              </span>
-            ) : campaignSummary && campaignSummary.paused_stop_rule > 0 ? (
-              <span
-                className="ml-auto inline-flex shrink-0 items-center gap-0.5 text-[11px] font-medium text-error"
-                title="Paused by stop rule"
-              >
-                <AlertTriangle className="h-3 w-3" />
-                {campaignSummary.paused_stop_rule}
-              </span>
-            ) : campaignSummary && campaignSummary.sending > 0 ? (
-              <span
-                className="ml-auto h-2 w-2 shrink-0 rounded-full bg-success"
-                title="Campaign sending"
-              />
-            ) : null}
-          </button>
+          <PinContextMenu pin={viewPin({ view: "snoozed", label: "Snoozed" })}>
+            <button
+              onClick={() => setSpecialView("snoozed")}
+              className={cn(
+                "sidebar-item flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm transition-colors",
+                specialView === "snoozed"
+                  ? "bg-accent/15 text-accent"
+                  : "text-content-secondary hover:bg-surface"
+              )}
+            >
+              <Clock className="h-4 w-4 shrink-0" />
+              <span className="flex-1">Snoozed</span>
+            </button>
+          </PinContextMenu>
+          <PinContextMenu pin={viewPin({ view: "scheduled", label: "Outbox" })}>
+            <button
+              onClick={() => setSpecialView("scheduled")}
+              className={cn(
+                "sidebar-item flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm transition-colors",
+                specialView === "scheduled"
+                  ? "bg-accent/15 text-accent"
+                  : "text-content-secondary hover:bg-surface"
+              )}
+            >
+              <Send className="h-4 w-4 shrink-0" />
+              <span className="flex-1">Outbox</span>
+              {scheduledCount > 0 && (
+                <span className="ml-auto shrink-0 rounded-full bg-accent/20 px-1.5 py-0.5 text-[11px] font-medium leading-none text-accent">
+                  {scheduledCount}
+                </span>
+              )}
+            </button>
+          </PinContextMenu>
+          <PinContextMenu pin={viewPin({ view: "followups", label: "Follow-ups" })}>
+            <button
+              onClick={() => setSpecialView("followups")}
+              className={cn(
+                "sidebar-item flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm transition-colors",
+                specialView === "followups"
+                  ? "bg-accent/15 text-accent"
+                  : "text-content-secondary hover:bg-surface"
+              )}
+            >
+              <BellRing className="h-4 w-4 shrink-0" />
+              <span className="flex-1">Follow-ups</span>
+            </button>
+          </PinContextMenu>
+          <PinContextMenu pin={viewPin({ view: "calendar", label: "Calendar" })}>
+            <button
+              onClick={() => setSpecialView("calendar")}
+              className={cn(
+                "sidebar-item flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm transition-colors",
+                specialView === "calendar"
+                  ? "bg-accent/15 text-accent"
+                  : "text-content-secondary hover:bg-surface"
+              )}
+            >
+              <CalendarDays className="h-4 w-4 shrink-0" />
+              <span className="flex-1">Calendar</span>
+            </button>
+          </PinContextMenu>
+          <PinContextMenu pin={viewPin({ view: "campaigns", label: "Campaigns" })}>
+            <button
+              onClick={() => setSpecialView("campaigns")}
+              className={cn(
+                "sidebar-item flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm transition-colors",
+                specialView === "campaigns"
+                  ? "bg-accent/15 text-accent"
+                  : "text-content-secondary hover:bg-surface"
+              )}
+            >
+              <Megaphone className="h-4 w-4 shrink-0" />
+              <span className="flex-1">Campaigns</span>
+              {campaignSummary && campaignSummary.needs_approval > 0 ? (
+                <span
+                  className="ml-auto shrink-0 rounded-full bg-warning/20 px-1.5 py-0.5 text-[11px] font-medium leading-none text-warning"
+                  title="Campaigns waiting for approval"
+                >
+                  {campaignSummary.needs_approval}
+                </span>
+              ) : campaignSummary && campaignSummary.paused_stop_rule > 0 ? (
+                <span
+                  className="ml-auto inline-flex shrink-0 items-center gap-0.5 text-[11px] font-medium text-error"
+                  title="Paused by stop rule"
+                >
+                  <AlertTriangle className="h-3 w-3" />
+                  {campaignSummary.paused_stop_rule}
+                </span>
+              ) : campaignSummary && campaignSummary.sending > 0 ? (
+                <span
+                  className="ml-auto h-2 w-2 shrink-0 rounded-full bg-success"
+                  title="Campaign sending"
+                />
+              ) : null}
+            </button>
+          </PinContextMenu>
         </div>
       </div>
 
@@ -904,6 +943,7 @@ export default function Sidebar() {
             const enabled = acct.notify_enabled;
             return (
               <>
+                <PinMenuItem pin={folderPin(acct, { name: "INBOX", display_name: null })} />
                 <button
                   onClick={() => handleToggleNotify(acct.id, !enabled)}
                   className="flex w-full items-center gap-2 px-3 py-1.5 text-sm text-content-secondary hover:bg-surface hover:text-content"

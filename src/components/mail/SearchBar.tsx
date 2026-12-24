@@ -1,4 +1,4 @@
-import { useMailPreferences } from "@/stores/mailPreferences";
+import { pinKey, searchPin, useMailPreferences } from "@/stores/mailPreferences";
 import AnswerEvidence from "./AnswerEvidence";
 import { useState, useCallback, useRef, useEffect, useMemo } from "react";
 import { api } from "@/lib/tauri";
@@ -8,7 +8,7 @@ import { useUIStore } from "@/stores/uiStore";
 import { filtersFromChips, runServerSearch, searchOperator, searchTokens } from "@/lib/searchFilters";
 import { searchScopeIds } from "@/lib/searchScope";
 import type { AppliedFilter, ContactResult, SearchResult, MailAnswer } from "@/types/email";
-import { X, Loader2, Sparkles, Clock, User, Search, Check, ChevronDown, SlidersHorizontal } from "lucide-react";
+import { X, Loader2, Sparkles, Clock, User, Search, Check, ChevronDown, SlidersHorizontal, Pin as PinIcon } from "lucide-react";
 
 /** Trailing `from:partial` / `to:partial` token, for contact autocomplete. */
 function trailingContactToken(input: string): { op: string; partial: string } | null {
@@ -280,6 +280,12 @@ export default function SearchBar() {
     if (replay) void commitSearch(replay);
   }, [contextKey, commitSearch]);
 
+  // Offered once a search has run, for that search and the accounts it covered.
+  const searchedIds = useMailStore((s) => s.searchScopeIds);
+  const savable = searchQuery ? searchPin(searchQuery, { searchScopeIds: searchedIds, selectedAccountGroup }) : null;
+  const savableKey = savable && pinKey(savable);
+  const isSaved = useMailPreferences((s) => s.pins.some((p) => pinKey(p) === savableKey));
+
   const pinnedSearch = useMailPreferences(s => s.pending);
   useEffect(() => {
     if (!pinnedSearch || useMailPreferences.getState().pending !== pinnedSearch) return;
@@ -450,6 +456,15 @@ export default function SearchBar() {
           <Sparkles className="h-3 w-3" aria-hidden="true" />
           {answerBusy ? "Thinking…" : "Ask Mail"}
         </button>
+        {savable && (
+          <button type="button" aria-pressed={isSaved}
+            aria-label={isSaved ? "Remove saved search" : "Save search"}
+            title={isSaved ? "Remove from Pinned" : "Save this search under Pinned"}
+            onClick={() => useMailPreferences.getState().toggle(savable)}
+            className="shrink-0 rounded p-1 text-content-secondary hover:bg-elevated aria-pressed:text-accent">
+            <PinIcon size={14} className={isSaved ? "fill-current" : ""} />
+          </button>
+        )}
         {query && (
           <button aria-label="Clear search" onClick={handleClear} className="text-content-muted hover:text-content">
             <X className="h-3.5 w-3.5" />

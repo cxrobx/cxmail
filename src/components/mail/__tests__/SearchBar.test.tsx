@@ -5,6 +5,7 @@ import SearchBar from '@/components/mail/SearchBar';
 import { useMailStore } from '@/stores/mailStore';
 import { useUIStore } from '@/stores/uiStore';
 import { useAccountStore } from '@/stores/accountStore';
+import { useMailPreferences } from '@/stores/mailPreferences';
 import { api } from '@/lib/tauri';
 import type { Account, SearchResult } from '@/types/email';
 
@@ -168,6 +169,22 @@ describe('SearchBar', () => {
     expect(state.selectedMessageAccountId).toBe('acc-1');
     expect(state.selectedMessageFolder).toBe('INBOX');
     expect(state.searchQuery).toBe('budg');
+  });
+
+  it('saves a search that has run, with the accounts it covered, and removes it again', async () => {
+    useMailPreferences.setState({ pins: [] });
+    render(<SearchBar />);
+    expect(screen.queryByRole('button', { name: 'Save search' })).toBeNull();
+
+    act(() => useMailStore.getState().setSearchResults('budget', [], null, { scopeIds: ['b', 'a'] }));
+    await userEvent.click(screen.getByRole('button', { name: 'Save search' }));
+    expect(useMailPreferences.getState().pins).toEqual([
+      { kind: 'search', query: 'budget', accounts: ['a', 'b'], group: null, label: 'budget' },
+    ]);
+
+    await userEvent.click(screen.getByRole('button', { name: 'Remove saved search' }));
+    expect(useMailPreferences.getState().pins).toEqual([]);
+    act(() => useMailStore.getState().clearSearch());
   });
 
   it('Enter without an active row commits via aiSearch and records a recent search', async () => {

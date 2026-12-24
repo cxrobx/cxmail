@@ -10,6 +10,7 @@ All notable changes to CXMail are documented here.
 - **Links can skip the browser on Mac.** A build signed with `scripts/sign-mac-links.sh` opens `https` draft and campaign links itself.
 
 ### Changed
+- **A calmer top of the sidebar on Mac.** Needs You comes first, with how many emails need you in a badge and how many replies you're waiting for underneath. "Pin current view" is gone: right-click an account, folder, group or view to pin it, and save a search with the pin in the search box. Existing pins stay.
 - **Open in Session starts with the short ID.** The prompt is a few lines instead of a page, and no longer repeats the sender's raw subject line to the agent.
 - **Emails start higher on iPhone.** The reader no longer spends its first line on the word "Message". The sender, with their initial, date and recipients, sits at the top in one row you can tap for details, and the subject is right above the email. Recipients are easier to read, and a failed domain check now says so in words. Needs iOS build 34.
 - **Agent Mode is locked down before it goes live.**
@@ -28,6 +29,7 @@ All notable changes to CXMail are documented here.
 - **Paper-toned light mode on iPhone.** The inbox, reader, chat and composer use a warm paper canvas (#F4F1EC) with lighter cards (#FAF8F4) instead of a near-white.
 
 ### Fixed
+- **Sidebar numbers match what they open.** An account folder counted the same email again in All Mail, plus Drafts and Spam; it now counts inboxes only. Needs You no longer counts items you dismissed or put off.
 - **Campaign links open on Mac.** `cxmail://campaigns/…` links did nothing: the app stayed in the background and nothing said why. They now open that campaign, ready to review if it needs approval. Any link CXMail can't open says so.
 - **A draft can't be approved with its old wording.** While prepared wording is waiting for a draft, the ordinary approval on Mac, iPhone and the web is blocked and says where to review the new text. Before, it showed the text being replaced and would have sent it.
 - **Pictures in the body of an email arrive.** A picture placed in the text, a signature logo or a picture in a quoted reply was sent in a form Gmail and Outlook remove, so the other person saw a broken image. They now travel as proper embedded pictures.

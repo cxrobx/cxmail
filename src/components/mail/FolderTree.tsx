@@ -4,6 +4,9 @@ import { useMailStore } from "@/stores/mailStore";
 import { api } from "@/lib/tauri";
 import { Inbox, Send, FileText, Trash2, AlertTriangle, Archive, Star, Folder, ChevronRight, Plus, Pencil } from "lucide-react";
 import { getFolderDisplayName, OLD_MAIL } from "@/lib/folderNames";
+import { PinMenuItem } from "@/components/shared/PinMenu";
+import { folderPin } from "@/stores/mailPreferences";
+import { useAccountStore } from "@/stores/accountStore";
 import type { Folder as FolderType } from "@/types/email";
 
 const FOLDER_ICONS: Record<string, typeof Inbox> = {
@@ -134,6 +137,7 @@ export default function FolderTree({ folders, accountId, accentColor }: FolderTr
   const createInputRef = useRef<HTMLInputElement>(null);
   const renameInputRef = useRef<HTMLInputElement>(null);
   const isThisAccount = selectedAccountId === accountId;
+  const account = useAccountStore((s) => s.accounts.find((a) => a.id === accountId));
 
   const toggleCollapse = useCallback((key: string) => {
     setCollapsed((prev) => {
@@ -160,7 +164,11 @@ export default function FolderTree({ folders, accountId, accentColor }: FolderTr
     if (!contextMenu) return;
     const close = () => setContextMenu(null);
     window.addEventListener("click", close);
-    return () => window.removeEventListener("click", close);
+    window.addEventListener("contextmenu", close, true);
+    return () => {
+      window.removeEventListener("click", close);
+      window.removeEventListener("contextmenu", close, true);
+    };
   }, [contextMenu]);
 
   const handleCreate = async () => {
@@ -240,7 +248,6 @@ export default function FolderTree({ folders, accountId, accentColor }: FolderTr
     const isCollapsed = collapsed.has(nodeKey);
     const folder = node.folder;
     const isSelected = folder && isThisAccount && selectedFolder === folder.name;
-    const isProtected = folder && folder.folder_type && PROTECTED_TYPES.has(folder.folder_type);
     const Icon = folder ? (FOLDER_ICONS[folder.folder_type || ""] || Folder) : Folder;
     const displayName = folder ? (depth > 0 ? getLeafName(folder) : getFolderDisplayName(folder)) : node.label;
     const isRenamingThis = folder && renaming === folder.name;
@@ -283,7 +290,7 @@ export default function FolderTree({ folders, accountId, accentColor }: FolderTr
             <button
               onClick={() => folder && setSelectedFolder(folder.name, accountId)}
               onContextMenu={(e) => {
-                if (folder && !isProtected) {
+                if (folder) {
                   e.preventDefault();
                   setContextMenu({ x: e.clientX, y: e.clientY, folder });
                 }
@@ -345,56 +352,63 @@ export default function FolderTree({ folders, accountId, accentColor }: FolderTr
           className="fixed z-50 min-w-[140px] rounded-md border border-border bg-elevated py-1 shadow-lg"
           style={{ left: contextMenu.x, top: contextMenu.y }}
         >
-          <button
-            onClick={() => {
-              if (contextMenu.folder) {
-                setCreating(contextMenu.folder.name);
-                setNewName("");
-                // Expand the parent so the input is visible
-                const delim = contextMenu.folder.delimiter || "/";
-                const parts = contextMenu.folder.name.split(delim);
-                // Ensure the parent node is expanded in our collapsed set
-                setCollapsed((prev) => {
-                  const next = new Set(prev);
-                  // Remove any collapsed state for paths leading to this folder
-                  let path = "";
-                  for (const part of parts) {
-                    path = path ? `${path}/${part}` : part;
-                    next.delete(path);
+          {account && <PinMenuItem pin={folderPin(account, contextMenu.folder)} />}
+          {/* The server's own folders can be pinned, not changed. */}
+          {!PROTECTED_TYPES.has(contextMenu.folder.folder_type || "") && (
+            <>
+              <div className="my-1 border-t border-border" />
+              <button
+                onClick={() => {
+                  if (contextMenu.folder) {
+                    setCreating(contextMenu.folder.name);
+                    setNewName("");
+                    // Expand the parent so the input is visible
+                    const delim = contextMenu.folder.delimiter || "/";
+                    const parts = contextMenu.folder.name.split(delim);
+                    // Ensure the parent node is expanded in our collapsed set
+                    setCollapsed((prev) => {
+                      const next = new Set(prev);
+                      // Remove any collapsed state for paths leading to this folder
+                      let path = "";
+                      for (const part of parts) {
+                        path = path ? `${path}/${part}` : part;
+                        next.delete(path);
+                      }
+                      return next;
+                    });
                   }
-                  return next;
-                });
-              }
-              setContextMenu(null);
-            }}
-            className="flex w-full items-center gap-2 px-3 py-1.5 text-sm text-content-secondary hover:bg-surface hover:text-content"
-          >
-            <Plus className="h-3.5 w-3.5" />
-            New subfolder
-          </button>
-          <button
-            onClick={() => {
-              if (contextMenu.folder) {
-                const delim = contextMenu.folder.delimiter || "/";
-                const parts = contextMenu.folder.name.split(delim);
-                setRenameName(parts[parts.length - 1]);
-                setRenaming(contextMenu.folder.name);
-              }
-              setContextMenu(null);
-            }}
-            className="flex w-full items-center gap-2 px-3 py-1.5 text-sm text-content-secondary hover:bg-surface hover:text-content"
-          >
-            <Pencil className="h-3.5 w-3.5" />
-            Rename
-          </button>
-          <div className="my-1 border-t border-border" />
-          <button
-            onClick={() => handleDelete(contextMenu.folder.name)}
-            className="flex w-full items-center gap-2 px-3 py-1.5 text-sm text-red-400 hover:bg-surface hover:text-red-300"
-          >
-            <Trash2 className="h-3.5 w-3.5" />
-            Delete
-          </button>
+                  setContextMenu(null);
+                }}
+                className="flex w-full items-center gap-2 px-3 py-1.5 text-sm text-content-secondary hover:bg-surface hover:text-content"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                New subfolder
+              </button>
+              <button
+                onClick={() => {
+                  if (contextMenu.folder) {
+                    const delim = contextMenu.folder.delimiter || "/";
+                    const parts = contextMenu.folder.name.split(delim);
+                    setRenameName(parts[parts.length - 1]);
+                    setRenaming(contextMenu.folder.name);
+                  }
+                  setContextMenu(null);
+                }}
+                className="flex w-full items-center gap-2 px-3 py-1.5 text-sm text-content-secondary hover:bg-surface hover:text-content"
+              >
+                <Pencil className="h-3.5 w-3.5" />
+                Rename
+              </button>
+              <div className="my-1 border-t border-border" />
+              <button
+                onClick={() => handleDelete(contextMenu.folder.name)}
+                className="flex w-full items-center gap-2 px-3 py-1.5 text-sm text-red-400 hover:bg-surface hover:text-red-300"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                Delete
+              </button>
+            </>
+          )}
         </div>
       )}
     </div>
