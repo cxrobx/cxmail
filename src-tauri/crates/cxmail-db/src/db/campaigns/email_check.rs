@@ -347,16 +347,16 @@ pub fn record(conn: &mut Connection, id: &str, verdicts: &[Verdict]) -> Result<u
 }
 
 /// Send one held email anyway. HUMAN-ONLY, bound to the words the person read.
-/// The campaign's own approval, limits and schedule still apply. `prepared` is
-/// the wording waiting for approval now, if any. Words from an older screen are
-/// refused even though their verdict is still on record.
+/// The campaign's own approval, limits and schedule still apply. `prepared` reads
+/// the wording waiting for approval, under the same lock as the release. Words
+/// from an older screen are refused even though their verdict is on record.
 pub fn allow(
     conn: &mut Connection,
     id: &str,
     recipient_id: i64,
     content_sha256: &str,
     surface: &str,
-    prepared: &[Email],
+    prepared: impl FnOnce(&Connection) -> Vec<Email>,
 ) -> Result<CampaignDetail, AppError> {
     if !is_human_actor(surface) {
         return Err(AppError::General(format!(
@@ -383,8 +383,16 @@ pub fn allow(
         params![recipient_id, id, sha],
         |r| r.get(0),
     )?;
-    if !current && !(checked && prepared.iter().any(is_it)) {
+    if !current && !checked {
         return Err(changed());
+    }
+    if !current && !prepared(&tx).iter().any(is_it) {
+        // Also while one of the campaign's emails is on its way out.
+        return Err(AppError::General(
+            "fingerprint_mismatch: this wording isn’t waiting for approval right now. \
+             Reload the campaign and try again."
+                .into(),
+        ));
     }
     tx.execute(
         "INSERT INTO campaign_email_checks(recipient_id,content_sha256,allowed_by,allowed_at)

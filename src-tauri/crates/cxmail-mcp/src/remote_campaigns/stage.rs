@@ -180,8 +180,9 @@ fn allow_from(
     content_sha256: &str,
     surface: &str,
 ) -> Result<CampaignDetail, AppError> {
-    let prepared = prepared_from(conn, dir, id);
-    email_check::allow(conn, id, recipient_id, content_sha256, surface, &prepared)
+    email_check::allow(conn, id, recipient_id, content_sha256, surface, |tx| {
+        prepared_from(tx, dir, id)
+    })
 }
 
 #[derive(Deserialize)]

@@ -4490,14 +4490,14 @@ mod tests {
         // Only a person, and only for the words on their screen.
         let (rid, sha) = (mail[0].recipient_id, mail[0].content_sha256.clone());
         for actor in ["mcp", "agent", "runner", ""] {
-            assert!(email_check::allow(&mut conn, &id, rid, &sha, actor, &[]).is_err(), "{actor}");
+            assert!(email_check::allow(&mut conn, &id, rid, &sha, actor, |_| Vec::new()).is_err(), "{actor}");
         }
         for wrong in ["", "x", &mail[2].content_sha256, &"0".repeat(64)] {
-            let e = email_check::allow(&mut conn, &id, rid, wrong, "desktop", &[]).unwrap_err();
+            let e = email_check::allow(&mut conn, &id, rid, wrong, "desktop", |_| Vec::new()).unwrap_err();
             assert!(e.to_string().contains("fingerprint_mismatch"), "{e}");
         }
         assert!(claim_next_send(&mut conn, later, offset).unwrap().0.is_none());
-        let after = email_check::allow(&mut conn, &id, rid, &sha, "remote", &[]).unwrap();
+        let after = email_check::allow(&mut conn, &id, rid, &sha, "remote", |_| Vec::new()).unwrap();
         assert_eq!(after.email_check.as_ref().unwrap().allowed, 1);
         assert_eq!((after.events[0].event_type.as_str(), after.events[0].actor.as_str()),
                    ("held_email_allowed", "remote"));
@@ -4595,7 +4595,7 @@ mod tests {
         let mut steps = sample_create("acc1").steps;
         steps[1].body_template = "Something else, {{first_name}}.".into();
         update_campaign(&conn, &id, UpdateCampaignInput { steps: Some(steps), ..Default::default() }, "mcp").unwrap();
-        let e = email_check::allow(&mut conn, &id, old.recipient_id, &old.content_sha256, "desktop", &[]);
+        let e = email_check::allow(&mut conn, &id, old.recipient_id, &old.content_sha256, "desktop", |_| Vec::new());
         assert!(e.unwrap_err().to_string().contains("fingerprint_mismatch"));
         let released: i64 = conn.query_row(
             "SELECT count(*) FROM campaign_email_checks WHERE allowed_by IS NOT NULL", [], |r| r.get(0)).unwrap();
