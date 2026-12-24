@@ -57,10 +57,10 @@ Full list with patterns in `.Codex/rules/architecture.md`.
 | `src/components/` | React components (layout/, mail/, accounts/, shared/) |
 | `src/stores/` | Zustand state stores |
 | `src/lib/tauri.ts` | Typed IPC wrappers |
-| `src-tauri/src/commands/` | Tauri IPC command handlers (28 modules, 161 commands) — app package |
+| `src-tauri/src/commands/` | Tauri IPC command handlers — app package |
 | `src-tauri/crates/cxmail-core/` | AppError, LockExt, secrets, keychain/, EventSink/AppCtx, MCP bridge, and the pure mail helpers `db` and `email` share |
-| `src-tauri/crates/cxmail-db/` | SQLite schema, CRUD, FTS5 search (28 modules) |
-| `src-tauri/crates/cxmail-email/` | IMAP, SMTP, OAuth2, parser, autoconfig, AI, categorize (29 modules) |
+| `src-tauri/crates/cxmail-db/` | SQLite schema, CRUD, FTS5 search |
+| `src-tauri/crates/cxmail-email/` | IMAP, SMTP, OAuth2, parser, autoconfig, AI, categorize |
 | `src-tauri/crates/cxmail-mcp/` | MCP server (`mcp/server.rs`) |
 
 > `src-tauri/` is a Cargo **workspace**: the app package at `src-tauri/src/` plus four

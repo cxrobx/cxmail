@@ -72,10 +72,10 @@ Full list with patterns in `.claude/rules/architecture.md`.
 | `src/components/` | React components (layout/, mail/, accounts/, shared/) |
 | `src/stores/` | Zustand state stores |
 | `src/lib/tauri.ts` | Typed IPC wrappers |
-| `src-tauri/src/commands/` | Tauri IPC command handlers (44 modules, 282 commands) — app package |
+| `src-tauri/src/commands/` | Tauri IPC command handlers — app package |
 | `src-tauri/crates/cxmail-core/` | AppError, LockExt, secrets, keychain/, EventSink/AppCtx, MCP bridge, and the pure mail helpers `db` and `email` share |
-| `src-tauri/crates/cxmail-db/` | SQLite schema, CRUD, FTS5 search (28 modules) |
-| `src-tauri/crates/cxmail-email/` | IMAP, SMTP, OAuth2, parser, autoconfig, AI, categorize (29 modules) |
+| `src-tauri/crates/cxmail-db/` | SQLite schema, CRUD, FTS5 search |
+| `src-tauri/crates/cxmail-email/` | IMAP, SMTP, OAuth2, parser, autoconfig, AI, categorize |
 | `src-tauri/crates/cxmail-mcp/` | MCP server (`mcp/server.rs`) |
 | `ios/` | Native SwiftUI remote companion; XcodeGen source `ios/project.yml`, build/test/install workflow in `ios/README.md`. Reuses `remote/` HTTPS API. |
 
