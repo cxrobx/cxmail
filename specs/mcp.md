@@ -322,7 +322,9 @@ campaign_remove_recipients(campaign_id, emails) → removal count
 campaign_preview(campaign_id, sample_count?) → rendered samples + exclusions + fingerprints
   - Renders samples with unsubscribe line, postal footer, and signature; returns steps_sha256 + list_sha256
 
-campaign_status(campaign_id) → counts, next send time, stop-rule events, reply refs
+campaign_status(campaign_id) → counts, next send time, stop-rule events, reply refs, email_check
+  - email_check: emails the owner's own check held or hasn't seen, with reasons. Nothing over MCP
+    can release one; fix the wording and run the check again (specs/campaigns.md § Email check)
 list_campaigns(status?) → summaries
 campaign_pause(campaign_id, reason?) → paused summary
 campaign_stop(campaign_id) → terminal stopped summary

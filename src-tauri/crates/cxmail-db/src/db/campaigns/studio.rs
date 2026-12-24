@@ -156,7 +156,8 @@ pub(super) fn project(conn: &Connection, d: &mut CampaignDetail, plan: &Plan) ->
     Ok(())
 }
 
-fn pending_plan(
+/// The plan without the people whose first email went out after it was prepared.
+pub fn pending_plan(
     tx: &Connection,
     mut plan: Plan,
     prepared: i64,
@@ -600,9 +601,13 @@ fn forecast(
         .collect::<rusqlite::Result<Vec<_>>>()?;
     f.sharing = others.len();
     let mut held=conn.prepare("SELECT recipient_id FROM campaign_sends WHERE campaign_id=?1 AND status IN ('failed','sending','unknown')")?;
-    let skip = held
+    let mut skip = held
         .query_map([&s.id], |r| r.get::<_, i64>(0))?
         .collect::<rusqlite::Result<HashSet<_>>>()?;
+    // Emails that failed the check won't go. Unchecked ones usually will.
+    if let Some(check) = email_check::summary(conn, &s.slots, steps, rows, plan, false)? {
+        skip.extend(check.emails.iter().filter(|e| e.state == "held").map(|e| e.recipient_id));
+    }
     let mut queue = Vec::new();
     for r in rows
         .iter()

@@ -140,8 +140,30 @@ export interface CampaignReplyContext {
   step: {position: number; subject: string; text: string | null; sent_at: string} | null;
 }
 
+/** One email the owner's check did not simply pass. */
+export interface CheckedEmail {
+  recipient_id: number;
+  email: string;
+  subject: string;
+  state: "held" | "unchecked" | "allowed" | string;
+  reasons: string[];
+  content_sha256: string;
+  can_allow: boolean;
+}
+
+/** Absent when this install doesn't use the email check. */
+export interface EmailCheck {
+  passed: number;
+  held: number;
+  unchecked: number;
+  allowed: number;
+  checked_at: string | null;
+  emails: CheckedEmail[];
+}
+
 export interface CampaignDetail {
   performance?: Performance;
+  email_check?: EmailCheck | null;
   summary: CampaignSummary;
   steps: CampaignStep[];
   recipients: CampaignRecipient[];
@@ -183,6 +205,7 @@ export interface ExclusionGroup {
 
 export interface CampaignPreview {
   forecast?: SendForecast;
+  email_check?: EmailCheck | null;
   campaign_id: string;
   campaign_name: string;
   status: string;

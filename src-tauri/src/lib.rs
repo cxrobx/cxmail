@@ -390,6 +390,7 @@ pub fn run() {
             commands::campaigns::add_campaign_recipients,
             commands::campaigns::remove_campaign_recipients,
             commands::campaigns::approve_campaign,
+            commands::campaigns::allow_held_campaign_email,
             commands::campaigns::resume_campaign,
             commands::campaigns::pause_campaign,
             commands::campaigns::stop_campaign,

@@ -175,6 +175,42 @@ this setting are unaffected. No campaign approval or ordinary email uses this ta
 as authorization. Schema changes to campaign recipients or sends must preserve the
 view, its backing table and both triggers on managed installations.
 
+### Email check
+
+An owner can run their own check on every cold email and have CXMail refuse to send what
+didn't pass. CXMail judges nothing: it hands out the exact words, keeps the verdicts and
+enforces them.
+
+- **Off until used.** The first recorded verdict sets `require_email_check` in
+  `campaign_settings`. Setting it to `0` turns the check off. Other installs see no change.
+- **A verdict belongs to one person and one text.** Its fingerprint is a SHA-256 over the
+  address and the rendered subject and body of every step, before the signature and postal
+  footer that every campaign shares. Any later edit makes a new fingerprint, so that email
+  counts as not checked.
+- **Held or not checked means not sent.** The runner skips that recipient and carries on with
+  the rest. A follow-up needs the same clearance as the first email. The same transaction that
+  claims a send writes `campaign_sends.check_sha256`, and two triggers abort a claim whose
+  fingerprint isn't cleared. The app and the `cxmail-mcp` HTTP process both send and can be
+  different versions, so an older copy stops too instead of sending unchecked.
+- **Send anyway** is a person's action, on Desktop, Remote and iPhone, one email at a time
+  with a confirmation. It is bound to the fingerprint on screen, is logged as
+  `held_email_allowed`, and survives a later check of the same words. The campaign still
+  needs its own approval, and caps, windows and suppression still apply. MCP has no such tool.
+- **The check's own commands** are `cxmail-mcp remote campaign-check-emails <id>`, which lists
+  every email still to send, and `campaign-check-record`, which reads
+  `{"campaign_id", "verdicts": [{"recipient_id", "content_sha256", "passed", "reasons"}]}` on
+  stdin. An agent may run both: they can hold an email or clear it, never approve or send.
+  A running campaign with prepared wording waiting lists both versions of an email. A draft
+  lists only the prepared one, because approval refuses the text it replaces.
+- **Human release from a shell** is `remote campaign-approve --email <id> <recipient_id>
+  <content_sha256>`, which Remote calls. It is a flag of `campaign-approve` so that the
+  agent-shell rule above already denies it.
+- `email_check` in the detail and preview payloads holds the counts and everyone who didn't
+  simply pass, with reasons. The sending forecast leaves held emails out.
+
+An agent could record a pass without checking anything. That gains it nothing it didn't have:
+before this setting every email in an approved campaign was sent.
+
 ## Stop rules (read from the inbox CXMail already syncs)
 
 | Signal | Effect |
@@ -243,7 +279,8 @@ offers any of them.
 ## Data (cxmail.db, next migration)
 
 `campaigns`, `campaign_steps`, `campaign_recipients` (status: `pending|active|replied|
-bounced|unsubscribed|excluded|done`, with `exclude_reason`), `campaign_sends` (one row
+bounced|unsubscribed|excluded|done`, with `exclude_reason`), `campaign_email_checks` (one
+verdict per recipient and text, see Email check), `campaign_sends` (one row
 per recipient × step: status `pending|sending|sent|failed|unknown`, Message-ID,
 timestamps), `campaign_approvals`, `campaign_events` (append-only audit),
 `suppressions` (address or domain, source, created_at), and the `accounts.campaign_sender`

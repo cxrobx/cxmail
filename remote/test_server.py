@@ -2282,6 +2282,24 @@ echo '{"found":true,"timed_out":false,"checked":1,"total":2,"unreachable":[]}'
         self.assertIn("remote campaign-pause camp-1 checking", logged)
         self.assertIn("remote campaign-stop camp-1", logged)
 
+    def test_campaign_send_anyway_is_bound_to_one_email_and_its_words(self):
+        path, body = "/api/campaigns/send-anyway", {"campaign_id": "camp-1", "recipient_id": 7, "content_sha256": DIGEST}
+        with patch.object(server, "run_send_bin", return_value={"summary": {"id": "camp-1"}}) as helper:
+            self.assertEqual(self.req(path, body, login=None)[0], 403)
+            self.assertEqual(self.req(path, body, headers={"X-CXMail-Remote": "0"})[0], 400)
+            for bad in ({"campaign_id": "bad/id"}, {"recipient_id": "7"}, {"recipient_id": True},
+                        {"recipient_id": 0}, {"recipient_id": -1}, {"recipient_id": 2 ** 63}, {"recipient_id": None},
+                        {"content_sha256": "short"}, {"content_sha256": None}):
+                self.assertEqual(self.req(path, dict(body, **bad))[0], 400, bad)
+            helper.assert_not_called()
+            code, _, raw = self.req(path, dict(body, content_sha256=DIGEST.upper()))
+            self.assertEqual((code, json.loads(raw)), (200, {"ok": True, "summary": {"id": "camp-1"}}))
+            helper.assert_called_once_with("campaign-approve", "--email", "camp-1", "7", DIGEST)
+        changed = server.SendError("fingerprint_mismatch: this email changed since you read it. Reload the campaign.")
+        with patch.object(server, "run_send_bin", side_effect=changed):
+            code, _, raw = self.req(path, body)
+        self.assertEqual((code, json.loads(raw)["code"]), (409, "fingerprint_mismatch"))
+
     def test_campaign_delete_is_csrf_guarded_and_maps_refusals(self):
         body = {"campaign_id": "camp-1"}
         self.assertEqual(self.req("/api/campaigns/delete", body, login=None)[0], 403)

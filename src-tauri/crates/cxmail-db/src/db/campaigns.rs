@@ -12,6 +12,7 @@
 //! - Daily caps and jittered gaps are enforced across *all* campaigns sharing a
 //!   sender account.
 
+pub mod email_check;
 pub mod studio;
 pub mod reply_context;
 use crate::db::{accounts, identities};
@@ -345,6 +346,9 @@ pub struct CampaignSummary {
 pub struct CampaignDetail {
     #[serde(default)]
     pub performance: studio::Performance,
+    /// Absent on an install that doesn't use the email check.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub email_check: Option<email_check::Summary>,
     pub summary: CampaignSummary,
     pub steps: Vec<CampaignStep>,
     pub recipients: Vec<CampaignRecipient>,
@@ -464,6 +468,8 @@ pub struct CampaignPreview {
     pub review_sha256: Option<String>,
     #[serde(default)]
     pub forecast: studio::Forecast,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub email_check: Option<email_check::Summary>,
     pub campaign_id: String,
     pub campaign_name: String,
     pub status: String,
@@ -1434,6 +1440,14 @@ fn render_preview(
     let plan = if let Some(plan) = proposed {
         // Project the exact stored bytes and schedule without taking a writer lock.
         studio::project(conn, &mut detail, &plan)?;
+        detail.email_check = email_check::summary(
+            conn,
+            &detail.summary.slots,
+            &detail.steps,
+            &detail.recipients,
+            Some(&plan),
+            true,
+        )?;
         Some(plan)
     } else {
         studio::load(conn, campaign_id)?
@@ -1581,6 +1595,7 @@ fn render_preview(
     Ok(CampaignPreview {
         review_sha256: None,
         forecast: detail.performance.forecast,
+        email_check: detail.email_check,
         campaign_id: s.id.clone(),
         campaign_name: s.name.clone(),
         status: s.status.clone(),
@@ -2596,7 +2611,7 @@ pub fn get_campaign_detail(
     conn: &Connection,
     campaign_id: &str,
 ) -> Result<Option<CampaignDetail>, AppError> {
-    let Some(summary) = get_campaign_summary(conn, campaign_id)? else {
+    let Some(mut summary) = get_campaign_summary(conn, campaign_id)? else {
         return Ok(None);
     };
     let steps = load_steps(conn, campaign_id)?;
@@ -2604,8 +2619,15 @@ pub fn get_campaign_detail(
     let events = load_events(conn, campaign_id, 200)?;
     let fp = compute_campaign_fingerprints(conn, campaign_id)?;
     let performance=studio::performance(conn,&summary,&recipients,&steps)?;
+    let plan = studio::load(conn, campaign_id)?;
+    let email_check =
+        email_check::summary(conn, &summary.slots, &steps, &recipients, plan.as_ref(), false)?;
+    if email_check.as_ref().is_some_and(|c| c.passed + c.allowed == 0) {
+        summary.next_send_at = None; // nothing left may send
+    }
     Ok(Some(CampaignDetail {
         performance,
+        email_check,
         summary,
         steps,
         recipients,
@@ -2681,6 +2703,7 @@ pub fn reap_stale_sending_rows(
 /// - per-account daily cap across ALL campaigns
 /// - per-account jittered gap since last send across ALL campaigns
 /// - recipient still eligible, not suppressed, no prior `sending`/`unknown`/`failed` send
+/// - if the owner uses the email check, these exact words passed it (`email_check`)
 /// - step delay elapsed for follow-ups
 /// - transitions `pending -> sending` before returning `ClaimedSend`
 pub fn claim_next_send(
@@ -2846,6 +2869,7 @@ pub fn claim_next_send(
 
         let experiment=studio::load(&tx,&campaign_id)?;
         let recent=if experiment.is_some(){studio::recent(&tx,now_utc)?}else{HashMap::new()};
+        let must_pass = email_check::required(&tx)?;
         // Find an eligible recipient with a due step.
         // The local sourcing job installs this opt-in view and an insert guard
         // in one transaction. Skip held recipients so they cannot starve later
@@ -2967,6 +2991,24 @@ pub fn claim_next_send(
             if let Some(arm)=experiment.as_ref().and_then(|p|p.assignments.get(&recipient_id)){
                 if !studio::allowed(arm,&recipient_email,now_utc,&recent,&window_days,window_start_hour,window_end_hour){continue}
             }
+            // Held, or edited since its check: skip it, so it can't block the others.
+            let mut check_sha256 = None;
+            if must_pass {
+                let Some(words) = email_check::email(
+                    experiment.as_ref(),
+                    &steps,
+                    &declared_slots,
+                    recipient_id,
+                    &recipient_email,
+                    &r_slots,
+                ) else {
+                    continue;
+                };
+                if !email_check::cleared(&tx, recipient_id, &words.content_sha256)? {
+                    continue;
+                }
+                check_sha256 = Some(words.content_sha256);
+            }
             let canonical_step = studio::step(experiment.as_ref(), recipient_id,step.to_canonical());
             let step1_subject = prev_sends
                 .iter()
@@ -3023,8 +3065,9 @@ pub fn claim_next_send(
             tx.execute(
                 "INSERT INTO campaign_sends (
                     campaign_id, recipient_id, step_order, account_id,
-                    status, rendered_subject, claimed_at, created_at, updated_at, rendered_body_plain
-                ) VALUES (?1, ?2, ?3, ?4, 'sending', ?5, ?6, ?6, ?6, ?7)",
+                    status, rendered_subject, claimed_at, created_at, updated_at,
+                    rendered_body_plain, check_sha256
+                ) VALUES (?1, ?2, ?3, ?4, 'sending', ?5, ?6, ?6, ?6, ?7, ?8)",
                 params![
                     campaign_id,
                     recipient_id,
@@ -3033,6 +3076,7 @@ pub fn claim_next_send(
                     rendered_subject,
                     now_iso,
                     rendered_body_plain,
+                    check_sha256,
                 ],
             )?;
             let send_id = tx.last_insert_rowid();
@@ -4379,6 +4423,139 @@ mod tests {
         conn.execute("UPDATE cx_outreach_current SET email='good@acme.example'", []).unwrap();
         let claim = claim_next_send(&mut conn, now, offset).unwrap().0.unwrap();
         assert_eq!(claim.recipient_email, "good@acme.example");
+    }
+
+    fn verdict(e: &email_check::Email, reasons: &[&str]) -> email_check::Verdict {
+        email_check::Verdict {
+            recipient_id: e.recipient_id,
+            content_sha256: e.content_sha256.clone(),
+            passed: reasons.is_empty(),
+            reasons: reasons.iter().map(|r| r.to_string()).collect(),
+        }
+    }
+
+    fn approve_now(conn: &mut Connection, id: &str) {
+        let fp = compute_campaign_fingerprints(conn, id).unwrap();
+        approve_campaign(conn, id, &fp.steps_sha256, &fp.list_sha256, "desktop").unwrap();
+    }
+
+    #[test]
+    fn only_checked_words_send_and_a_person_can_send_a_held_email_anyway() {
+        let mut conn = setup_db();
+        let offset = FixedOffset::west_opt(5 * 3600).unwrap();
+        let now = offset.with_ymd_and_hms(2026, 11, 30, 10, 0, 0).unwrap().with_timezone(&Utc);
+        let id = create_campaign(&conn, sample_create("acc1"), "agent").unwrap().summary.id;
+        add_recipients(&conn, &id, &[
+            rec("held@acme.example", "Held", "Acme"),
+            rec("new@beta.example", "New", "Beta"),
+            rec("good@gamma.example", "Good", "Gamma"),
+        ], "agent").unwrap();
+        approve_now(&mut conn, &id);
+        let check = |c: &Connection| get_campaign_detail(c, &id).unwrap().unwrap().email_check;
+        assert!(check(&conn).is_none(), "off until something records a verdict");
+
+        let mail = email_check::export(&conn, &id, None).unwrap();
+        assert_eq!(mail.len(), 3);
+        assert_eq!(mail[0].steps[0].subject, "Quick question for Acme");
+        assert_eq!(mail[0].steps[1].subject, "Re: Quick question for Acme");
+        let saved = email_check::record(&mut conn, &id, &[
+            verdict(&mail[0], &["the subject is too long"]),
+            verdict(&mail[2], &[]),
+            // Someone else's recipient is ignored, never written.
+            email_check::Verdict { recipient_id: 9999, ..verdict(&mail[2], &[]) },
+        ]).unwrap();
+        assert_eq!(saved, 2);
+        let c = check(&conn).unwrap();
+        assert_eq!((c.passed, c.held, c.unchecked, c.allowed), (1, 1, 1, 0));
+        assert_eq!(c.emails[0].reasons, ["the subject is too long"]);
+        assert_eq!(c.emails[1].state, "unchecked");
+        assert_eq!(preview_campaign(&conn, &id, 3, None).unwrap().email_check.unwrap().held, 1);
+
+        // The held and the unchecked email are ahead in line and block nobody.
+        let first = claim_next_send(&mut conn, now, offset).unwrap().0.unwrap();
+        assert_eq!(first.recipient_email, "good@gamma.example");
+        complete_claimed_send(&mut conn, first.send_id, SendOutcome::Sent {
+            message_id: "m1@local".into(), rendered_subject: first.rendered_subject,
+        }).unwrap();
+        // Completing stamps the real clock. Put it back on this test's day, or the
+        // gap between sends would hide what the check does.
+        let on = |c: &Connection, t: DateTime<Utc>| {
+            c.execute("UPDATE campaign_sends SET sent_at=?1, claimed_at=?1", [t.to_rfc3339()]).unwrap();
+        };
+        on(&conn, now);
+        let later = now + Duration::hours(1);
+        assert!(claim_next_send(&mut conn, later, offset).unwrap().0.is_none());
+
+        // Only a person, and only for the words on their screen.
+        let (rid, sha) = (mail[0].recipient_id, mail[0].content_sha256.clone());
+        for actor in ["mcp", "agent", "runner", ""] {
+            assert!(email_check::allow(&mut conn, &id, rid, &sha, actor).is_err(), "{actor}");
+        }
+        for wrong in ["", "x", &mail[2].content_sha256, &"0".repeat(64)] {
+            let e = email_check::allow(&mut conn, &id, rid, wrong, "desktop").unwrap_err();
+            assert!(e.to_string().contains("fingerprint_mismatch"), "{e}");
+        }
+        assert!(claim_next_send(&mut conn, later, offset).unwrap().0.is_none());
+        let after = email_check::allow(&mut conn, &id, rid, &sha, "remote").unwrap();
+        assert_eq!(after.email_check.as_ref().unwrap().allowed, 1);
+        assert_eq!((after.events[0].event_type.as_str(), after.events[0].actor.as_str()),
+                   ("held_email_allowed", "remote"));
+        // The next check run can't take a person's decision back.
+        email_check::record(&mut conn, &id, &[verdict(&mail[0], &["the subject is too long"])]).unwrap();
+        let second = claim_next_send(&mut conn, later, offset).unwrap().0.unwrap();
+        assert_eq!(second.recipient_email, "held@acme.example");
+        complete_claimed_send(&mut conn, second.send_id, SendOutcome::Sent {
+            message_id: "m2@local".into(), rendered_subject: second.rendered_subject,
+        }).unwrap();
+
+        // One verdict covers the whole sequence, so a follow-up goes out on it.
+        on(&conn, now);
+        let friday = now + Duration::days(4);
+        let follow = claim_next_send(&mut conn, friday, offset).unwrap().0.unwrap();
+        assert_eq!(follow.step_order, 2);
+    }
+
+    #[test]
+    fn an_edit_after_the_check_holds_the_email_until_it_is_checked_again() {
+        let mut conn = setup_db();
+        let offset = FixedOffset::west_opt(5 * 3600).unwrap();
+        let now = offset.with_ymd_and_hms(2026, 11, 30, 10, 0, 0).unwrap().with_timezone(&Utc);
+        let id = create_campaign(&conn, sample_create("acc1"), "agent").unwrap().summary.id;
+        add_recipients(&conn, &id, &[rec("sam@acme.example", "Sam", "Acme")], "agent").unwrap();
+        let pass = |c: &mut Connection| {
+            let mail = email_check::export(c, &id, None).unwrap();
+            email_check::record(c, &id, &[verdict(&mail[0], &[])]).unwrap();
+        };
+        pass(&mut conn);
+        let mut steps = sample_create("acc1").steps;
+        steps[1].body_template = "We guarantee it, {{first_name}}.".into();
+        update_campaign(&conn, &id, UpdateCampaignInput { steps: Some(steps), ..Default::default() }, "mcp").unwrap();
+        approve_now(&mut conn, &id);
+        let detail = get_campaign_detail(&conn, &id).unwrap().unwrap();
+        assert_eq!(detail.email_check.as_ref().unwrap().unchecked, 1);
+        assert!(detail.summary.next_send_at.is_none(), "nothing may send, so nothing is due");
+        assert!(claim_next_send(&mut conn, now, offset).unwrap().0.is_none());
+
+        // An older copy of CXMail, which doesn't know the rule, is stopped by the database.
+        let old = "INSERT INTO campaign_sends(campaign_id,recipient_id,step_order,account_id,status)
+                   SELECT campaign_id,id,1,'acc1',?1 FROM campaign_recipients";
+        assert!(conn.execute(old, ["sending"]).unwrap_err().to_string().contains("has not passed its check"));
+        conn.execute(old, ["pending"]).unwrap();
+        assert!(conn.execute("UPDATE campaign_sends SET status='sending'", []).is_err());
+        conn.execute("DELETE FROM campaign_sends", []).unwrap();
+
+        pass(&mut conn);
+        assert!(get_campaign_detail(&conn, &id).unwrap().unwrap().summary.next_send_at.is_some());
+        assert!(claim_next_send(&mut conn, now, offset).unwrap().0.is_some());
+        // Verdicts must say why, or say nothing is wrong. Never both.
+        let mail = email_check::export(&conn, &id, None).unwrap();
+        for bad in [
+            email_check::Verdict { passed: true, ..verdict(&mail[0], &["a reason"]) },
+            email_check::Verdict { passed: false, ..verdict(&mail[0], &[]) },
+            email_check::Verdict { content_sha256: "short".into(), ..verdict(&mail[0], &[]) },
+        ] {
+            assert!(email_check::record(&mut conn, &id, &[bad]).is_err());
+        }
     }
 
     #[test]

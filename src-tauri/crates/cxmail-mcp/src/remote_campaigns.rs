@@ -8,7 +8,10 @@
 
 use crate::db;
 mod stage;
-pub use stage::{approve_proposal, preview_proposal, stage_proposal, valid_id, wording_waiting, WAITING_WORDING};
+pub use stage::{
+    approve_proposal, emails_to_check, preview_proposal, stage_proposal, valid_id, wording_waiting,
+    WAITING_WORDING,
+};
 use crate::db::campaigns::{
     CampaignApproval, CampaignDetail, CampaignPreview, CampaignSummary,
 };
@@ -160,6 +163,33 @@ fn notify_approval(conn: &Connection, campaign_id: &str) {
         None => format!("Campaign {} approved from CXMail Remote", campaign_id),
     };
     post_macos_notification(title, &body);
+}
+
+/// Send one held email anyway (`campaign-approve --email`, human-only like the
+/// rest of `campaign-approve`, and denied to agent shells by the same rule).
+pub fn allow_email(
+    db_path: &str,
+    campaign_id: &str,
+    recipient_id: i64,
+    content_sha256: &str,
+) -> Result<CampaignDetail, AppError> {
+    let mut conn = open_db(db_path)?;
+    db::campaigns::email_check::allow(&mut conn, campaign_id, recipient_id, content_sha256, "remote")
+}
+
+/// `campaign-check-record`: verdicts from the owner's own check, JSON on stdin.
+/// An agent may run this. It can clear or hold an email, never approve or send.
+pub fn record_checks(db_path: &str, input: impl std::io::Read) -> Result<usize, AppError> {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Input {
+        campaign_id: String,
+        verdicts: Vec<db::campaigns::email_check::Verdict>,
+    }
+    let input: Input = serde_json::from_reader(input.take(16_000_000))
+        .map_err(|_| AppError::General("Invalid email check result".into()))?;
+    let mut conn = open_db(db_path)?;
+    db::campaigns::email_check::record(&mut conn, &input.campaign_id, &input.verdicts)
 }
 
 pub fn resume(

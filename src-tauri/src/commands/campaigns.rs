@@ -237,6 +237,33 @@ pub async fn approve_campaign(
     Ok(approval)
 }
 
+/// Send one email the check held. A person's decision, bound to the exact words
+/// on screen; the campaign's approval and limits still apply.
+#[tauri::command]
+pub async fn allow_held_campaign_email(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    campaign_id: String,
+    recipient_id: i64,
+    content_sha256: String,
+) -> Result<CampaignDetail, AppError> {
+    let id = validate_non_empty_id("campaign_id", &campaign_id)?;
+    let sha = validate_sha256("content_sha256", &content_sha256)?;
+    if recipient_id <= 0 {
+        return Err(AppError::General("Invalid campaign recipient".into()));
+    }
+    if let Some(host) = elsewhere(&state)? {
+        let body = json!({"campaign_id": id, "recipient_id": recipient_id, "content_sha256": sha});
+        return host.change(&app, "/api/campaigns/send-anyway", body).await;
+    }
+    let detail = {
+        let mut conn = state.db.safe_lock();
+        db::campaigns::email_check::allow(&mut conn, &id, recipient_id, &sha, "desktop")?
+    };
+    let _ = app.emit("campaigns-changed", ());
+    Ok(detail)
+}
+
 #[tauri::command]
 pub async fn resume_campaign(
     app: AppHandle,

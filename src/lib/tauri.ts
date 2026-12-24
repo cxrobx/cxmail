@@ -1047,6 +1047,9 @@ export const api = {
       invoke<CampaignApproval>("approve_campaign", {
         campaignId, stepsSha256, listSha256, reviewSha256: reviewSha256 ?? null,
       }),
+    /** Sends one email the check held, bound to the words shown. */
+    sendAnyway: (campaignId: string, recipientId: number, contentSha256: string) =>
+      invoke<CampaignDetail>("allow_held_campaign_email", { campaignId, recipientId, contentSha256 }),
     resume: (campaignId: string, stepsSha256: string, listSha256: string) =>
       invoke<CampaignDetail>("resume_campaign", { campaignId, stepsSha256, listSha256 }),
     pause: (campaignId: string, reason?: string | null) =>

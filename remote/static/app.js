@@ -966,6 +966,44 @@ function forecastLine(f) {
       f.sharing + " other campaigns share this mailbox. " + f.scheduled +
       " local windows, " + f.grouped + " district limits. Assumes no replies and timely renewals."));
 }
+// What the owner's email check said about every email still to send. `reload`
+// redraws the screen that asked, so the approval page stays the approval page.
+function emailCheckSection(check, campaignId, reload) {
+  if (!check || !(check.passed + check.emails.length)) return null;
+  const stopped = check.held + check.unchecked, shown = 5;
+  const counts = [[check.passed, "passed"], [check.held, "held"], [check.unchecked, "not checked yet"], [check.allowed, "sending anyway"]]
+    .filter(([n]) => n > 0).map(([n, word]) => n + " " + word).join(" · ");
+  const row = (e) => {
+    let armed = false, timer;
+    const why = [e.state === "allowed" ? "You chose to send this anyway." : null,
+      e.state === "unchecked" && !e.reasons.length ? "Not checked yet" : null, e.reasons.join("; ")].filter(Boolean).join(" ");
+    const btn = e.can_allow ? h("button", { class: "cpill", "aria-label": "Send anyway to " + e.email }, "Send anyway") : null;
+    btn?.addEventListener("click", async () => {
+      if (!armed) {
+        armed = true; haptic(); btn.textContent = "Tap to confirm"; btn.classList.add("warn");
+        timer = setTimeout(() => { armed = false; btn.textContent = "Send anyway"; btn.classList.remove("warn"); }, 4500);
+        return;
+      }
+      clearTimeout(timer); btn.disabled = true;
+      try {
+        await api("/api/campaigns/send-anyway", { campaign_id: campaignId, recipient_id: e.recipient_id, content_sha256: e.content_sha256 });
+        haptic(); toast("This email will send with the campaign"); reload();
+      } catch (err) { toast(err.message, 5000); reload(); }
+    });
+    return h("div", { class: "crow", style: "align-items:flex-start" },
+      h("div", { style: "min-width:0;overflow-wrap:anywhere" }, h("b", {}, e.subject || "No subject"),
+        h("div", { class: "meta", style: "font-size:12px" }, e.email),
+        h("div", { class: "meta", style: "font-size:12px" }, why)), btn);
+  };
+  const more = check.emails.slice(shown);
+  return h("section", { class: "csec", "aria-label": "Email check" },
+    h("h2", {}, "Email check"),
+    h("b", {}, counts),
+    stopped ? h("div", { class: "meta" }, (check.held ? "Held emails don’t send. " : "") +
+      (check.unchecked ? "Emails not checked yet wait for the next check." : "")) : null,
+    ...check.emails.slice(0, shown).map(row),
+    more.length ? h("details", {}, h("summary", { style: "font-weight:600;cursor:pointer;padding-top:8px" }, "Show " + more.length + " more"), ...more.map(row)) : null);
+}
 function renderCampaignDetail(d) {
   const box = $("#reader");
   const s = d.summary;
@@ -998,6 +1036,7 @@ function renderCampaignDetail(d) {
     h("div", { class: "cstat" }, h("b", {}, String(cnt.bounced || 0)), h("span", {}, "Bounced")),
     h("div", { class: "cstat" }, h("b", {}, String(cnt.excluded || 0)), h("span", {}, "Excluded"))));
 
+  parts.push(emailCheckSection(d.email_check, s.id, () => openCampaign(s.id)));
   if (d.performance) {
     if (d.performance.forecast.remaining) parts.push(forecastLine(d.performance.forecast));
     parts.push(h("div", {class:"csec"}, h("h2", {}, "Results by recipient"),
@@ -1091,7 +1130,7 @@ function renderCampaignDetail(d) {
     }));
   }
   if (btns.length) parts.push(h("nav", { class: "toolbar", "aria-label": "Campaign actions" }, ...btns));
-  box.replaceChildren(...parts);
+  box.replaceChildren(...parts.filter(Boolean));
 }
 
 async function openCampaignApproval(id, mode) {
@@ -1126,6 +1165,7 @@ function renderCampaignApproval(p, mode) {
       ...p.blockers.map((b) => h("div", { style: "margin-top:4px" }, "• " + b))));
   }
 
+  parts.push(emailCheckSection(p.email_check, p.campaign_id, () => openCampaignApproval(p.campaign_id, mode)));
   if (p.forecast?.remaining) parts.push(forecastLine(p.forecast));
   // Render every variant.
   parts.push(h("div", { class: "csec" },
@@ -1185,7 +1225,7 @@ function renderCampaignApproval(p, mode) {
   });
 
   parts.push(h("nav", { class: "toolbar", "aria-label": "Campaign approval" }, btn));
-  box.replaceChildren(...parts);
+  box.replaceChildren(...parts.filter(Boolean));
 }
 
 // ─── wiring ──────────────────────────────────────────────

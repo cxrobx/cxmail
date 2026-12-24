@@ -1,7 +1,13 @@
 //! Only the Remote subcommand can stage. Neither a path nor plan contents
 //! come from the phone. The file is opened again under the SQLite writer lock.
 use super::open_db;
-use crate::{db::campaigns::studio, error::AppError};
+use crate::{
+    db::campaigns::{
+        email_check::{self, Email},
+        studio,
+    },
+    error::AppError,
+};
 use cxmail_core::campaigns::sha256_hex;
 use rusqlite::TransactionBehavior;
 use serde::Deserialize;
@@ -113,6 +119,43 @@ pub fn valid_id(id: &str) -> bool {
         && id.strip_prefix("cmp_").is_some_and(|hex| {
             hex.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
         })
+}
+
+/// Every email this campaign still has to send, for the owner's check to read.
+/// Two versions while prepared wording waits: a campaign that is already running
+/// keeps sending the first until a person applies the second. A draft can only
+/// ever send the second, because approval refuses the text it replaces.
+pub fn emails_to_check(db_path: &str, id: &str) -> Result<Vec<Email>, AppError> {
+    emails_from(db_path, &directory()?, id)
+}
+
+fn emails_from(db_path: &str, dir: &Path, id: &str) -> Result<Vec<Email>, AppError> {
+    let mut conn =
+        rusqlite::Connection::open_with_flags(db_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    conn.busy_timeout(std::time::Duration::from_secs(5))?;
+    let tx = conn.transaction()?;
+    let mut out = if waiting_in(&tx, dir, id)? {
+        Vec::new()
+    } else {
+        email_check::export(&tx, id, None)?
+    };
+    if valid_id(id) {
+        // Unreadable, out of date or already applied: nobody can approve it, so
+        // there is nothing to check yet.
+        let proposed = read_plan(dir, id).ok().and_then(|(bytes, modified)| {
+            let plan: studio::Plan = serde_json::from_slice(&bytes).ok()?;
+            let plan = (plan.campaign_id == id)
+                .then(|| studio::pending_plan(&tx, plan, (modified / 1_000_000_000) as i64))?
+                .ok()?;
+            email_check::export(&tx, id, Some(plan)).ok()
+        });
+        for email in proposed.unwrap_or_default() {
+            if !out.iter().any(|e| e.content_sha256 == email.content_sha256) {
+                out.push(email);
+            }
+        }
+    }
+    Ok(out)
 }
 
 #[derive(Deserialize)]
@@ -275,6 +318,36 @@ with sqlite3.connect(db) as c:
         let request =
             || json!({"campaign_id":id,"review_sha256":reviewed(&dir.0,&path,id)}).to_string();
         let preview = || preview_from(&path, &dir.0, request().as_bytes()).unwrap();
+        // Nobody ever approved it, so only the prepared text can send.
+        assert_eq!(emails_from(&path, &dir.0, id).unwrap().len(), 3);
+        // Approved and running: the text it sends now and the text it would send next.
+        conn.execute_batch("INSERT INTO campaign_approvals(campaign_id,steps_sha256,list_sha256,account_id,
+              daily_cap,min_gap_seconds,max_gap_seconds,window_days,window_start_hour,window_end_hour,expires_at,approver_surface)
+            SELECT id,'x','x',account_id,1,1,1,'1',8,18,'2020-01-01','remote' FROM campaigns").unwrap();
+        let mail = emails_from(&path, &dir.0, id).unwrap();
+        assert_eq!(mail.len(), 6);
+        assert_eq!(mail[0].steps[0].body, "Opening");
+        assert_eq!(mail[3].steps[1].body, "Or Saturday?");
+        let verdict = |e: &Email, reasons: &[&str]| {
+            json!({"recipient_id":e.recipient_id,"content_sha256":e.content_sha256,
+                   "passed":reasons.is_empty(),"reasons":reasons})
+        };
+        let record = |v: Vec<Value>| {
+            let body = json!({"campaign_id":id,"verdicts":v}).to_string();
+            super::super::record_checks(&path, body.as_bytes()).unwrap()
+        };
+        assert!(preview()["email_check"].is_null());
+        assert_eq!(record(vec![verdict(&mail[0], &[]), verdict(&mail[3], &["too long"])]), 2);
+        let check = preview()["email_check"].clone();
+        // The verdict on the running text says nothing about the new text.
+        assert_eq!((&check["passed"], &check["held"], &check["unchecked"]), (&json!(0), &json!(1), &json!(2)));
+        assert_eq!(check["emails"][0]["can_allow"], true);
+        assert_eq!(check["emails"][1]["can_allow"], false, "nobody has checked these words");
+        let held = &mail[3];
+        super::super::allow_email(&path, id, held.recipient_id, &held.content_sha256).unwrap();
+        assert_eq!(preview()["email_check"]["allowed"], 1);
+        conn.execute_batch("UPDATE campaigns SET updated_at='2020-01-01';
+            DELETE FROM campaign_approvals; DELETE FROM campaign_events; DELETE FROM campaign_settings WHERE key='require_email_check'").unwrap();
         let proposal = preview();
         let body = json!({
             "campaign_id":id, "review_sha256":proposal["review_sha256"],

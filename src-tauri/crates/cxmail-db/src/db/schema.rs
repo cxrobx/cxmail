@@ -1,7 +1,7 @@
 use chrono::{DateTime, FixedOffset, Utc};
 use rusqlite::{Connection, Result};
 
-const CURRENT_VERSION: i32 = 80;
+const CURRENT_VERSION: i32 = 81;
 
 /// Initialize the database, creating tables if needed and running migrations.
 pub fn initialize(conn: &Connection) -> Result<()> {
@@ -294,6 +294,10 @@ pub fn initialize(conn: &Connection) -> Result<()> {
     if version < 80 {
         // Account sharing between two Macs. Additive; holds no sign-ins.
         super::account_share::create_tables(conn)?;
+    }
+    if version < 81 {
+        // Opt-in email check for campaigns. Additive; off until a verdict is recorded.
+        super::campaigns::email_check::migrate(conn)?;
     }
     set_schema_version(conn, CURRENT_VERSION)?;
     // Every start, not just the migration: an older binary still running during

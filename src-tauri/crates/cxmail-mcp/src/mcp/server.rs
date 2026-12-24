@@ -8503,7 +8503,7 @@ impl CxMailMcp {
 
     #[tool(
         name = "campaign_preview",
-        description = "Render sample recipient emails exactly as they would be sent (including signature, unsubscribe line, postal address footer, and List-Unsubscribe header), together with exclusion reasons, limits, blockers, and canonical fingerprints. Read-only."
+        description = "Render sample recipient emails exactly as they would be sent (including signature, unsubscribe line, postal address footer, and List-Unsubscribe header), together with exclusion reasons, limits, blockers, and canonical fingerprints. `email_check`, when present, lists the emails that will not send because they failed the owner's own check or were not checked. Read-only."
     )]
     async fn campaign_preview(
         &self,
@@ -8521,7 +8521,7 @@ impl CxMailMcp {
 
     #[tool(
         name = "campaign_status",
-        description = "Inspect a single campaign's full status: per-status recipient counts, sends today, next send time, stop-rule events, replies with inbox thread references, steps, and audit log. Read-only."
+        description = "Inspect a single campaign's full status: per-status recipient counts, sends today, next send time, stop-rule events, replies with inbox thread references, steps, and audit log. `email_check`, when present, lists the emails that will not send because they failed the owner's own check or were not checked, with the reasons to fix. Read-only."
     )]
     async fn campaign_status(
         &self,
@@ -9969,6 +9969,9 @@ mod tests {
             "raise_limit",
             "override_limit",
             "protected_sender_domains",
+            "email_check",
+            "send_anyway",
+            "allow_email",
         ];
         let forbidden_desc_phrases = [
             "approve a campaign",

@@ -230,6 +230,10 @@ ordinary approval rules and reads the file again before committing. A failed
 check rolls back both actions. A missing receipt requires a read of current
 status. An existing frozen review uses the ordinary approval endpoint.
 
+`POST /api/campaigns/send-anyway` takes `campaign_id`, `recipient_id` and the
+`content_sha256` of the email on screen, and releases one email that the owner's check
+held. Changed words return 409. See [the spec](../specs/campaigns.md#email-check).
+
 The authenticated `GET /api/campaign-plan?id=<id>` returns proposed plain text
 and current timing for pending recipients. The mini checks the local file and the
 read-only database in [campaign_plan.py](campaign_plan.py). It never invokes a

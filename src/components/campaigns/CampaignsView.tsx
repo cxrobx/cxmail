@@ -25,6 +25,7 @@ import {
   Users,
 } from "lucide-react";
 import { Forecast, Results, Outcome } from "./Results";
+import EmailCheck from "./EmailCheck";
 import PlannedWording from "./PlannedWording";
 import { useCampaignHost } from "@/hooks/useCampaignHost";
 import { CAMPAIGN_FOCUS_EVENT, takeCampaignFocus } from "@/lib/campaignLink";
@@ -915,6 +916,14 @@ export default function CampaignsView() {
                   </div>
                 )}
 
+                <EmailCheck
+                  key={preview.campaign_id}
+                  check={preview.email_check}
+                  campaignId={preview.campaign_id}
+                  onChanged={setDetail}
+                  onError={setError}
+                />
+
                 {plan && (
                   <div className="rounded-lg border border-accent/40 bg-accent/10 p-3 text-xs text-content">
                     <strong className="text-accent">New wording:</strong>{" "}
@@ -1519,6 +1528,13 @@ export default function CampaignsView() {
                 )}
               </div>
               <Forecast data={detail.performance?.forecast} />
+              <EmailCheck
+                key={summary.id}
+                check={detail.email_check}
+                campaignId={summary.id}
+                onChanged={setDetail}
+                onError={setError}
+              />
               <StartDateControl
                 key={`${summary.id}:${summary.start_date ?? ""}`}
                 summary={summary}

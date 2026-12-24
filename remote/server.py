@@ -2805,6 +2805,20 @@ class Handler(BaseHTTPRequestHandler):
                 except SendError as e:
                     return self._campaign_error(e)
                 return self._send(200, dict(out, ok=True))
+            if url.path == "/api/campaigns/send-anyway":
+                # Release one email the owner's check held. The page posts the
+                # fingerprint of the words it showed; the helper refuses if
+                # they changed. The campaign still needs its own approval.
+                cid = self._campaign_id(data.get("campaign_id"))
+                rid = data.get("recipient_id")
+                if type(rid) is not int or not 0 < rid < 2 ** 63:
+                    raise ValueError("recipient_id must be a positive integer")
+                sha = self._sha256_hex(data.get("content_sha256"), "content_sha256")
+                try:
+                    out = run_send_bin("campaign-approve", "--email", cid, str(rid), sha)
+                except SendError as e:
+                    return self._campaign_error(e)
+                return self._send(200, dict(out, ok=True))
             if url.path == "/api/campaigns/pause":
                 cid = self._campaign_id(data.get("campaign_id"))
                 reason = data.get("reason")
