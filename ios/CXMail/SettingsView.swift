@@ -68,7 +68,7 @@ struct SettingsView: View {
                 } header: { Text("On this iPhone") } footer: { Text("Clearing mail leaves your unfinished reply intact. Cached mail and replies are excluded from device backups.") }
                 NotificationSettingsSection(fixture: store.api.fixture)
                 Section("About") {
-                    LabeledContent("App", value: "CXMail Remote 1.0")
+                    LabeledContent("App", value: "CX Mail Remote 1.0")
                     Text("Native navigation, fold-aware reading, and the same mail engine as the Mac.")
                     Text("Attachments open on the Mac.").font(.footnote).foregroundStyle(.secondary)
                 }

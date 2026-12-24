@@ -17,6 +17,8 @@ phone caches. Preserve unrelated drafts, local composer recovery and a newer
 selection made during refresh. Connection failures and digest mismatches retain
 the draft; never guess a replacement by subject or transfer send approval to it.
 
+If only wording, a name, an icon, a colour or the version number changed, skip the tests
+and run `CX_XCODEBUILD_QUICK=1 bash scripts/device.sh`. For anything else:
 Before a phone install, run `scripts/verify.sh` with `CXMAIL_QUICK` set to the UI
 tests for the screens that changed. It uses one iPhone Duo simulator, closed and open.
 For an open layout, call `openDuo(.flat)` or `openDuo(.partlyFolded)` before launching

@@ -169,7 +169,7 @@ struct RootView: View {
             if let url = activity.webpageURL, url.scheme == "https" { openURL(url) }
         }
         .onOpenURL(perform: openURL)
-        .alert("CXMail", isPresented: Binding(get: { store.notice != nil }, set: { if !$0 { store.notice = nil } })) {
+        .alert("CX Mail", isPresented: Binding(get: { store.notice != nil }, set: { if !$0 { store.notice = nil } })) {
             Button("OK", role: .cancel) { store.notice = nil }
         } message: { Text(store.notice ?? "") }
         .alert("Open in Session", isPresented: Binding(

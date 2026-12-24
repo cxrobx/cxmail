@@ -165,7 +165,7 @@ struct NeedsSettings: View {
                     } footer: { Text("Restore brings back messages that still qualify. Active rules continue to apply.") }
                 case .suggestions:
                     patterns(history.patterns.filter { $0.state == .suggested }, suggested: true)
-                    Section("Suggested by CXMail") {
+                    Section("Suggested by CX Mail") {
                         if current.isEmpty { Text("No current requests.").foregroundStyle(.secondary) }
                         ForEach(current) { item in
                             VStack(alignment: .leading, spacing: 5) {

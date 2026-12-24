@@ -9,7 +9,7 @@
     }
   },
   "context": [
-    "Before a phone install run ios/scripts/verify.sh with CXMAIL_QUICK=\"tests for the changed screens\". Run it in full straight after installing, or before if it refuses the quick check.",
+    "Unless only wording, a name, an icon, a colour or the version number changed: before a phone install run ios/scripts/verify.sh with CXMAIL_QUICK=\"tests for the changed screens\". Run it in full straight after installing, or before if it refuses the quick check.",
     "List ALL available simulators, not only booted devices. Verify deviceTypeIdentifier and iOS runtime; a device name is not proof.",
     "No iPad runs: Chris never uses CXMail on one. Test open layouts by calling openDuo(.flat) or openDuo(.partlyFolded) before launching the app.",
     "Keep fiction-only fixtures. A test runner that fails at setup verified nothing."

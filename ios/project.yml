@@ -29,7 +29,7 @@ targets:
     info:
       path: CXMail/Info.plist
       properties:
-        CFBundleDisplayName: CXMail
+        CFBundleDisplayName: CX Mail
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         UILaunchScreen: {}
