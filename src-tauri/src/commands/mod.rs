@@ -6,6 +6,7 @@ pub mod ai;
 pub mod auth;
 pub mod availability;
 pub mod calendar;
+pub mod campaign_host;
 pub mod campaigns;
 pub mod categories;
 pub mod chat;

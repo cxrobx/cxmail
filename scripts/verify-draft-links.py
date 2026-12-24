@@ -16,7 +16,7 @@ from pathlib import Path
 link_host = runpy.run_path(str(Path(__file__).with_name("configure-draft-links.py")))["link_host"]
 
 
-def verify(base: str, app_id: str) -> None:
+def verify(base: str, app_ids: list[str]) -> None:
     host = link_host(base)
     endpoints = {
         "Origin": f"https://{host}/.well-known/apple-app-site-association",
@@ -39,10 +39,10 @@ def verify(base: str, app_id: str) -> None:
                     if len(body) > 131_072 or response.headers.get_content_type() != "application/json":
                         raise ValueError("invalid size or content type")
                     details = json.loads(body)["applinks"]["details"]
-                    expected = [{"appIDs": [app_id], "components": [
+                    expected = [{"appIDs": app_ids, "components": [
                         {"/": "/draft/*"}, {"/": "/campaigns/*"}]}]
                     if details != expected:
-                        raise ValueError("expected only draft and campaign links for the signed app")
+                        raise ValueError("expected only draft and campaign links for the signed apps")
                 print(f"{label} ({encoding}): valid")
             except urllib.error.HTTPError as error:
                 reason = error.headers.get("Apple-Failure-Reason", "association unavailable")
@@ -56,6 +56,8 @@ def verify(base: str, app_id: str) -> None:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("base_url")
-    parser.add_argument("--app-id", required=True, help="Signed application identifier: team prefix plus bundle id.")
+    parser.add_argument("--app-id", required=True, action="append",
+                        help="Signed application identifier: team prefix plus bundle id. "
+                             "Repeat for the Mac app, after the iPhone one.")
     args = parser.parse_args()
     verify(args.base_url, args.app_id)

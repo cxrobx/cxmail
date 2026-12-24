@@ -97,6 +97,19 @@ export PATH="$HOME/.nvm/versions/node/v24.11.1/bin:$PATH"
    how `secret run` runs a check) `grep -a -c -F` returned 0 on a 7 MB helper that
    contained the secret; `python3 -c 'import os,sys; print(os.environ["S"].encode() in open(sys.argv[1],"rb").read())'`
    is the check that held up.
+
+1c. **Let links skip the browser** (Chris's own Macs). Signs the finished app again with the
+   Associated Domains entitlement, so do it after 1a and before anything copies the bundle:
+   ```bash
+   scripts/sign-mac-links.sh src-tauri/target/release/bundle/macos/CXMail.app <link host> \
+     ~/.config/cxmail-build/CXMail_Mac_Developer_ID.provisionprofile
+   ```
+   The link host is in `draft-links.json` in CXMail's data folder on the mini. Skip this step and the
+   app still works, but `https` links go back to the browser. If it prints STOP, don't install:
+   an entitlement without its profile stops the app from launching. It doesn't touch the updater
+   archive, which was made before this step. Background: `docs/draft-links.md` § Opening links on
+   Mac without a browser.
+
 2. **If you changed `src-tauri/` MCP source, rebuild the live MCP binary IMMEDIATELY** (Rule #8 — the
    registered MCP server points at this exact path; leaving it stale/absent breaks the `cxmail` MCP):
    ```bash

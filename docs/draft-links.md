@@ -109,6 +109,14 @@ A missing ID, stale proposal, access failure or pending experiment review never
 substitutes a different campaign. An open proposal cannot turn into standard
 approval on refresh. All approvals still require a separate confirmation.
 
+On Mac the same rules apply: `cxmail://campaigns/<id>` with an optional
+`/plan`, `/approve` or `/resume`, or the public page itself, opens the Campaigns
+screen at that ID. A draft with recipients, or a campaign waiting for re-approval,
+opens its review, and so does a running campaign with new wording waiting.
+Everything else opens its details, where Resume is. A campaign that isn't there
+says so and changes nothing. The host in the link isn't checked, because opening
+only navigates.
+
 Older Remote links with a campaign hash try the native scheme on a fresh iOS
 browser navigation. Reloads, browser history, desktop and standalone web use
 stay in Remote. A web review also provides a manual handoff on iOS.
@@ -139,11 +147,59 @@ the file changes or is removed. An applied plan opens the progress dashboard.
 The phone reloads on foreground entry and pull to refresh. If a composer, chat,
 review or settings sheet is open, close it when ready and tap **Review proposed copy**.
 
+**Ordinary approval is blocked while a draft has wording waiting.** The draft's
+stored steps are the text the plan replaces, so approving them would send the
+wrong emails. `remote_campaigns::wording_waiting` answers for the desktop, the
+signed helper behind Remote and the phone: a draft, a plan file with its ID and no
+applied plan. A stale or unreadable file still blocks. Refresh the plan, or remove
+the file if it is no longer wanted. Campaigns a person has approved are not held:
+their stored text is what they chose. A draft an agent paused has no approval, so it
+still is.
+
+## Campaigns from another Mac
+
+Campaigns live in the database of the Mac that sends them, so another Mac's
+Campaigns screen would be empty. `campaign-host.json` in CXMail's application data
+names that Mac's Remote address, and the desktop commands in
+`src-tauri/src/commands/campaign_host.rs` go there instead of the local database.
+Remote's own login, fingerprint and approval rules decide everything.
+
+- On every other Mac: `python3 scripts/configure-campaign-host.py https://<host>:<port>`
+- On the Mac that runs them: the same with `--this-mac`. Its list and approvals stay
+  local. Only prepared wording is read through Remote, which owns the check that a
+  plan is still current.
+
+Restart CXMail afterwards. With no file nothing changes. A damaged file is an error,
+never a silent empty list. Editing recipients, recording outcomes, staging a plan
+file, reading replies in Results and campaign settings stay on the Mac that runs the
+campaigns, and the other Mac hides them. The script refuses on a Mac with unfinished
+campaigns of its own, because they would keep sending unseen, and `campaign_create`
+refuses there afterwards. A write is never retried: if the answer is
+lost, the message says it may have gone through.
+
+## Opening links on Mac without a browser
+
+macOS hands an `https` link straight to an app that claims its host, before any
+browser sees it. That needs three things to agree:
+
+1. The association lists the Mac app: set `LINK_MAC_APP_ID` for the Worker.
+   Check with `scripts/verify-draft-links.py … --app-id <iPhone app> --app-id <Mac app>`.
+   Apple's CDN can serve its old copy for up to six hours.
+2. A Developer ID provisioning profile (`MAC_APP_DIRECT`) for the app's explicit
+   identifier with Associated Domains enabled.
+3. `scripts/sign-mac-links.sh <CXMail.app> <host> <profile>` on the finished build. It
+   embeds the profile and signs the app again with the entitlement.
+
+They stay out of `tauri.conf.json`: the entitlement without a matching profile stops
+an app from launching, which would break every other build of this repository. A link
+clicked inside a browser page stays in the browser, so the public page keeps its button.
+
 ## Deployment and configuration
 
 1. Copy `integrations/draft-links/wrangler.example.toml` to ignored `wrangler.toml`.
    Configure a dedicated public hostname and `LINK_APP_ID` with the **signed**
-   application identifier (team prefix plus bundle id). Do not add mail/storage bindings.
+   application identifier (team prefix plus bundle id). `LINK_MAC_APP_ID` is optional
+   (see above). Do not add mail/storage bindings.
 2. Deploy: `wrangler deploy --config integrations/draft-links/wrangler.toml` using
    the established credential wrapper for your environment.
 3. Before installing the app, run:

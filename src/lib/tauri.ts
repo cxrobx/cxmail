@@ -6,6 +6,8 @@ import type {
   AddRecipientsResult,
   CampaignApproval,
   CampaignDetail,
+  CampaignChange,
+  CampaignHost,
   CampaignReplyContext,
   ExperimentPlan,
   CampaignPreview,
@@ -1013,6 +1015,12 @@ export const api = {
     }) => invoke<void>("publish_quickask_selection", { selection }),
   },
   campaigns: {
+    host: () => invoke<CampaignHost>("get_campaign_host"),
+    /** Prepared wording waiting for review, or null when there is none to review. */
+    change: (campaignId: string) =>
+      invoke<CampaignChange | null>("get_campaign_change", { campaignId }),
+    approveChange: (campaignId: string, reviewSha256: string, stepsSha256: string, listSha256: string) =>
+      invoke<void>("approve_campaign_change", { campaignId, reviewSha256, stepsSha256, listSha256 }),
     replyContext: (campaignId: string, recipientId: number) =>
       invoke<CampaignReplyContext>("campaign_reply_context", { campaignId, recipientId }),
     planFile: (campaignId: string) => invoke<string | null>("campaign_plan_file", {campaignId}),
@@ -1035,8 +1043,10 @@ export const api = {
       invoke<AddRecipientsResult>("add_campaign_recipients", { campaignId, recipients }),
     removeRecipients: (campaignId: string, emails: string[]) =>
       invoke<number>("remove_campaign_recipients", { campaignId, emails }),
-    approve: (campaignId: string, stepsSha256: string, listSha256: string) =>
-      invoke<CampaignApproval>("approve_campaign", { campaignId, stepsSha256, listSha256 }),
+    approve: (campaignId: string, stepsSha256: string, listSha256: string, reviewSha256?: string) =>
+      invoke<CampaignApproval>("approve_campaign", {
+        campaignId, stepsSha256, listSha256, reviewSha256: reviewSha256 ?? null,
+      }),
     resume: (campaignId: string, stepsSha256: string, listSha256: string) =>
       invoke<CampaignDetail>("resume_campaign", { campaignId, stepsSha256, listSha256 }),
     pause: (campaignId: string, reason?: string | null) =>

@@ -1,3 +1,4 @@
+use super::campaign_host::{elsewhere, require_local};
 use crate::db;
 use crate::db::campaigns::{
     AddRecipientsResult, CampaignApproval, CampaignDetail, CampaignPreview,
@@ -6,9 +7,10 @@ use crate::db::campaigns::{
 };
 use crate::error::AppError;
 use crate::{AppState, LockExt};
+use serde_json::json;
 use tauri::{AppHandle, Emitter, State};
 
-fn validate_non_empty_id(field: &str, value: &str) -> Result<String, AppError> {
+pub(crate) fn validate_non_empty_id(field: &str, value: &str) -> Result<String, AppError> {
     let trimmed = value.trim();
     if trimmed.is_empty() || trimmed.len() > 128 {
         return Err(AppError::General(format!("{field} is invalid")));
@@ -16,7 +18,7 @@ fn validate_non_empty_id(field: &str, value: &str) -> Result<String, AppError> {
     Ok(trimmed.to_string())
 }
 
-fn validate_sha256(field: &str, value: &str) -> Result<String, AppError> {
+pub(crate) fn validate_sha256(field: &str, value: &str) -> Result<String, AppError> {
     let trimmed = value.trim().to_ascii_lowercase();
     if trimmed.len() != 64 || !trimmed.chars().all(|c| c.is_ascii_hexdigit()) {
         return Err(AppError::General(format!(
@@ -43,6 +45,10 @@ pub async fn list_campaigns(
             return Err(AppError::General(format!("invalid campaign status filter: {st}")));
         }
     }
+    if let Some(host) = elsewhere(&state)? {
+        let query: Vec<_> = filter.map(|st| ("status", st)).into_iter().collect();
+        return host.get("/api/campaigns", &query).await;
+    }
     let conn = state.open_read_conn()?;
     db::campaigns::list_campaigns(&conn, filter)
 }
@@ -53,6 +59,9 @@ pub async fn get_campaign_detail(
     campaign_id: String,
 ) -> Result<CampaignDetail, AppError> {
     let id = validate_non_empty_id("campaign_id", &campaign_id)?;
+    if let Some(host) = elsewhere(&state)? {
+        return host.get("/api/campaign", &[("id", &id)]).await;
+    }
     let conn = state.open_read_conn()?;
     db::campaigns::get_campaign_detail(&conn, &id)?
         .ok_or_else(|| AppError::General(format!("campaign '{id}' not found")))
@@ -68,6 +77,7 @@ pub async fn campaign_reply_context(
     if recipient_id <= 0 {
         return Err(AppError::General("Invalid campaign recipient".into()));
     }
+    require_local(&state)?;
     let mut conn = state.open_read_conn()?;
     let tx = conn.transaction()?;
     db::campaigns::reply_context::get(&tx, &id, recipient_id)
@@ -77,6 +87,10 @@ pub async fn campaign_reply_context(
 pub async fn get_campaign_sidebar_summary(
     state: State<'_, AppState>,
 ) -> Result<CampaignSidebarSummary, AppError> {
+    if let Some(host) = elsewhere(&state)? {
+        let all: Vec<CampaignSummary> = host.get("/api/campaigns", &[]).await?;
+        return Ok(db::campaigns::summarize(&all));
+    }
     let conn = state.open_read_conn()?;
     db::campaigns::sidebar_summary(&conn)
 }
@@ -89,8 +103,18 @@ pub async fn preview_campaign(
 ) -> Result<CampaignPreview, AppError> {
     let id = validate_non_empty_id("campaign_id", &campaign_id)?;
     let count = sample_count.unwrap_or(3).clamp(1, 25);
-    let conn = state.open_read_conn()?;
-    db::campaigns::preview_campaign(&conn, &id, count, None)
+    if let Some(host) = elsewhere(&state)? {
+        return host
+            .get("/api/campaign-preview", &[("id", &id), ("samples", &count.to_string())])
+            .await;
+    }
+    // One snapshot: an edit between the samples and the fingerprints would let
+    // someone approve text they never saw.
+    let mut conn = state.open_read_conn()?;
+    let tx = conn.transaction()?;
+    let mut preview = db::campaigns::preview_campaign(&tx, &id, count, None)?;
+    crate::mcp_remote_campaigns::hold_unapplied_wording(&tx, &mut preview)?;
+    Ok(preview)
 }
 
 #[tauri::command]
@@ -99,6 +123,7 @@ pub async fn create_campaign(
     state: State<'_, AppState>,
     input: CreateCampaignInput,
 ) -> Result<CampaignDetail, AppError> {
+    require_local(&state)?;
     let detail = {
         let conn = state.db.safe_lock();
         db::campaigns::create_campaign(&conn, input, "desktop")?
@@ -114,6 +139,7 @@ pub async fn update_campaign(
     campaign_id: String,
     input: UpdateCampaignInput,
 ) -> Result<CampaignDetail, AppError> {
+    require_local(&state)?;
     let id = validate_non_empty_id("campaign_id", &campaign_id)?;
     let detail = {
         let conn = state.db.safe_lock();
@@ -130,6 +156,7 @@ pub async fn add_campaign_recipients(
     campaign_id: String,
     recipients: Vec<RecipientInput>,
 ) -> Result<AddRecipientsResult, AppError> {
+    require_local(&state)?;
     let id = validate_non_empty_id("campaign_id", &campaign_id)?;
     if recipients.len() > 10_000 {
         return Err(AppError::General(
@@ -151,6 +178,7 @@ pub async fn remove_campaign_recipients(
     campaign_id: String,
     emails: Vec<String>,
 ) -> Result<usize, AppError> {
+    require_local(&state)?;
     let id = validate_non_empty_id("campaign_id", &campaign_id)?;
     if emails.is_empty() {
         return Ok(0);
@@ -170,15 +198,28 @@ pub async fn approve_campaign(
     campaign_id: String,
     steps_sha256: String,
     list_sha256: String,
+    review_sha256: Option<String>,
 ) -> Result<CampaignApproval, AppError> {
     let id = validate_non_empty_id("campaign_id", &campaign_id)?;
     let steps_fp = validate_sha256("steps_sha256", &steps_sha256)?;
     let list_fp = validate_sha256("list_sha256", &list_sha256)?;
+    // A staged plan's approval is also bound to the whole snapshot shown.
+    let review = review_sha256.as_deref().map(|r| validate_sha256("review_sha256", r)).transpose()?;
+
+    if let Some(host) = elsewhere(&state)? {
+        let mut body = json!({"campaign_id": id, "steps_sha256": steps_fp, "list_sha256": list_fp});
+        if let Some(review) = review {
+            body["review_sha256"] = review.into();
+        }
+        return host.change(&app, "/api/campaigns/approve", body).await;
+    }
 
     let (approval, summary) = {
         let mut conn = state.db.safe_lock();
-        let approval =
-            db::campaigns::approve_campaign(&mut conn, &id, &steps_fp, &list_fp, "desktop")?;
+        crate::mcp_remote_campaigns::refuse_unapplied_wording(&conn, &id)?;
+        let approval = db::campaigns::approve_reviewed_campaign(
+            &mut conn, &id, &steps_fp, &list_fp, "desktop", review.as_deref(),
+        )?;
         let summary = db::campaigns::get_campaign_summary(&conn, &id)
             .ok()
             .flatten();
@@ -207,6 +248,10 @@ pub async fn resume_campaign(
     let id = validate_non_empty_id("campaign_id", &campaign_id)?;
     let steps_fp = validate_sha256("steps_sha256", &steps_sha256)?;
     let list_fp = validate_sha256("list_sha256", &list_sha256)?;
+    if let Some(host) = elsewhere(&state)? {
+        let body = json!({"campaign_id": id, "steps_sha256": steps_fp, "list_sha256": list_fp});
+        return host.change(&app, "/api/campaigns/resume", body).await;
+    }
 
     let detail = {
         let mut conn = state.db.safe_lock();
@@ -236,6 +281,10 @@ pub async fn pause_campaign(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or("desktop_pause");
+    if let Some(host) = elsewhere(&state)? {
+        let body = json!({"campaign_id": id, "reason": clean_reason});
+        return host.change(&app, "/api/campaigns/pause", body).await;
+    }
     let detail = {
         let conn = state.db.safe_lock();
         db::campaigns::pause_campaign(&conn, &id, clean_reason, "desktop")?
@@ -251,6 +300,9 @@ pub async fn stop_campaign(
     campaign_id: String,
 ) -> Result<CampaignDetail, AppError> {
     let id = validate_non_empty_id("campaign_id", &campaign_id)?;
+    if let Some(host) = elsewhere(&state)? {
+        return host.change(&app, "/api/campaigns/stop", json!({"campaign_id": id})).await;
+    }
     let detail = {
         let conn = state.db.safe_lock();
         db::campaigns::stop_campaign(&conn, &id, "desktop")?
@@ -269,6 +321,12 @@ pub async fn delete_campaign(
     campaign_id: String,
 ) -> Result<CampaignSummary, AppError> {
     let id = validate_non_empty_id("campaign_id", &campaign_id)?;
+    if let Some(host) = elsewhere(&state)? {
+        let mut reply: serde_json::Value =
+            host.change(&app, "/api/campaigns/delete", json!({"campaign_id": id})).await?;
+        return serde_json::from_value(reply["deleted"].take())
+            .map_err(|_| AppError::General("Deleted, but the reply was incomplete. Refresh the list.".into()));
+    }
     let deleted = {
         let conn = state.db.safe_lock();
         db::campaigns::delete_campaign(&conn, &id, "desktop")?
@@ -296,6 +354,10 @@ pub async fn set_campaign_start_date(
     if date.as_ref().is_some_and(|d| d.len() != 10) {
         return Err(AppError::General("start_date must look like 2026-12-14".into()));
     }
+    if let Some(host) = elsewhere(&state)? {
+        let body = json!({"campaign_id": id, "start_date": date});
+        return host.change(&app, "/api/campaigns/start-date", body).await;
+    }
     let detail = {
         let mut conn = state.db.safe_lock();
         db::campaigns::set_campaign_start_date(&mut conn, &id, date.as_deref(), "desktop")?
@@ -311,6 +373,7 @@ pub async fn set_account_campaign_sender(
     account_id: String,
     enabled: bool,
 ) -> Result<usize, AppError> {
+    require_local(&state)?;
     let id = validate_non_empty_id("account_id", &account_id)?;
     let paused = {
         let conn = state.db.safe_lock();
@@ -338,6 +401,7 @@ pub async fn set_campaign_protected_sender_domains(
     state: State<'_, AppState>,
     domains: String,
 ) -> Result<String, AppError> {
+    require_local(&state)?;
     db::campaigns::set_protected_sender_domains(&state.db.safe_lock(), &domains)
 }
 
@@ -355,6 +419,7 @@ pub async fn set_campaign_postal_address(
     state: State<'_, AppState>,
     address: String,
 ) -> Result<(), AppError> {
+    require_local(&state)?;
     if address.len() > 500 {
         return Err(AppError::General(
             "postal address must be 500 characters or fewer".into(),
@@ -384,6 +449,7 @@ pub async fn add_suppression(
     target: String,
     reason: Option<String>,
 ) -> Result<Suppression, AppError> {
+    require_local(&state)?;
     let clean_target = target.trim();
     if clean_target.is_empty() || clean_target.len() > 254 {
         return Err(AppError::General("suppression target is invalid".into()));
@@ -402,6 +468,7 @@ pub async fn remove_suppression(
     state: State<'_, AppState>,
     id: i64,
 ) -> Result<bool, AppError> {
+    require_local(&state)?;
     if id <= 0 {
         return Err(AppError::General("suppression id must be positive".into()));
     }
@@ -422,6 +489,7 @@ pub async fn stage_campaign_experiment(
     steps_sha256: String,
     list_sha256: String,
 ) -> Result<(), AppError> {
+    require_local(&state)?;
     db::campaigns::studio::stage(
         &mut state.db.safe_lock(), plan,
         &validate_sha256("steps", &steps_sha256)?,
@@ -440,6 +508,7 @@ pub async fn record_campaign_outcome(
     kind: String,
     value: String,
 ) -> Result<(), AppError> {
+    require_local(&state)?;
     db::campaigns::studio::record(&state.db.safe_lock(), &campaign_id, recipient_id, &kind, &value)?;
     let _ = app.emit("campaigns-changed", ());
     Ok(())
@@ -451,6 +520,7 @@ pub async fn campaign_plan_file(
     state: State<'_, AppState>,
     campaign_id: String,
 ) -> Result<Option<String>, AppError> {
+    require_local(&state)?;
     let id = validate_non_empty_id("campaign_id", &campaign_id)?;
     if !id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_') {
         return Ok(None);

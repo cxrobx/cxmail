@@ -8,7 +8,7 @@
 
 use crate::db;
 mod stage;
-pub use stage::{approve_proposal, preview_proposal, stage_proposal};
+pub use stage::{approve_proposal, preview_proposal, stage_proposal, valid_id, wording_waiting, WAITING_WORDING};
 use crate::db::campaigns::{
     CampaignApproval, CampaignDetail, CampaignPreview, CampaignSummary,
 };
@@ -83,7 +83,47 @@ pub fn preview(
                     [campaign_id], |r| r.get::<_, bool>(0))? {
         preview.review_sha256 = Some(db::campaigns::studio::review_version(&tx, campaign_id)?);
     }
+    hold_unapplied_wording(&tx, &mut preview)?;
     Ok(preview)
+}
+
+/// Campaigns made on a Mac that shows another Mac's campaigns would never appear
+/// on any screen. A file that can't be read refuses too: see `campaign_host.rs`.
+pub fn refuse_if_elsewhere(db_path: &str) -> Result<(), AppError> {
+    let file = std::path::Path::new(db_path).with_file_name("campaign-host.json");
+    if file.symlink_metadata().is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
+        return Ok(());
+    }
+    let here = std::fs::read(&file)
+        .ok()
+        .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+        .is_some_and(|v| v["this_mac"] == true);
+    if here {
+        return Ok(());
+    }
+    Err(AppError::General(
+        "Campaigns run on another Mac (campaign-host.json). Create this campaign with CXMail’s tools there.".into(),
+    ))
+}
+
+/// Block ordinary approval while a draft has a prepared plan nobody applied.
+pub fn hold_unapplied_wording(
+    conn: &Connection,
+    preview: &mut CampaignPreview,
+) -> Result<(), AppError> {
+    if wording_waiting(conn, &preview.campaign_id)? {
+        preview.blockers.push(WAITING_WORDING.into());
+    }
+    Ok(())
+}
+
+/// The same rule at the point of approval: a screen loaded before the plan was
+/// prepared, or an older client, must not get past it.
+pub fn refuse_unapplied_wording(conn: &Connection, campaign_id: &str) -> Result<(), AppError> {
+    if wording_waiting(conn, campaign_id)? {
+        return Err(AppError::General(format!("Cannot approve yet. {WAITING_WORDING}")));
+    }
+    Ok(())
 }
 
 pub fn approve(
@@ -94,6 +134,7 @@ pub fn approve(
     version: Option<&str>,
 ) -> Result<CampaignApproval, AppError> {
     let mut conn = open_db(db_path)?;
+    refuse_unapplied_wording(&conn, campaign_id)?;
     let approval = db::campaigns::approve_reviewed_campaign(
         &mut conn,
         campaign_id,
@@ -295,6 +336,19 @@ mod tests {
         let saved = set_postal_address(&path, "  1 Main St\nSpringfield  ").unwrap();
         assert_eq!(saved.as_deref(), Some("1 Main St\nSpringfield"));
         assert!(set_postal_address(&path, &"x".repeat(501)).is_err());
+    }
+
+    #[test]
+    fn campaigns_are_not_created_where_no_screen_would_show_them() {
+        let (dir, path) = temp_db();
+        let file = dir.0.join("campaign-host.json");
+        assert!(refuse_if_elsewhere(&path).is_ok(), "no setting: campaigns live here");
+        std::fs::write(&file, r#"{"base_url":"https://studio.example","this_mac":true}"#).unwrap();
+        assert!(refuse_if_elsewhere(&path).is_ok());
+        for other in [r#"{"base_url":"https://studio.example","this_mac":false}"#, "", "{}"] {
+            std::fs::write(&file, other).unwrap();
+            assert!(refuse_if_elsewhere(&path).is_err(), "{other}");
+        }
     }
 
     #[test]

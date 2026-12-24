@@ -6,3 +6,5 @@ workers_dev = false
 # routes = [{ pattern = "mail-links.example.com", custom_domain = true }]
 # [vars]
 # LINK_APP_ID = "ABCDEFGHIJ.app.cxmail.remote"
+# Optional: the Mac app, so https links open it without a browser (scripts/sign-mac-links.sh).
+# LINK_MAC_APP_ID = "ABCDEFGHIJ.com.cxmail.app"

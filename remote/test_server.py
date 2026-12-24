@@ -2174,6 +2174,14 @@ echo '{"found":true,"timed_out":false,"checked":1,"total":2,"unreachable":[]}'
             400,
         )
 
+        # The signed helper holds back a draft whose prepared wording nobody has
+        # applied. The page must show that reason, not ask for a pointless reload.
+        waiting = "Cannot approve yet. Newer wording is waiting for this draft."
+        with patch.object(server, "run_send_bin", side_effect=server.SendError(waiting)):
+            status, _, body = self.req("/api/campaigns/approve",
+                {"campaign_id": "camp-1", "steps_sha256": STEPS_SHA, "list_sha256": LIST_SHA})
+        self.assertEqual((status, json.loads(body)["error"]), (400, waiting))
+
         # GET list / detail / preview
         listed = self.j("/api/campaigns")
         self.assertEqual(len(listed), 1)

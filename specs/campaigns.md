@@ -306,6 +306,14 @@ rendered subject and the Message-ID; re-render from approved templates).
 5. **Shell guard:** Rule 11 in `~/.claude/hooks/deny-secret-exposure.sh` denies direct Bash
    invocation of `cxmail-mcp remote campaign-approve|campaign-resume|campaign-sender|campaign-postal-address|send-draft` with a reason
    pointing at CXMail Desktop and CXMail Remote.
+6. **Wording waiting for a draft:** the draft's stored steps are the text its prepared plan
+   replaces, so ordinary approval of that draft is refused on every surface until the plan is
+   applied, and its preview lists the reason as a blocker. One check, `stage::wording_waiting`,
+   answers for all of them. Any new way to approve a campaign must call it. Full rule:
+   `docs/draft-links.md`.
+7. **Another Mac:** with `campaign-host.json` present, the desktop's list, review, approve,
+   resume, pause, stop, delete and start date go to Remote on the Mac that sends. Everything
+   else refuses there instead of writing to a database no campaign runs from.
 
 
 ## Experiments and outcome review (v74)

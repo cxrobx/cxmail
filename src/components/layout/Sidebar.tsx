@@ -142,10 +142,13 @@ export default function Sidebar() {
       })
       .catch(() => {});
     window.addEventListener("cxmail:campaigns-changed", refresh);
+    // Campaigns on another Mac change without an event reaching this one.
+    window.addEventListener("focus", refresh);
     return () => {
       alive = false;
       unlisten?.();
       window.removeEventListener("cxmail:campaigns-changed", refresh);
+      window.removeEventListener("focus", refresh);
     };
   }, []);
 

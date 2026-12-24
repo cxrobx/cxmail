@@ -1,7 +1,10 @@
 import { act, render, waitFor } from "@testing-library/react";
 import { listen } from "@tauri-apps/api/event";
+import { getCurrent, onOpenUrl } from "@tauri-apps/plugin-deep-link";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import AppLayout from "@/components/layout/AppLayout";
+import { takeCampaignFocus } from "@/lib/campaignLink";
+import { openDraftLink } from "@/lib/draftLink";
 import { messageKey } from "@/lib/folderRuns";
 import { api } from "@/lib/tauri";
 import { useAccountStore } from "@/stores/accountStore";
@@ -13,6 +16,15 @@ vi.mock("@/components/layout/Sidebar", () => ({ default: () => <div>Sidebar</div
 vi.mock("@/components/layout/StatusBar", () => ({ default: () => <div>StatusBar</div> }));
 vi.mock("@/components/mail/MessageList", () => ({ default: () => <div>MessageList</div> }));
 vi.mock("@/components/mail/ReadingPane", () => ({ default: () => <div>ReadingPane</div> }));
+vi.mock("@/components/campaigns/CampaignsView", () => ({ default: () => <div>CampaignsView</div> }));
+vi.mock("@tauri-apps/plugin-deep-link", () => ({
+  onOpenUrl: vi.fn(async () => () => {}),
+  getCurrent: vi.fn(async () => null),
+}));
+vi.mock("@/lib/draftLink", async (real) => ({
+  ...(await real<typeof import("@/lib/draftLink")>()),
+  openDraftLink: vi.fn(async () => null),
+}));
 vi.mock("@/components/mail/ComposeModal", () => ({ default: () => <div>ComposeModal</div> }));
 vi.mock("@/components/mail/SearchBar", () => ({ default: () => <div>SearchBar</div> }));
 vi.mock("@/components/shared/CommandPalette", () => ({ default: () => <div>CommandPalette</div> }));
@@ -103,6 +115,51 @@ describe("AppLayout sync events", () => {
     render(<AppLayout />);
     await waitFor(() => expect(listeners.get("idle-new-mail")).toBeDefined());
   }
+
+  describe("links from outside", () => {
+    const id = `cmp_${"0af1".repeat(8)}`;
+    const draft = "0278e6ec-4dd4-4661-bd7e-b1cf34edb637";
+    beforeEach(() => {
+      takeCampaignFocus();
+      vi.mocked(getCurrent).mockResolvedValue(null);
+      useMailStore.setState({ specialView: null });
+      useUIStore.setState({ toasts: [] });
+    });
+    const open = async (url: string) => {
+      await renderLayout();
+      await waitFor(() => expect(onOpenUrl).toHaveBeenCalled());
+      await act(async () => vi.mocked(onOpenUrl).mock.lastCall![0]([url]));
+    };
+
+    it.each([`cxmail://campaigns/${id}/plan`, `https://links.example.com/campaigns/${id}`])(
+      "opens the campaign %s names",
+      async (url) => {
+        await open(url);
+        await waitFor(() => expect(useMailStore.getState().specialView).toBe("campaigns"));
+        expect(takeCampaignFocus()).toBe(id);
+        expect(openDraftLink).not.toHaveBeenCalled();
+      },
+    );
+
+    it("opens a campaign link that started the app", async () => {
+      vi.mocked(getCurrent).mockResolvedValue([`cxmail://campaigns/${id}/plan`]);
+      await renderLayout();
+      await waitFor(() => expect(takeCampaignFocus()).toBe(id));
+    });
+
+    it("opens a public draft page as that draft", async () => {
+      await open(`https://links.example.com/draft/${draft}`);
+      await waitFor(() => expect(openDraftLink).toHaveBeenCalledWith({ draftId: draft }));
+    });
+
+    it("says so when it can't open a link", async () => {
+      await open("cxmail://campaigns/not-an-id");
+      await waitFor(() =>
+        expect(useUIStore.getState().toasts.map((t) => t.message)).toEqual(["CXMail can't open that link."]),
+      );
+      expect(useMailStore.getState().specialView).toBeNull();
+    });
+  });
 
   it("syncs the folder when idle-new-mail fires", async () => {
     await renderLayout();

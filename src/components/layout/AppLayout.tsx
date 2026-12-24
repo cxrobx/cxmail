@@ -8,6 +8,7 @@ import { parseMailto, plainBodyToComposeHtml } from "@/lib/mailto";
 import { parseDraftLink, openDraftLink } from "@/lib/draftLink";
 import { isMessageLinkUrl, parseMessageLink, openMessageLink, showMessage } from "@/lib/messageLink";
 import { requestProposalFocus } from "@/components/mail/SendProposals";
+import { draftPageToAppLink, parseCampaignLink, requestCampaignFocus } from "@/lib/campaignLink";
 import { openDraftForEdit } from "@/lib/draftCompose";
 import Sidebar from "./Sidebar";
 import StatusBar from "./StatusBar";
@@ -92,6 +93,9 @@ async function handleDraftLinkUrl(url: string): Promise<void> {
   const link = parseDraftLink(url);
   if (!link) {
     console.error("cxmail link: not a draft link", url);
+    // Say so: a link that does nothing looks like a broken app.
+    await surfaceMainWindow("cxmail link");
+    useUIStore.getState().addToast({ message: "CXMail can't open that link.", type: "error", duration: 6000 });
     return;
   }
   const now = Date.now();
@@ -290,6 +294,19 @@ export default function AppLayout() {
       await surfaceMainWindow("send-proposal link");
       useMailStore.getState().setSpecialView("scheduled");
       if (id) requestProposalFocus(id);
+      return;
+    }
+    const campaign = parseCampaignLink(url ?? "");
+    if (campaign) {
+      await surfaceMainWindow("campaign link");
+      useUIStore.getState().setSettingsOpen(false);
+      useMailStore.getState().setSpecialView("campaigns");
+      requestCampaignFocus(campaign);
+      return;
+    }
+    const draftLink = draftPageToAppLink(url ?? "");
+    if (draftLink) {
+      await handleDraftLinkUrl(draftLink);
       return;
     }
     const original = /^cxmail:\/\/message\/([1-9]\d{0,18}\/[a-f0-9]{64})$/.exec(url);

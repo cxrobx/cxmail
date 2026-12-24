@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { AlertTriangle, Check, Plus, Search, ShieldBan, Trash2 } from "lucide-react";
 import { api } from "@/lib/tauri";
+import { useCampaignHost } from "@/hooks/useCampaignHost";
 import { useAccountStore } from "@/stores/accountStore";
 import { cn } from "@/lib/utils";
 import type { Suppression } from "@/types/campaigns";
@@ -11,6 +12,23 @@ function extractDomain(email: string): string {
 }
 
 export default function CampaignsSection() {
+  const host = useCampaignHost();
+  // This Mac's own senders and block list do nothing when campaigns run elsewhere.
+  if (host.remote) {
+    return (
+      <section id="settings-campaigns-section" className="space-y-2">
+        <h3 className="text-xs font-semibold text-content">Campaigns</h3>
+        <p className="text-[11px] leading-snug text-content-muted">
+          Campaigns run on {host.name}. Review, approve and pause them here. Change senders, the
+          postal address and the suppression list in CXMail on that Mac.
+        </p>
+      </section>
+    );
+  }
+  return <LocalCampaignSettings />;
+}
+
+function LocalCampaignSettings() {
   const accounts = useAccountStore((s) => s.accounts);
   const setAccounts = useAccountStore((s) => s.setAccounts);
 

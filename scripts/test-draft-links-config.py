@@ -3,6 +3,7 @@
 import gzip
 import json
 import runpy
+import sqlite3
 import tempfile
 import unittest
 from email.message import Message
@@ -53,11 +54,49 @@ class AssociationVerification(unittest.TestCase):
             return stream
 
         with patch('urllib.request.urlopen', side_effect=serve) as request, patch('builtins.print'):
-            verify('https://links.example.com', identifier)
+            verify('https://links.example.com', [identifier])
             self.assertEqual(request.call_count, 4)
             for stale in (False, True):
                 with self.assertRaisesRegex(SystemExit, 'Apple CDN'):
-                    verify('https://links.example.com', identifier)
+                    verify('https://links.example.com', [identifier])
+            stale = None
+            with self.assertRaisesRegex(SystemExit, 'signed apps'):
+                verify('https://links.example.com', [identifier, 'ABCDEFGHIJ.app.cxmail.desktop'])
+
+
+class CampaignHostConfiguration(unittest.TestCase):
+    configure = staticmethod(runpy.run_path(str(Path(__file__).with_name('configure-campaign-host.py')))['configure'])
+
+    def test_writes_the_file_the_app_reads(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for this_mac in (False, True):
+                self.configure('https://studio.example.com:18706/', this_mac, Path(tmp))
+                self.assertEqual(json.loads((Path(tmp) / 'campaign-host.json').read_text()),
+                                 {'base_url': 'https://studio.example.com:18706', 'this_mac': this_mac})
+
+    def test_refuses_what_the_app_would_refuse(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for base in ['http://studio.example.com', 'https://me:pw@studio.example.com', 'https://studio.example.com/x',
+                         'https://studio.example.com?a=1', 'https://100.64.0.1:18706', 'https://localhost', 'studio.example.com']:
+                with self.subTest(base=base), self.assertRaises(ValueError):
+                    self.configure(base, False, Path(tmp))
+            self.assertEqual(list(Path(tmp).iterdir()), [])
+
+    def test_refuses_to_hide_campaigns_that_would_keep_sending(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            database = sqlite3.connect(Path(tmp) / 'cxmail.db')
+            database.execute('CREATE TABLE campaigns(status TEXT)')
+            database.execute("INSERT INTO campaigns VALUES('completed')")
+            database.commit()
+            self.configure('https://studio.example.com', False, Path(tmp))
+            (Path(tmp) / 'campaign-host.json').unlink()
+            database.execute("INSERT INTO campaigns VALUES('approved')")
+            database.commit()
+            with self.assertRaisesRegex(ValueError, 'keep sending'):
+                self.configure('https://studio.example.com', False, Path(tmp))
+            self.assertFalse((Path(tmp) / 'campaign-host.json').exists())
+            self.configure('https://studio.example.com', True, Path(tmp))
+            database.close()
 
 
 if __name__ == '__main__':

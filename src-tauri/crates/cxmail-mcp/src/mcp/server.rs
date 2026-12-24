@@ -8335,6 +8335,8 @@ impl CxMailMcp {
         &self,
         Parameters(params): Parameters<CampaignCreateParams>,
     ) -> Result<CallToolResult, McpError> {
+        crate::remote_campaigns::refuse_if_elsewhere(&self.db_path)
+            .map_err(|e| McpError::invalid_params(e.to_string(), None))?;
         let conn = self.open_db()?;
         let steps = params
             .steps

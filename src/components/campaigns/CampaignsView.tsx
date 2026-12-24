@@ -25,12 +25,16 @@ import {
   Users,
 } from "lucide-react";
 import { Forecast, Results, Outcome } from "./Results";
+import PlannedWording from "./PlannedWording";
+import { useCampaignHost } from "@/hooks/useCampaignHost";
+import { CAMPAIGN_FOCUS_EVENT, takeCampaignFocus } from "@/lib/campaignLink";
 import { api } from "@/lib/tauri";
 import { useMailStore } from "@/stores/mailStore";
 import { useUIStore } from "@/stores/uiStore";
 import { cn } from "@/lib/utils";
 import type {
   CampaignDetail,
+  CampaignPlan,
   CampaignPreview,
   CampaignRecipient,
   CampaignSummary,
@@ -83,6 +87,13 @@ function todayYmd(): string {
 /** The start date can change until anything is sent; the backend enforces the same rule. */
 function canEditStartDate(c: Pick<CampaignSummary, "status" | "counts">): boolean {
   return c.status !== "completed" && c.status !== "stopped" && neverSent(c);
+}
+
+/** Someone has to approve this before it sends (again). */
+function needsApproval(
+  c: Pick<CampaignSummary, "status" | "needs_reapproval" | "pause_reason">,
+): boolean {
+  return c.status === "draft" || c.needs_reapproval || c.pause_reason === "approval_expired";
 }
 
 function statusPill(
@@ -189,11 +200,7 @@ function matchesFilter(c: CampaignSummary, filter: FilterKey): boolean {
     case "all":
       return true;
     case "needs_approval":
-      return (
-        c.needs_reapproval ||
-        c.status === "draft" ||
-        c.pause_reason === "approval_expired"
-      );
+      return needsApproval(c);
     case "sending":
       return c.status === "sending" || c.status === "approved";
     case "paused":
@@ -209,6 +216,7 @@ export default function CampaignsView() {
   const messageListWidth = useUIStore((s) => s.messageListWidth);
   const setSettingsOpen = useUIStore((s) => s.setSettingsOpen);
   const openCalendarMessage = useMailStore((s) => s.openCalendarMessage);
+  const host = useCampaignHost();
 
   const [campaigns, setCampaigns] = useState<CampaignSummary[]>([]);
   const [filter, setFilter] = useState<FilterKey>("all");
@@ -227,6 +235,8 @@ export default function CampaignsView() {
   // Approval screen inline takeover state
   const [reviewing, setReviewing] = useState(false);
   const [preview, setPreview] = useState<CampaignPreview | null>(null);
+  // Prepared wording this review would apply. Null for an ordinary approval.
+  const [plan, setPlan] = useState<CampaignPlan | null>(null);
   const [loadingPreview, setLoadingPreview] = useState(false);
   const [sampleIdx, setSampleIdx] = useState(0);
   const [stepIdx, setStepIdx] = useState(0);
@@ -234,50 +244,131 @@ export default function CampaignsView() {
   const [copiedHash, setCopiedHash] = useState<"steps" | "list" | null>(null);
   const [approveArmed, setApproveArmed] = useState(false);
   const armTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // Only the newest request may fill the screen. An older, slower answer could
+  // otherwise put one campaign's emails under another campaign's name.
+  const detailRequest = useRef(0);
+  const previewRequest = useRef(0);
+  const linkRequest = useRef(0);
+  const selected = useRef<string | null>(null);
+  selected.current = selectedId;
 
   const loadList = useCallback(async () => {
     try {
       const rows = await api.campaigns.list();
       setCampaigns(rows);
+      const kept = rows.some((r) => r.id === selected.current);
+      // The campaign under review is gone. The next one opens as details, never
+      // as a review nobody asked for.
+      if (selected.current && !kept) setReviewing(false);
       setSelectedId((prev) => {
         if (prev && rows.some((r) => r.id === prev)) return prev;
         return rows[0]?.id ?? null;
       });
+      return rows;
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
+      return null;
     } finally {
       setLoadingList(false);
     }
   }, []);
 
   const loadDetail = useCallback(async (id: string) => {
+    const request = ++detailRequest.current;
+    const current = () => request === detailRequest.current;
     setLoadingDetail(true);
     setError(null);
     try {
       const d = await api.campaigns.detail(id);
-      setDetail(d);
+      if (current()) setDetail(d);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      if (current()) setError(err instanceof Error ? err.message : String(err));
     } finally {
-      setLoadingDetail(false);
+      if (current()) setLoadingDetail(false);
     }
   }, []);
 
   const loadPreview = useCallback(async (id: string) => {
+    const request = ++previewRequest.current;
+    const current = () => request === previewRequest.current;
     setLoadingPreview(true);
+    setPreview(null);
+    setPlan(null);
     setError(null);
     setApproveArmed(false);
     setSampleIdx(0);
     setStepIdx(0);
+    let problem: unknown = null;
     try {
-      const p = await api.campaigns.preview(id, 3);
+      // Prepared wording comes first: it is what a draft's approval should send.
+      // If it can't be read, the ordinary preview still loads, and the backend
+      // blocks its approval for as long as a draft has wording waiting.
+      const change = await Promise.resolve(api.campaigns.change(id)).catch((err) => {
+        problem = err;
+        return null;
+      });
+      const p = change?.preview ?? (await api.campaigns.preview(id, 3));
+      if (!current()) return;
+      if (!change && (p.status === "approved" || p.status === "sending")) {
+        // Opened for a change that is gone. There is nothing to approve here.
+        setReviewing(false);
+      }
+      setPlan(change?.plan ?? null);
       setPreview(p);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      problem = err;
     } finally {
-      setLoadingPreview(false);
+      if (current()) {
+        if (problem) setError(problem instanceof Error ? problem.message : String(problem));
+        setLoadingPreview(false);
+      }
     }
   }, []);
+
+  /** Show the campaign a link names, never a different one. */
+  const openFromLink = useCallback(async (id: string) => {
+    const request = ++linkRequest.current;
+    const current = () => request === linkRequest.current;
+    setFilter("all");
+    setReviewing(false);
+    setError(null);
+    try {
+      const rows = await api.campaigns.list();
+      if (!current()) return;
+      setCampaigns(rows);
+      const row = rows.find((r) => r.id === id);
+      if (!row) {
+        useUIStore.getState().addToast({
+          message: "That campaign isn't here any more. It may have been deleted.",
+          type: "error",
+          duration: 6000,
+        });
+        return;
+      }
+      setSelectedId(id);
+      selected.current = id;
+      // A running campaign can have new wording waiting for the people it hasn't reached.
+      const review = needsApproval(row)
+        ? row.counts.eligible > 0 && row.status !== "stopped" && row.status !== "completed"
+        : Boolean(await Promise.resolve(api.campaigns.change(id)).catch(() => null));
+      // Someone may have picked another campaign while that was checked.
+      if (review && current() && selected.current === id) setReviewing(true);
+    } catch (err) {
+      if (current()) setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setLoadingList(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    const open = () => {
+      const id = takeCampaignFocus();
+      if (id) void openFromLink(id);
+    };
+    open();
+    window.addEventListener(CAMPAIGN_FOCUS_EVENT, open);
+    return () => window.removeEventListener(CAMPAIGN_FOCUS_EVENT, open);
+  }, [openFromLink]);
 
   useEffect(() => {
     void loadList();
@@ -326,6 +417,18 @@ export default function CampaignsView() {
     };
   }, [loadList, loadDetail, loadPreview, selectedId, reviewing]);
 
+  // The other Mac can't push its changes here, so look again on return. A review
+  // in progress is left alone: approval is refused there if anything changed.
+  useEffect(() => {
+    if (!host.remote) return;
+    const refresh = () => {
+      void loadList();
+      if (selectedId && !reviewing) void loadDetail(selectedId);
+    };
+    window.addEventListener("focus", refresh);
+    return () => window.removeEventListener("focus", refresh);
+  }, [host.remote, loadList, loadDetail, selectedId, reviewing]);
+
   const filteredCampaigns = useMemo(
     () => campaigns.filter((c) => matchesFilter(c, filter)),
     [campaigns, filter],
@@ -359,9 +462,7 @@ export default function CampaignsView() {
   };
 
   const handleOpenReview = () => {
-    if (!selectedId) return;
-    setReviewing(true);
-    void loadPreview(selectedId);
+    if (selectedId) setReviewing(true); // the effect above loads the preview
   };
 
   const handlePause = async () => {
@@ -481,11 +582,21 @@ export default function CampaignsView() {
     setActionBusy("approve");
     setError(null);
     try {
-      await api.campaigns.approve(
-        preview.campaign_id,
-        preview.steps_sha256,
-        preview.list_sha256,
-      );
+      if (plan && !plan.staged) {
+        await api.campaigns.approveChange(
+          plan.campaign_id,
+          plan.review_sha256,
+          preview.steps_sha256,
+          preview.list_sha256,
+        );
+      } else {
+        await api.campaigns.approve(
+          preview.campaign_id,
+          preview.steps_sha256,
+          preview.list_sha256,
+          ...(preview.review_sha256 ? [preview.review_sha256] : []),
+        );
+      }
       setApproveArmed(false);
       setReviewing(false);
       await loadDetail(preview.campaign_id);
@@ -493,6 +604,12 @@ export default function CampaignsView() {
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
       setApproveArmed(false);
+      // A lost answer may still have been approved. If so, show that instead of
+      // a review that would approve it a second time.
+      const id = preview.campaign_id;
+      const before = campaigns.find((c) => c.id === id);
+      const after = (await loadList())?.find((c) => c.id === id);
+      if (before && after && needsApproval(before) && !needsApproval(after)) setReviewing(false);
     } finally {
       setActionBusy(null);
     }
@@ -508,12 +625,9 @@ export default function CampaignsView() {
     }
   };
 
-  const summary = detail?.summary ?? null;
-  const needsApprovalAction =
-    summary !== null &&
-    (summary.status === "draft" ||
-      summary.needs_reapproval ||
-      summary.pause_reason === "approval_expired");
+  // While another campaign loads, `detail` still holds the last one.
+  const summary = detail && detail.summary.id === selectedId ? detail.summary : null;
+  const needsApprovalAction = summary !== null && needsApproval(summary);
   const canPause =
     summary !== null && (summary.status === "approved" || summary.status === "sending");
   const canResumeDirectly =
@@ -543,6 +657,9 @@ export default function CampaignsView() {
             <span className="tabular-nums text-xs text-content-muted">
               {campaigns.length}
             </span>
+            {host.remote && (
+              <span className="truncate text-[11px] text-content-muted">on {host.name}</span>
+            )}
           </div>
           <div className="flex items-center gap-1">
             <button
@@ -608,16 +725,19 @@ export default function CampaignsView() {
                 {campaigns.length === 0 ? "No campaigns yet" : "No campaigns match this filter"}
               </p>
               <p className="mt-1 text-[11px] leading-relaxed text-content-muted">
-                Enable a dedicated campaign sender account and postal address in Settings,
-                then ask Chat to prepare a draft and approve it here.
+                {host.remote
+                  ? `Campaigns on ${host.name} show here for review and approval.`
+                  : "Enable a dedicated campaign sender account and postal address in Settings, then ask Chat to prepare a draft and approve it here."}
               </p>
-              <button
-                type="button"
-                onClick={openSettingsCampaigns}
-                className="mt-3 rounded-md bg-elevated px-2.5 py-1 text-xs font-medium text-content hover:bg-surface"
-              >
-                Open Settings → Campaigns
-              </button>
+              {!host.remote && (
+                <button
+                  type="button"
+                  onClick={openSettingsCampaigns}
+                  className="mt-3 rounded-md bg-elevated px-2.5 py-1 text-xs font-medium text-content hover:bg-surface"
+                >
+                  Open Settings → Campaigns
+                </button>
+              )}
             </div>
           ) : (
             filteredCampaigns.map((c) => {
@@ -734,16 +854,18 @@ export default function CampaignsView() {
                     setReviewing(false);
                     setApproveArmed(false);
                   }}
-                  className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs text-content-secondary hover:bg-surface hover:text-content"
+                  className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-2 py-1 text-xs text-content-secondary hover:bg-surface hover:text-content"
                 >
                   <ArrowLeft className="h-3.5 w-3.5" />
                   Back to campaign
                 </button>
                 <div>
                   <h2 className="text-sm font-semibold text-content">
-                    {preview?.reapproval_kind === "delta"
-                      ? `Delta review: ${summary.name}`
-                      : `Review & approve: ${summary.name}`}
+                    {plan
+                      ? `Review new wording: ${summary.name}`
+                      : preview?.reapproval_kind === "delta"
+                        ? `Delta review: ${summary.name}`
+                        : `Review & approve: ${summary.name}`}
                   </h2>
                   <p className="text-[11px] text-content-secondary">
                     Sending from <span className="font-mono">{summary.sender_email}</span>
@@ -753,15 +875,19 @@ export default function CampaignsView() {
               <button
                 type="button"
                 onClick={() => void loadPreview(summary.id)}
-                className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs text-content-secondary hover:bg-surface hover:text-content"
+                className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-2 py-1 text-xs text-content-secondary hover:bg-surface hover:text-content"
               >
                 <RefreshCw className="h-3 w-3" />
                 Refresh preview
               </button>
             </div>
 
-            {loadingPreview || !preview ? (
+            {loadingPreview ? (
               <div className="p-6 text-xs text-content-muted">Rendering preview samples…</div>
+            ) : !preview ? (
+              <div className="p-6 text-xs text-content-muted">
+                This review couldn’t load. Use Refresh preview to try again.
+              </div>
             ) : (
               <div className="flex-1 overflow-y-auto px-5 py-4 space-y-5">
                 {/* Blockers */}
@@ -777,18 +903,31 @@ export default function CampaignsView() {
                         <li key={i}>{b}</li>
                       ))}
                     </ul>
-                    <button
-                      type="button"
-                      onClick={openSettingsCampaigns}
-                      className="rounded-md bg-elevated px-2.5 py-1 text-xs font-medium text-content hover:bg-surface"
-                    >
-                      Open Settings → Campaigns
-                    </button>
+                    {!host.remote && (
+                      <button
+                        type="button"
+                        onClick={openSettingsCampaigns}
+                        className="rounded-md bg-elevated px-2.5 py-1 text-xs font-medium text-content hover:bg-surface"
+                      >
+                        Open Settings → Campaigns
+                      </button>
+                    )}
+                  </div>
+                )}
+
+                {plan && (
+                  <div className="rounded-lg border border-accent/40 bg-accent/10 p-3 text-xs text-content">
+                    <strong className="text-accent">New wording:</strong>{" "}
+                    approving sends this to {plan.assignments.length}{" "}
+                    {plan.assignments.length === 1 ? "person" : "people"} not emailed yet, in place
+                    of the campaign’s earlier text.
+                    {plan.continuing > 0 &&
+                      ` ${plan.continuing} already emailed stay${plan.continuing === 1 ? "s" : ""} on the earlier text.`}
                   </div>
                 )}
 
                 {/* Delta banner */}
-                {preview.reapproval_kind === "delta" && (
+                {!plan && preview.reapproval_kind === "delta" && (
                   <div className="rounded-lg border border-warning/40 bg-warning/10 p-3 text-xs text-content">
                     <strong className="text-warning">Delta approval:</strong>{" "}
                     {preview.delta_new_count} new recipient
@@ -905,8 +1044,10 @@ export default function CampaignsView() {
                   })()}
                 </section>
 
-                {/* Raw step templates */}
-                <section className="space-y-2">
+                {plan && <PlannedWording plan={plan} />}
+
+                {/* Raw step templates: the text a plan replaces, so not shown with one */}
+                {!plan && <section className="space-y-2">
                   <h3 className="text-xs font-semibold uppercase tracking-wider text-content-muted">
                     Raw step templates ({preview.steps.length})
                   </h3>
@@ -935,7 +1076,7 @@ export default function CampaignsView() {
                       </div>
                     ))}
                   </div>
-                </section>
+                </section>}
 
                 {/* Recipient counts & exclusions */}
                 <section className="space-y-2">
@@ -1117,9 +1258,11 @@ export default function CampaignsView() {
                               ? ""
                               : "s"
                           }`
-                        : preview.reapproval_kind === "delta"
-                          ? "Approve new recipients"
-                          : "Approve and start"}
+                        : plan
+                          ? "Approve new wording"
+                          : preview.reapproval_kind === "delta"
+                            ? "Approve new recipients"
+                            : "Approve and start"}
                   </button>
                 </div>
               </div>
@@ -1424,7 +1567,7 @@ export default function CampaignsView() {
 
             {/* Tab content */}
             <div className="flex-1 overflow-y-auto px-5 py-4">
-              {tab === "results" && <Results key={summary.id} detail={detail} reload={() => {void loadList(); void loadDetail(summary.id)}} />}
+              {tab === "results" && <Results key={summary.id} detail={detail} readOnly={host.remote} reload={() => {void loadList(); void loadDetail(summary.id)}} />}
               {tab === "steps" && (
                 <div className="space-y-3">
                   {detail.steps.map((st) => (
@@ -1540,11 +1683,12 @@ export default function CampaignsView() {
                                   : (r.steps_sent ?? r.current_step ?? 0) > 0
                                     ? `Step ${r.steps_sent ?? r.current_step} of ${summary.step_count}`
                                     : "Not sent yet"}
-                                <Outcome detail={detail} recipient={r} reload={() => void loadDetail(summary.id)} />
+                                <Outcome detail={detail} recipient={r} readOnly={host.remote} reload={() => void loadDetail(summary.id)} />
                               </td>
                               <td className="px-3 py-2 text-right">
                                 <div className="inline-flex items-center gap-1.5">
-                                  {r.reply_account_id &&
+                                  {/* A reply's place in the mailbox is this-Mac-only, like recipient edits */}
+                                  {!host.remote && r.reply_account_id &&
                                     r.reply_folder_name &&
                                     r.reply_message_uid && (
                                       <button
@@ -1556,7 +1700,7 @@ export default function CampaignsView() {
                                         Open thread
                                       </button>
                                     )}
-                                  {(r.status === "pending" || r.status === "active") && (
+                                  {!host.remote && (r.status === "pending" || r.status === "active") && (
                                     <button
                                       type="button"
                                       onClick={() => void handleRemoveRecipient(r.email)}

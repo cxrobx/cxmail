@@ -2,7 +2,9 @@ import { describe, it, expect, beforeEach, vi } from "vitest";
 import { render, screen, waitFor, fireEvent } from "@testing-library/react";
 import CampaignsView from "@/components/campaigns/CampaignsView";
 import { api } from "@/lib/tauri";
-import type { CampaignDetail, CampaignPreview, CampaignSummary } from "@/types/campaigns";
+import { requestCampaignFocus, takeCampaignFocus } from "@/lib/campaignLink";
+import { useUIStore } from "@/stores/uiStore";
+import type { CampaignChange, CampaignDetail, CampaignPreview, CampaignSummary } from "@/types/campaigns";
 
 const STEPS_SHA = "a".repeat(64);
 const LIST_SHA = "b".repeat(64);
@@ -172,8 +174,49 @@ const previewFixture: CampaignPreview = {
   blockers: [],
 };
 
+const REVIEW_SHA = "c".repeat(64);
+const changeFixture: CampaignChange = {
+  campaign_id: "camp-1",
+  plan: {
+    campaign_id: "camp-1",
+    review_sha256: REVIEW_SHA,
+    staged: false,
+    sender_name: "Acme Team",
+    delay_days: 4,
+    continuing: 0,
+    assignments: [
+      {
+        id: 1,
+        email: "alex@beta.example",
+        variant: "Plain",
+        timezone: "America/Denver",
+        subject: "New subject",
+        opener: "New first email",
+        followup: "New second email",
+        followup_subject: "Re: New subject",
+      },
+    ],
+  },
+  preview: {
+    ...previewFixture,
+    status: "paused",
+    reapproval_kind: "full",
+    eligible_count: 1,
+    steps_sha256: "d".repeat(64),
+    review_sha256: REVIEW_SHA,
+    samples: [
+      {
+        ...previewFixture.samples[0],
+        steps: [{ ...previewFixture.samples[0].steps[0], subject: "New subject", body_plain: "New first email\n\nfooter" }],
+      },
+    ],
+  },
+};
+
 beforeEach(() => {
   vi.restoreAllMocks();
+  takeCampaignFocus();
+  useUIStore.setState({ toasts: [] });
 });
 
 describe("CampaignsView", () => {
@@ -365,5 +408,232 @@ describe("CampaignsView", () => {
     const row = await screen.findByTestId("campaign-start-date");
     expect(row.textContent).toMatch(/^Started /);
     expect(screen.queryByLabelText("Start date")).toBeNull();
+  });
+});
+
+describe("prepared wording", () => {
+  const show = () => {
+    vi.spyOn(api.campaigns, "list").mockResolvedValue([summaryFixture]);
+    vi.spyOn(api.campaigns, "detail").mockResolvedValue(detailFixture);
+    return {
+      preview: vi.spyOn(api.campaigns, "preview").mockResolvedValue(previewFixture),
+      approve: vi.spyOn(api.campaigns, "approve").mockRejectedValue(Error("old wording")),
+      approveChange: vi.spyOn(api.campaigns, "approveChange").mockResolvedValue(undefined),
+    };
+  };
+
+  it("reviews and approves the waiting wording, never the text it replaces", async () => {
+    const calls = show();
+    vi.spyOn(api.campaigns, "change").mockResolvedValue(changeFixture);
+    render(<CampaignsView />);
+    fireEvent.click(await screen.findByRole("button", { name: /Review & approve/i }));
+
+    await screen.findByText("Review new wording: Q4 Outreach");
+    expect(screen.getAllByText("New subject").length).toBeGreaterThan(0);
+    expect(screen.getByText("New second email")).toBeTruthy();
+    expect(screen.getByText("Email 2, 4 days later if no reply")).toBeTruthy();
+    // The stored templates are the old text. Showing them here would mislead.
+    expect(screen.queryByText(/Raw step templates/)).toBeNull();
+    expect(screen.queryByText("Quick note for {{company}}")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Approve new wording" }));
+    expect(calls.approveChange).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: /Confirm: approve for 1 recipient$/ }));
+    await waitFor(() =>
+      expect(calls.approveChange).toHaveBeenCalledWith("camp-1", REVIEW_SHA, "d".repeat(64), LIST_SHA),
+    );
+    expect(calls.approve).not.toHaveBeenCalled();
+    expect(calls.preview).not.toHaveBeenCalled();
+  });
+
+  it("approves an already applied plan the ordinary way, bound to the review shown", async () => {
+    const calls = show();
+    vi.spyOn(api.campaigns, "change").mockResolvedValue({
+      ...changeFixture,
+      plan: { ...changeFixture.plan, staged: true },
+    });
+    render(<CampaignsView />);
+    fireEvent.click(await screen.findByRole("button", { name: /Review & approve/i }));
+    fireEvent.click(await screen.findByRole("button", { name: "Approve new wording" }));
+    fireEvent.click(screen.getByRole("button", { name: /Confirm: approve/ }));
+    await waitFor(() =>
+      expect(calls.approve).toHaveBeenCalledWith("camp-1", "d".repeat(64), LIST_SHA, REVIEW_SHA),
+    );
+    expect(calls.approveChange).not.toHaveBeenCalled();
+  });
+
+  it("says why wording couldn't be read and keeps the backend's block on the old text", async () => {
+    const calls = show();
+    calls.preview.mockResolvedValue({ ...previewFixture, blockers: ["Newer wording is waiting for this draft."] });
+    vi.spyOn(api.campaigns, "change").mockRejectedValue(Error("Couldn’t read this proposal."));
+    render(<CampaignsView />);
+    fireEvent.click(await screen.findByRole("button", { name: /Review & approve/i }));
+    await screen.findByText("Couldn’t read this proposal.");
+    expect(screen.getByText("Newer wording is waiting for this draft.")).toBeTruthy();
+    expect((screen.getByRole("button", { name: "Approve and start" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("keeps a refusal on screen", async () => {
+    const calls = show();
+    calls.approveChange.mockRejectedValue(Error("Reload and review the proposal again."));
+    vi.spyOn(api.campaigns, "change").mockResolvedValue(changeFixture);
+    render(<CampaignsView />);
+    fireEvent.click(await screen.findByRole("button", { name: /Review & approve/i }));
+    fireEvent.click(await screen.findByRole("button", { name: "Approve new wording" }));
+    fireEvent.click(screen.getByRole("button", { name: /Confirm: approve/ }));
+    await screen.findByText("Reload and review the proposal again.");
+    expect(screen.getByText("Review new wording: Q4 Outreach")).toBeTruthy();
+  });
+
+  it("leaves the review when a lost answer turns out to have been approved", async () => {
+    const calls = show();
+    vi.spyOn(api.campaigns, "change").mockResolvedValue(changeFixture);
+    const approved: CampaignSummary = { ...summaryFixture, status: "approved" };
+    calls.approveChange.mockImplementation(async () => {
+      vi.spyOn(api.campaigns, "list").mockResolvedValue([approved]);
+      vi.spyOn(api.campaigns, "detail").mockResolvedValue({ ...detailFixture, summary: approved });
+      throw Error("No answer from studio. The change may have gone through.");
+    });
+    render(<CampaignsView />);
+    fireEvent.click(await screen.findByRole("button", { name: /Review & approve/i }));
+    fireEvent.click(await screen.findByRole("button", { name: "Approve new wording" }));
+    fireEvent.click(screen.getByRole("button", { name: /Confirm: approve/ }));
+    await waitFor(() => expect(screen.queryByText("Review new wording: Q4 Outreach")).toBeNull());
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: /^(Review & approve|Approve new wording|Approve and start)$/ })).toBeNull(),
+    );
+    expect(calls.approveChange).toHaveBeenCalledTimes(1);
+  });
+
+  it("never swaps another campaign into an open review", async () => {
+    const calls = show();
+    vi.spyOn(api.campaigns, "change").mockResolvedValue(null);
+    render(<CampaignsView />);
+    fireEvent.click(await screen.findByRole("button", { name: /Review & approve/i }));
+    await screen.findByText("Review & approve: Q4 Outreach");
+    const next: CampaignSummary = { ...summaryFixture, id: "camp-2", name: "Next one" };
+    vi.spyOn(api.campaigns, "list").mockResolvedValue([next]);
+    vi.spyOn(api.campaigns, "detail").mockResolvedValue({ ...detailFixture, summary: next });
+    fireEvent.click(screen.getByRole("button", { name: "Refresh campaigns" }));
+    await screen.findByRole("heading", { name: "Next one" });
+    expect(screen.queryByText(/^Review & approve: /)).toBeNull();
+    expect(calls.preview.mock.calls.every(([id]) => id === "camp-1")).toBe(true);
+  });
+});
+
+describe("campaign links", () => {
+  const other: CampaignSummary = { ...summaryFixture, id: "camp-2", name: "Linked" };
+  const load = (rows: CampaignSummary[]) => {
+    vi.spyOn(api.campaigns, "list").mockResolvedValue(rows);
+    vi.spyOn(api.campaigns, "detail").mockImplementation(async (id) => ({
+      ...detailFixture,
+      summary: rows.find((r) => r.id === id)!,
+    }));
+    vi.spyOn(api.campaigns, "change").mockResolvedValue(null);
+    return vi
+      .spyOn(api.campaigns, "preview")
+      .mockImplementation(async (id) => ({ ...previewFixture, campaign_id: id }));
+  };
+
+  it("opens the linked draft for review when the link came before the view", async () => {
+    const preview = load([summaryFixture, other]);
+    requestCampaignFocus("camp-2");
+    render(<CampaignsView />);
+    await screen.findByText("Review & approve: Linked");
+    expect(preview.mock.calls.every(([id]) => id === "camp-2")).toBe(true);
+  });
+
+  it("switches to a link that arrives while another campaign is open", async () => {
+    load([summaryFixture, { ...other, status: "completed" }]);
+    render(<CampaignsView />);
+    await screen.findByRole("button", { name: /Review & approve/i });
+    requestCampaignFocus("camp-2");
+    await screen.findByRole("heading", { name: "Linked" });
+    expect(screen.queryByRole("button", { name: /Review & approve/i })).toBeNull();
+  });
+
+  it("follows only the newest of two links", async () => {
+    load([summaryFixture, other]);
+    render(<CampaignsView />);
+    await screen.findByRole("button", { name: /Review & approve/i });
+    let slow: (rows: CampaignSummary[]) => void = () => {};
+    vi.spyOn(api.campaigns, "list").mockImplementationOnce(() => new Promise((done) => (slow = done)));
+    requestCampaignFocus("camp-1");
+    requestCampaignFocus("camp-2");
+    await screen.findByText("Review & approve: Linked");
+    slow([summaryFixture, other]);
+    await new Promise((done) => setTimeout(done, 20));
+    expect(screen.getByText("Review & approve: Linked")).toBeTruthy();
+  });
+
+  it("opens a running campaign's details, and its review when new wording is waiting", async () => {
+    const running = { ...other, status: "sending" };
+    load([summaryFixture, running]);
+    requestCampaignFocus("camp-2");
+    const { unmount } = render(<CampaignsView />);
+    await screen.findByRole("heading", { name: "Linked" });
+    expect(screen.queryByText(/Review new wording/)).toBeNull();
+    unmount();
+
+    vi.mocked(api.campaigns.change).mockResolvedValue({
+      ...changeFixture,
+      plan: { ...changeFixture.plan, campaign_id: "camp-2", continuing: 2 },
+    });
+    requestCampaignFocus("camp-2");
+    render(<CampaignsView />);
+    await screen.findByText("Review new wording: Linked");
+    expect(screen.getByText(/2 already emailed stay on the earlier text/)).toBeTruthy();
+  });
+
+  it("says a deleted campaign is gone and never opens a different one for review", async () => {
+    const preview = load([summaryFixture]);
+    requestCampaignFocus("camp-gone");
+    render(<CampaignsView />);
+    await waitFor(() =>
+      expect(useUIStore.getState().toasts.map((t) => t.message)).toEqual([
+        "That campaign isn't here any more. It may have been deleted.",
+      ]),
+    );
+    expect(preview).not.toHaveBeenCalled();
+    expect(screen.queryByText(/Review & approve: /)).toBeNull();
+  });
+
+  it("ignores a slow preview for a campaign that is no longer the one on screen", async () => {
+    const preview = load([summaryFixture, other]);
+    let finish!: (p: CampaignPreview) => void;
+    preview.mockImplementation((id) =>
+      id === "camp-1"
+        ? new Promise((done) => { finish = done; })
+        : Promise.resolve({ ...previewFixture, campaign_id: id, eligible_count: 7 }),
+    );
+    render(<CampaignsView />);
+    fireEvent.click(await screen.findByRole("button", { name: /Review & approve/i }));
+    await waitFor(() => expect(preview).toHaveBeenCalled());
+    requestCampaignFocus("camp-2");
+    await screen.findByText("Review & approve: Linked");
+    await waitFor(() => expect(preview).toHaveBeenCalledWith("camp-2", 3));
+    finish(previewFixture);
+    fireEvent.click(await screen.findByRole("button", { name: /Approve and start/i }));
+    expect(screen.getByRole("button", { name: /Confirm: approve for 7 recipients/i })).toBeTruthy();
+  });
+});
+
+describe("campaigns that run on another Mac", () => {
+  it("names that Mac and hides what only it can do", async () => {
+    vi.spyOn(api.campaigns, "host").mockResolvedValue({ remote: true, name: "studio" });
+    const list = vi.spyOn(api.campaigns, "list").mockResolvedValue([summaryFixture]);
+    vi.spyOn(api.campaigns, "detail").mockResolvedValue({
+      ...detailFixture,
+      recipients: [{ ...detailFixture.recipients[0], reply_account_id: "a", reply_folder_name: "INBOX", reply_message_uid: 4 }],
+    });
+    render(<CampaignsView />);
+    await screen.findByText("on studio");
+    fireEvent.click(await screen.findByRole("button", { name: /^Recipients/ }));
+    await screen.findByText("alex@beta.example");
+    expect(screen.queryByRole("button", { name: "Remove alex@beta.example" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Open thread" })).toBeNull();
+    const before = list.mock.calls.length;
+    window.dispatchEvent(new Event("focus"));
+    await waitFor(() => expect(list.mock.calls.length).toBeGreaterThan(before));
   });
 });

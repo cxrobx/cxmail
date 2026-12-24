@@ -1720,10 +1720,13 @@ fn approve_locked(
         )));
     }
 
-    if surface == "remote" && (version.is_some() || studio::load(tx, campaign_id)?.is_some()) {
-        if version != Some(studio::review_version(tx, campaign_id)?.as_str()) {
-            return Err(AppError::General("fingerprint_mismatch: reload the campaign".into()));
-        }
+    // Remote must name the version of a staged plan it showed. Any screen that
+    // names one is held to it.
+    let must_name = surface == "remote" && studio::load(tx, campaign_id)?.is_some();
+    if (must_name || version.is_some())
+        && version != Some(studio::review_version(tx, campaign_id)?.as_str())
+    {
+        return Err(AppError::General("fingerprint_mismatch: reload the campaign".into()));
     }
     let postal = get_postal_address(&tx)?;
     if postal.is_none() {
@@ -2403,11 +2406,15 @@ pub fn list_campaigns(
 }
 
 pub fn sidebar_summary(conn: &Connection) -> Result<CampaignSidebarSummary, AppError> {
-    let all = list_campaigns(conn, None)?;
+    Ok(summarize(&list_campaigns(conn, None)?))
+}
+
+/// The sidebar badge counts, also for a list read from the Mac that runs them.
+pub fn summarize(all: &[CampaignSummary]) -> CampaignSidebarSummary {
     let mut needs_approval = 0;
     let mut paused_stop_rule = 0;
     let mut sending = 0;
-    for c in &all {
+    for c in all {
         if c.needs_reapproval || (c.status == "draft" && c.counts.eligible > 0) {
             needs_approval += 1;
         }
@@ -2428,12 +2435,12 @@ pub fn sidebar_summary(conn: &Connection) -> Result<CampaignSidebarSummary, AppE
             sending += 1;
         }
     }
-    Ok(CampaignSidebarSummary {
+    CampaignSidebarSummary {
         needs_approval,
         paused_stop_rule,
         sending,
         total: all.len() as i32,
-    })
+    }
 }
 
 pub fn get_campaign_summary(

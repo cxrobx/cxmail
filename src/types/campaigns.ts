@@ -213,6 +213,43 @@ export interface CampaignPreview {
   needs_reapproval: boolean;
   reapproval_kind: string | null;
   blockers: string[];
+  /** Set when a plan is applied: approval through the other Mac must send it back. */
+  review_sha256?: string | null;
+}
+
+/** Where campaigns run. `remote` means another Mac, reached through CXMail Remote. */
+export interface CampaignHost {
+  remote: boolean;
+  name: string;
+}
+
+/** Prepared wording for the people a campaign hasn't emailed yet (`campaign_plan.py`). */
+export interface CampaignPlan {
+  campaign_id: string;
+  review_sha256: string;
+  /** Already applied and waiting for approval, so ordinary approval covers it. */
+  staged: boolean;
+  sender_name: string;
+  delay_days: number;
+  /** People already emailed, who stay on their current sequence. */
+  continuing: number;
+  assignments: {
+    id: number;
+    email: string;
+    variant: string;
+    timezone: string;
+    district?: string | null;
+    subject: string;
+    opener: string;
+    followup: string;
+    followup_subject: string;
+  }[];
+}
+
+export interface CampaignChange {
+  campaign_id: string;
+  plan: CampaignPlan;
+  preview: CampaignPreview;
 }
 
 export interface Suppression {

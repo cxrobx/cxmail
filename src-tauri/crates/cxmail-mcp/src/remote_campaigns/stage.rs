@@ -71,6 +71,50 @@ fn directory() -> Result<std::path::PathBuf, AppError> {
         .join("CXMail Outreach"))
 }
 
+/// Shown as a blocker and returned as the refusal, so every screen says the same.
+pub const WAITING_WORDING: &str = "Newer wording is waiting for this draft, and approving here \
+would send the old text. Open the campaign in CXMail on your Mac or iPhone to review the new \
+wording. If it doesn’t appear there, the prepared plan is out of date and needs a refresh first.";
+
+/// A draft with a prepared plan nobody has applied yet. Its stored templates are
+/// the text the plan replaces, so ordinary approval would send the wrong emails.
+/// A plan that is stale or unreadable still counts: that means nobody has
+/// reviewed current wording, not that the old wording is right. Once a person has
+/// approved a campaign its own text is what they chose. Status alone doesn't say
+/// that: an agent can pause a draft, and approval accepts a paused campaign.
+pub fn wording_waiting(conn: &rusqlite::Connection, id: &str) -> Result<bool, AppError> {
+    waiting_in(conn, &directory()?, id)
+}
+
+fn waiting_in(conn: &rusqlite::Connection, dir: &Path, id: &str) -> Result<bool, AppError> {
+    if !valid_id(id) {
+        return Ok(false);
+    }
+    let unapplied: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM campaigns c WHERE c.id=?1
+         AND (c.status='draft' OR (c.status NOT IN ('stopped','completed')
+              AND NOT EXISTS(SELECT 1 FROM campaign_approvals a WHERE a.campaign_id=c.id)))
+         AND NOT EXISTS(SELECT 1 FROM campaign_experiments e WHERE e.campaign_id=c.id))",
+        [id],
+        |r| r.get(0),
+    )?;
+    if !unapplied {
+        return Ok(false);
+    }
+    match dir.join(format!("{id}.json")).symlink_metadata() {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e.into()),
+    }
+}
+
+pub fn valid_id(id: &str) -> bool {
+    id.len() == 36
+        && id.strip_prefix("cmp_").is_some_and(|hex| {
+            hex.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        })
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Approval {
@@ -86,12 +130,7 @@ fn checked_plan(
     request: &Stage,
 ) -> Result<(studio::Plan, Vec<u8>, u128), AppError> {
     let id = &request.campaign_id;
-    if !id.starts_with("cmp_")
-        || id.len() != 36
-        || !id[4..]
-            .bytes()
-            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
-    {
+    if !valid_id(id) {
         return Err(conflict());
     }
     let version = studio::review_version(tx, id)?;
@@ -320,6 +359,42 @@ with sqlite3.connect(db) as c:
     }
 
     #[test]
+    fn a_draft_with_unapplied_wording_is_held_back_until_the_plan_is_applied() {
+        let (dir, path) = super::super::tests::temp_db();
+        let conn = open_db(&path).unwrap();
+        let id = "cmp_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        conn.execute("INSERT INTO campaigns(id,name,account_id,status) VALUES(?1,'Studio','acct-1','draft')", [id])
+            .unwrap();
+        let waiting = || waiting_in(&conn, &dir.0, id).unwrap();
+        let file = dir.0.join(format!("{id}.json"));
+        assert!(!waiting(), "no plan file, nothing waiting");
+        assert!(!waiting_in(&conn, &dir.0.join("missing"), id).unwrap());
+        // Damaged or stale is not permission to send the old wording.
+        std::fs::write(&file, "{not json").unwrap();
+        assert!(waiting());
+        std::fs::remove_file(&file).unwrap();
+        std::os::unix::fs::symlink(dir.0.join("gone"), &file).unwrap();
+        assert!(waiting(), "a dangling link is still a plan someone put there");
+        campaigns::pause_campaign(&conn, id, "agent", "mcp").unwrap();
+        assert!(waiting(), "pausing a draft is not an approval");
+        conn.execute("INSERT INTO campaign_approvals(campaign_id,steps_sha256,list_sha256,account_id,
+            daily_cap,min_gap_seconds,max_gap_seconds,window_days,window_start_hour,window_end_hour,
+            expires_at,approver_surface,approval_kind,recipient_count)
+            VALUES(?1,'s','l','acct-1',10,1,2,'1',9,17,'2027-01-01','desktop','full',1)", [id]).unwrap();
+        for status in ["approved", "sending", "paused", "completed", "stopped"] {
+            conn.execute("UPDATE campaigns SET status=?1", [status]).unwrap();
+            assert!(!waiting(), "{status} campaigns keep the text already approved");
+        }
+        conn.execute("UPDATE campaigns SET status='draft'", []).unwrap();
+        assert!(waiting());
+        conn.execute("INSERT INTO campaign_experiments VALUES(?1,'{}')", [id]).unwrap();
+        assert!(!waiting(), "an applied plan is what the preview renders");
+        for other in ["cmp_test", "../cmp_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", ""] {
+            assert!(!waiting_in(&conn, &dir.0, other).unwrap());
+        }
+    }
+
+    #[test]
     fn proposal_review_and_atomic_stage() {
         let (dir, path) = super::super::tests::temp_db();
         let mut conn = open_db(&path).unwrap();
@@ -399,20 +474,22 @@ with sqlite3.connect(db) as c:
                 .unwrap(),
             0
         );
-        let approve = |c: &mut rusqlite::Connection, v: Option<&str>| {
+        let approve_on = |c: &mut rusqlite::Connection, surface: &str, v: Option<&str>| {
             campaigns::approve_reviewed_campaign(
                 c,
                 id,
                 &preview.steps_sha256,
                 &preview.list_sha256,
-                "remote",
+                surface,
                 v,
             )
         };
+        let approve = |c: &mut rusqlite::Connection, v: Option<&str>| approve_on(c, "remote", v);
         assert!(approve(&mut conn, None).is_err());
         conn.execute_batch("UPDATE campaigns SET window_start_hour=10")
             .unwrap();
         assert!(approve(&mut conn, preview.review_sha256.as_deref()).is_err());
+        assert!(approve_on(&mut conn, "desktop", preview.review_sha256.as_deref()).is_err());
         let fresh = super::super::preview(&path, id, 3).unwrap();
         approve(&mut conn, fresh.review_sha256.as_deref()).unwrap();
         assert!(approve(&mut conn, fresh.review_sha256.as_deref()).is_err());

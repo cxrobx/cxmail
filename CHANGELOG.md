@@ -4,6 +4,11 @@ All notable changes to CXMail are documented here.
 
 ## Unreleased
 
+### Added
+- **Campaigns on your other Mac.** Campaigns live on the Mac that sends them. CXMail on a second Mac can now list, review, approve, pause and stop them there, over Tailscale. Set it up with `scripts/configure-campaign-host.py`.
+- **Review prepared wording on the Mac.** When a campaign has prepared wording waiting, Review & approve shows it person by person, with both emails, and approves it in one step, as on iPhone.
+- **Links can skip the browser on Mac.** A build signed with `scripts/sign-mac-links.sh` opens `https` draft and campaign links itself.
+
 ### Changed
 - **Open in Session starts with the short ID.** The prompt is a few lines instead of a page, and no longer repeats the sender's raw subject line to the agent.
 - **Emails start higher on iPhone.** The reader no longer spends its first line on the word "Message". The sender, with their initial, date and recipients, sits at the top in one row you can tap for details, and the subject is right above the email. Recipients are easier to read, and a failed domain check now says so in words. Needs iOS build 34.
@@ -23,6 +28,8 @@ All notable changes to CXMail are documented here.
 - **Paper-toned light mode on iPhone.** The inbox, reader, chat and composer use a warm paper canvas (#F4F1EC) with lighter cards (#FAF8F4) instead of a near-white.
 
 ### Fixed
+- **Campaign links open on Mac.** `cxmail://campaigns/…` links did nothing: the app stayed in the background and nothing said why. They now open that campaign, ready to review if it needs approval. Any link CXMail can't open says so.
+- **A draft can't be approved with its old wording.** While prepared wording is waiting for a draft, the ordinary approval on Mac, iPhone and the web is blocked and says where to review the new text. Before, it showed the text being replaced and would have sent it.
 - **Pictures in the body of an email arrive.** A picture placed in the text, a signature logo or a picture in a quoted reply was sent in a form Gmail and Outlook remove, so the other person saw a broken image. They now travel as proper embedded pictures.
 - **An attached picture stays on its draft.** Opening a draft with an attached PNG or photo dropped the file, and the next save or send went out without it. Attached pictures sent from Gmail also show in the attachment list now, once the message is loaded again.
 - **A dropped connection can't lose mail any more.** If the server hung up halfway through a sync, CXMail took what it had for the whole answer: it could skip the rest of the new mail for good, or remove emails that were still there. It now stops and tries again. One message the server can't hand over no longer holds up the rest. Deleting many emails through an agent also stops when the folder can't be opened, and only removes what the server really deleted.

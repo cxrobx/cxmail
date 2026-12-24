@@ -4,15 +4,21 @@ import worker from "../index.js";
 const id = "0278e6ec-4dd4-4661-bd7e-b1cf34edb637";
 const env = new Proxy({ LINK_APP_ID: "ABCDEFGHIJ.app.cxmail.remote" }, {
   get(target, key) {
-    if (key === "LINK_APP_ID") return target[key];
+    if (key === "LINK_APP_ID" || key === "LINK_MAC_APP_ID") return target[key];
     throw new Error(`Public metadata accessed an unexpected binding: ${String(key)}`);
   }
 });
+const both = { LINK_APP_ID: "ABCDEFGHIJ.app.cxmail.remote", LINK_MAC_APP_ID: "ABCDEFGHIJ.app.cxmail.desktop" };
 const get = (path, method = "GET", config = env) => worker.fetch(new Request(`https://links.example.com${path}`, { method }), config);
 test("association advertises only draft and campaign links", async () => {
   const r = await get("/.well-known/apple-app-site-association");
   assert.equal(r.status, 200);
   assert.deepEqual(await r.json(), { applinks: { details: [{ appIDs: [env.LINK_APP_ID], components: [{ "/": "/draft/*" }, { "/": "/campaigns/*" }] }] } });
+});
+test("a Mac app joins the association only when configured, and a bad one serves nothing", async () => {
+  const path = "/.well-known/apple-app-site-association";
+  assert.deepEqual((await (await get(path, "GET", both)).json()).applinks.details[0].appIDs, [both.LINK_APP_ID, both.LINK_MAC_APP_ID]);
+  assert.equal((await get(path, "GET", { ...both, LINK_MAC_APP_ID: "com.no.team" })).status, 404);
 });
 test("all UUIDs get the generic fallback; no existence oracle or network access", async () => {
   for (const draft of [id, "00000000-0000-0000-0000-000000000000"]) {
@@ -48,6 +54,8 @@ test("campaign handoff is navigation only and never resolves a plan", async () =
     const target = `cxmail://campaigns/${campaign}/plan`;
     assert.ok(body.includes(`href="${target}"`));
     assert.ok(body.includes(`location.replace(${JSON.stringify(target)})`));
+    assert.ok(body.includes("Mac or iPhone"));
+    assert.ok(body.includes("Open Link"));
     assert.doesNotMatch(body, /https?:|\/api\/|\.ts\.net|fetch\(|@/);
     assert.equal(r.headers.get("Cache-Control"), "no-store");
     assert.equal(r.headers.get("Referrer-Policy"), "no-referrer");

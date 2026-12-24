@@ -16,9 +16,10 @@ export function Forecast({ data: f }: { data?: SendForecast }) {
   </div>;
 }
 
-type Props = { detail: CampaignDetail; reload: () => void };
+/** `readOnly`: campaigns run on another Mac, which keeps replies, outcomes and plan files. */
+type Props = { detail: CampaignDetail; reload: () => void; readOnly?: boolean };
 const metrics = ["assigned","contacted","followed","interested","referral","declined","automatic","review","unsubscribed","bounced","gift","meeting","signup","activated","customer"];
-export function Results({detail: d, reload}: Props) {
+export function Results({detail: d, reload, readOnly = false}: Props) {
   const [plan,setPlan]=useState<ExperimentPlan>();
   const [error,setError]=useState("");
   const [busy,setBusy]=useState(false);
@@ -50,7 +51,7 @@ export function Results({detail: d, reload}: Props) {
     catch(e){setError(String(e))}finally{setBusy(false)}
   }
   return <section className="space-y-4 text-xs text-content-secondary">
-    <CampaignResponses detail={d}/>
+    {!readOnly && <CampaignResponses detail={d}/>}
     <h3 className="font-semibold text-content">Outcomes by recipient</h3>
     <div className="overflow-x-auto">
       <table className="w-full text-right tabular-nums">
@@ -61,11 +62,11 @@ export function Results({detail: d, reload}: Props) {
         </tr>)}</tbody>
       </table>
     </div>
-    <p>Interest uses unique contacts as the denominator. Check suggested reply labels in Recipients. Product matches and meetings can also be recorded there.</p>
+    <p>Interest uses unique contacts as the denominator. {readOnly ? "Replies are in your inbox. Record outcomes on the Mac that runs the campaigns." : "Check suggested reply labels in Recipients. Product matches and meetings can also be recorded there."}</p>
     <h3 className="font-semibold text-content">Mailbox health</h3>
     <p>{d.summary.counts.sends_failed} failed · {d.summary.counts.sends_unknown} uncertain · {d.summary.counts.bounced} bounced</p>
     <p>{p.health ?? "No authentication check yet. Delivery to the inbox is unconfirmed."}</p>
-    {d.steps.length===2 && d.summary.counts.pending>0 && !["stopped","completed"].includes(d.summary.status) && arms.every(([a])=>a==="Original") &&
+    {!readOnly && d.steps.length===2 && d.summary.counts.pending>0 && !["stopped","completed"].includes(d.summary.status) && arms.every(([a])=>a==="Original") &&
       <div className="space-y-3 border-t border-border-subtle pt-3">
         <h3 className="font-semibold text-content">Compare new outreach</h3>
         <p>Import a campaign plan for pending recipients. Anyone already contacted stays on their existing sequence.</p>
@@ -86,12 +87,13 @@ export function Results({detail: d, reload}: Props) {
       </div>}
   </section>
 }
-export function Outcome({detail:d, recipient:r, reload}: Props & {recipient:CampaignRecipient}) {
+export function Outcome({detail:d, recipient:r, reload, readOnly = false}: Props & {recipient:CampaignRecipient}) {
   const [error,setError]=useState("");
   const [busy,setBusy]=useState(false);
   const p=d.performance;
   if(!p)return null;
   const flags=p.outcomes[r.id];
+  if(readOnly)return <div>{[p.assignments[r.id],p.replies[r.id],...(flags??[])].filter(Boolean).join(" · ")}</div>;
   async function save(kind:string,value:string){
     setBusy(true);
     try{await api.campaigns.outcome(d.summary.id,r.id,kind,value);reload()}
