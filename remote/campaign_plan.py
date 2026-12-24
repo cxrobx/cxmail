@@ -10,6 +10,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 DIRECTORY = os.path.expanduser("~/Library/Application Support/CXMail Outreach")
 MAX_BYTES = 8_000_000
+STALE = {"error": "This proposal is out of date. Refresh the plan on the Mac."}
 
 # Same ordered, integer/text/null projections as the signed helper. Only the
 # digest crosses the API. Include even edits within the same timestamp second.
@@ -87,6 +88,22 @@ def _parse(raw, cid):
     return plan
 
 
+def outdated_draft(conn, cid):
+    """True when rebuilding the prepared plan could unblock a draft nobody approved.
+
+    Same drafts as `wording_waiting` in the signed helper: approval refuses them
+    while an unapplied plan exists, so a stale plan leaves no way forward.
+    """
+    if not os.path.lexists(os.path.join(DIRECTORY, cid + ".json")) or not conn.execute("""
+        SELECT 1 FROM campaigns c WHERE c.id=?
+          AND (c.status='draft' OR (c.status NOT IN ('stopped','completed')
+               AND NOT EXISTS(SELECT 1 FROM campaign_approvals a WHERE a.campaign_id=c.id)))
+          AND NOT EXISTS(SELECT 1 FROM campaign_experiments e WHERE e.campaign_id=c.id)
+    """, (cid,)).fetchone():
+        return False
+    return review(conn, "id=" + cid) == (409, STALE)
+
+
 def review(conn, query, *, changes=False):
     """Use a single query-only snapshot. Never fall back to live copy."""
     match = re.fullmatch(r"id=(cmp_[0-9a-f]{32})", query)
@@ -94,7 +111,7 @@ def review(conn, query, *, changes=False):
         return 400, {"error": "Invalid campaign link."}
     cid = match[1]
     missing = 404, {"error": "No prepared plan is available for this campaign."}
-    stale = 409, {"error": "This proposal is out of date. Refresh the plan on the Mac."}
+    stale = 409, STALE
     conn.execute("BEGIN")
     stored = None
     if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='campaign_experiments'").fetchone():

@@ -51,6 +51,8 @@ struct CampaignDestination: View {
         switch route {
         case .settings: CampaignSettingsView(store: store)
         case .campaign(let id): CampaignDetailView(store: store, id: id).id(route)
+        case .review(let id, .approve) where CampaignPlanLink.validID(id) != nil:
+            CampaignApprovalView(store: store, id: id).id(route)
         case .review(let id, let mode): CampaignReviewView(store: store, id: id, mode: mode).id(route)
         case .step(let id, let order): CampaignStepView(store: store, id: id, stepOrder: order)
         }
@@ -579,6 +581,23 @@ struct CampaignDetailView: View {
 }
 
 // MARK: - Review & approve
+
+/// Opens the wording that will send. A draft with a prepared plan is reviewed from
+/// that plan, which the mini updates first if the draft changed since. Only a
+/// campaign without one falls through to its own text.
+private struct CampaignApprovalView: View {
+    let store: CampaignsStore
+    let id: String
+    @State private var standard = false
+
+    var body: some View {
+        if standard {
+            CampaignReviewView(store: store, id: id, mode: .approve)
+        } else {
+            CampaignPlanView(store: store, id: id, openStandard: { _ in standard = true })
+        }
+    }
+}
 
 struct CampaignReviewView: View {
     @Bindable var store: CampaignsStore

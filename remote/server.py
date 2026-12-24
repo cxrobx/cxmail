@@ -98,6 +98,10 @@ SEND_BIN = os.environ.get("CXMAIL_SEND_BIN", "/Applications/CXMail.app/Contents/
 # Optional binary for Proposed Reply alone. That subcommand only reads mail and
 # returns before any migration, so it can be newer than the send helper.
 REPLY_BIN = os.environ.get("CXMAIL_REPLY_BIN", "")
+# Optional command that rebuilds one campaign's prepared plan. The campaign ID is
+# added as the last argument. It writes the plan file only, never mail.
+PLAN_REFRESH = shlex.split(os.environ.get("CXMAIL_PLAN_REFRESH", ""))
+PLAN_REFRESH_LOCK = threading.Lock()
 SEARCH_BIN = os.environ.get("CXMAIL_SEARCH_BIN", SEND_BIN)
 SCHEDULE_PATH = os.environ.get('CXMAIL_SCHEDULE_DB', os.path.expanduser(
     '~/Library/Application Support/com.cxmail.remote/scheduled.sqlite'))
@@ -1271,6 +1275,36 @@ def run_send_bin(*args, payload=None):
             sys.stderr.write("send-draft: {} ms total\n".format(int((time.monotonic() - started) * 1000)))
 
 
+def refresh_outdated_plan(cid):
+    """Rebuild an unapproved draft's plan if the campaign was edited after it.
+
+    Returns False only when the plan is still out of date. Nothing is approved
+    here: the phone then reviews the new plan under its new version.
+    """
+    def outdated():
+        with contextlib.closing(db()) as c:
+            return campaign_plan.outdated_draft(c, cid)
+    if DEV or not PLAN_REFRESH or not outdated():
+        return True
+    # One at a time, checked again inside: a second rebuild would change the
+    # version somebody has just started reading.
+    with PLAN_REFRESH_LOCK:
+        if not outdated():
+            return True
+        try:
+            p = subprocess.run(PLAN_REFRESH + [cid], stdin=subprocess.DEVNULL, capture_output=True,
+                               text=True, timeout=60)
+            result = "exit {}".format(p.returncode)
+            if p.returncode:
+                # The last line names the exception. Earlier ones can hold private data.
+                last = (p.stderr.strip().splitlines() or [""])[-1]
+                result += " " + last.split(":")[0][:80]
+        except (OSError, subprocess.TimeoutExpired) as e:
+            result = type(e).__name__
+        sys.stderr.write("campaign plan refresh: {}\n".format(result))
+        return not outdated()
+
+
 def log_send_timings(out):
     """Log and drop the helper's per-step send timings; the phone doesn't use them."""
     steps = out.pop("timings_ms", None) if isinstance(out, dict) else None
@@ -2304,6 +2338,9 @@ class Handler(BaseHTTPRequestHandler):
                 if url.params or url.fragment:
                     return self._err(400, "Invalid campaign link.")
                 try:
+                    cid = re.fullmatch(r"id=(cmp_[0-9a-f]{32})", url.query)
+                    if cid and not refresh_outdated_plan(cid[1]):
+                        return self._err(503, "Couldn’t update this campaign’s wording. Try again.")
                     with db() as c:
                         status, plan = campaign_plan.review(c, url.query, changes=True)
                     if status != 200 or plan.get("progress"):

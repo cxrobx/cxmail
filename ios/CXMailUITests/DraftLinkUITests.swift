@@ -288,6 +288,28 @@ final class DraftLinkUITests: XCTestCase {
         XCTAssertFalse(approve.exists)
     }
 
+    /// Review & approve on a draft with a prepared plan shows that plan, not a
+    /// "newer wording is waiting" refusal that sends the person somewhere else.
+    func testReviewAndApproveOpensThePreparedWording() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let id = "cmp_" + String(repeating: "a", count: 32)
+        app.launchArguments = ["--uitesting", "--reset", "--open-url", "cxmail://campaigns/\(id)/approve"]
+        app.start()
+        let approve = app.buttons["approveChanges"]
+        XCTAssertTrue(approve.appears(within: 12))
+        XCTAssertTrue(app.staticTexts["Open studio for alex"].exists)
+        XCTAssertFalse(app.staticTexts["campaignBlocker"].exists)
+        XCTAssertFalse(app.buttons["approveCampaign"].exists)
+        XCTAssertFalse(app.buttons["confirmChanges"].exists, "Opening it approves nothing")
+        let shot = XCTAttachment(screenshot: duoScreen.screenshot())
+        shot.name = "Review and approve prepared wording"; shot.lifetime = .keepAlways; add(shot)
+        approve.tap()
+        let confirm = app.buttons["confirmChanges"].firstMatch
+        XCTAssertTrue(confirm.appears(within: 5)); confirm.tap()
+        XCTAssertTrue(app.staticTexts["Emails sent"].appears(within: 10))
+    }
+
     func testBlockedApprovalIsDisabled() throws {
         let app = XCUIApplication()
         app.launchArguments = ["--uitesting", "--reset", "--blocked-change", "--open-url", try campaignURL("a", universal: false).absoluteString]

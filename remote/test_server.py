@@ -2089,6 +2089,46 @@ echo '{"found":true,"timed_out":false,"checked":1,"total":2,"unreachable":[]}'
                                  (404, "No prepared plan is available for this campaign."))
                 self.assertEqual(self.req(stage, body)[0], 409)
                 self.assertEqual(self.req(approve, reviewed)[0], 409)
+                # Same edit on a draft nobody approved: the phone rebuilds the plan.
+                c.execute("CREATE TABLE campaign_approvals(campaign_id)")
+                refreshed, untouched = [], subprocess.CompletedProcess([], 0, "", "")
+                def rebuild(command, **_):
+                    refreshed.append(command)
+                    write(plan)
+                    return untouched
+                with patch.object(server, "PLAN_REFRESH", ["/opt/rebuild", "--campaign"]):
+                    for status, approved, waits in [("draft", False, True), ("paused", False, True),
+                                                    ("paused", True, False), ("sending", True, False)]:
+                        c.execute("UPDATE campaigns SET status=?", (status,))
+                        c.execute("DELETE FROM campaign_approvals")
+                        if approved:
+                            c.execute("INSERT INTO campaign_approvals VALUES (?)", (cid,))
+                        c.commit()
+                        os.utime(path, (1, 1))
+                        refreshed.clear()
+                        with patch.object(server.subprocess, "run", side_effect=rebuild), \
+                                patch.object(server, "run_send_bin", side_effect=lambda *_, payload: dict(reviewed, **payload)):
+                            self.assertEqual(self.req(change_url, login=None)[0], 403)
+                            self.assertEqual(refreshed, [])
+                            self.assertEqual(self.req(change_url)[0], 200 if waits else 404)
+                            self.assertEqual(refreshed, [["/opt/rebuild", "--campaign", cid]] if waits else [])
+                            if waits:  # a current plan is never rebuilt under the reader
+                                self.assertEqual(self.req(change_url)[0], 200)
+                                self.assertEqual(len(refreshed), 1)
+                    c.execute("UPDATE campaigns SET status='draft'")
+                    c.execute("DELETE FROM campaign_approvals")
+                    c.commit()
+                    os.utime(path, (1, 1))
+                    # Still stale afterwards: say so, never fall back to the old wording.
+                    for outcome in [dict(return_value=untouched), dict(side_effect=OSError),
+                                    dict(return_value=subprocess.CompletedProcess([], 1, "", "KeyError: 'alex@studio.example'"))]:
+                        with patch.object(server.subprocess, "run", **outcome), \
+                                patch.object(server.sys, "stderr") as log:
+                            self.assertEqual(self.req(change_url)[0], 503)
+                            self.assertNotIn("studio.example", str(log.write.call_args_list))
+                    self.assertEqual(self.req(stage, body)[0], 409)
+                self.assertEqual(self.req(change_url)[0], 404)  # no command configured
+                c.execute("UPDATE campaigns SET status='sending'")
                 write(plan)
                 c.execute("INSERT INTO campaign_sends VALUES (?, 7, 'sending', 1, NULL, NULL)", (cid,))
                 c.commit()

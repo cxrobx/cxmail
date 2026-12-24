@@ -30,6 +30,7 @@ All notable changes to CXMail are documented here.
 
 ### Fixed
 - **Sidebar numbers match what they open.** An account folder counted the same email again in All Mail, plus Drafts and Spam; it now counts inboxes only. Needs You no longer counts items you dismissed or put off.
+- **Review & approve on iPhone always opens the current wording.** A draft edited after its wording was prepared used to stop at "Newer wording is waiting". The mini now updates the wording when you open it, and you approve that version. Needs iOS build 35 and `CXMAIL_PLAN_REFRESH` on the Mac.
 - **Campaign links open on Mac.** `cxmail://campaigns/…` links did nothing: the app stayed in the background and nothing said why. They now open that campaign, ready to review if it needs approval. Any link CXMail can't open says so.
 - **A draft can't be approved with its old wording.** While prepared wording is waiting for a draft, the ordinary approval on Mac, iPhone and the web is blocked and says where to review the new text. Before, it showed the text being replaced and would have sent it.
 - **Pictures in the body of an email arrive.** A picture placed in the text, a signature logo or a picture in a quoted reply was sent in a form Gmail and Outlook remove, so the other person saw a broken image. They now travel as proper embedded pictures.

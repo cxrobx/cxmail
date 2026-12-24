@@ -215,6 +215,13 @@ A plan older than the campaign counts as no plan: this route returns the same 40
 as a missing file, and the phone opens the ordinary campaign screen. Staging and
 approving an outdated plan still return 409.
 
+A draft nobody has approved can't use that ordinary screen while a plan is waiting.
+Set `CXMAIL_PLAN_REFRESH` to a command that rebuilds one plan and this route runs it
+first when such a draft's plan is out of date, with the campaign ID as the last
+argument. The command writes the plan file and nothing else. If the plan is still out
+of date afterwards the route returns 503, never the old wording. `install.sh` keeps
+the setting when it reinstalls the service.
+
 The final confirmation sends `POST /api/campaigns/approve-changes` with only
 `campaign_id`, `review_sha256`, `steps_sha256` and `list_sha256`. The signed
 `remote campaign-approve --changes` helper rechecks the file and snapshot

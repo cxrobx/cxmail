@@ -151,8 +151,11 @@ review or settings sheet is open, close it when ready and tap **Review proposed 
 stored steps are the text the plan replaces, so approving them would send the
 wrong emails. `remote_campaigns::wording_waiting` answers for the desktop, the
 signed helper behind Remote and the phone: a draft, a plan file with its ID and no
-applied plan. A stale or unreadable file still blocks. Refresh the plan, or remove
-the file if it is no longer wanted. Campaigns a person has approved are not held:
+applied plan. A stale or unreadable file still blocks. On iPhone (build 35 or later),
+**Review & approve** opens the prepared wording instead, and the mini rebuilds a stale
+plan first when `CXMAIL_PLAN_REFRESH` is set (see
+[remote/README.md](../remote/README.md#campaign-proposals)). Otherwise refresh the
+plan, or remove the file if it is no longer wanted. Campaigns a person has approved are not held:
 their stored text is what they chose. A draft an agent paused has no approval, so it
 still is.
 
