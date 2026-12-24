@@ -975,8 +975,9 @@ function emailCheckSection(check, campaignId, reload) {
     .filter(([n]) => n > 0).map(([n, word]) => n + " " + word).join(" · ");
   const row = (e) => {
     let armed = false, timer;
+    const reasons = e.reasons.join("; ");
     const why = [e.state === "allowed" ? "You chose to send this anyway." : null,
-      e.state === "unchecked" && !e.reasons.length ? "Not checked yet" : null, e.reasons.join("; ")].filter(Boolean).join(" ");
+      e.state === "unchecked" && !e.reasons.length ? "Not checked yet" : null, reasons && reasons[0].toUpperCase() + reasons.slice(1)].filter(Boolean).join(" ");
     const btn = e.can_allow ? h("button", { class: "cpill", "aria-label": "Send anyway to " + e.email }, "Send anyway") : null;
     btn?.addEventListener("click", async () => {
       if (!armed) {

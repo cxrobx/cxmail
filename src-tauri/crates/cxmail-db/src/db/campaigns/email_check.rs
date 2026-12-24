@@ -4,11 +4,15 @@
 //! and one fingerprint of the words, so any later edit counts as not checked.
 use super::*;
 use cxmail_core::campaigns::sha256_hex;
+use rusqlite::Transaction;
 
 /// Turned on by the first recorded verdict. "0" turns it off.
 pub const SETTING: &str = "require_email_check";
 
+/// All of it or none: with the table but not the triggers, a verdict could turn
+/// the rule on while an older copy of the app still sends past it.
 pub fn migrate(conn: &Connection) -> rusqlite::Result<()> {
+    let conn = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS campaign_email_checks (
             recipient_id INTEGER NOT NULL REFERENCES campaign_recipients(id) ON DELETE CASCADE,
@@ -29,7 +33,7 @@ pub fn migrate(conn: &Connection) -> rusqlite::Result<()> {
         )
     };
     if !column("status")? {
-        return Ok(());
+        return conn.commit();
     }
     if !column("check_sha256")? {
         conn.execute_batch("ALTER TABLE campaign_sends ADD COLUMN check_sha256 TEXT;")?;
@@ -48,7 +52,7 @@ pub fn migrate(conn: &Connection) -> rusqlite::Result<()> {
              BEGIN SELECT RAISE(ABORT,'Campaign email has not passed its check'); END;"
         ))?;
     }
-    Ok(())
+    conn.commit()
 }
 
 pub fn required(conn: &Connection) -> Result<bool, AppError> {
@@ -70,6 +74,26 @@ pub struct Email {
     pub email: String,
     pub content_sha256: String,
     pub steps: Vec<Words>,
+    /// It may send as it stands: it passed, or a person chose to send it anyway.
+    #[serde(default)]
+    pub cleared: bool,
+    #[serde(default)]
+    pub allowed: bool,
+    /// Prepared wording that isn't in the campaign yet.
+    #[serde(default)]
+    pub proposed: bool,
+}
+
+/// The subject this person really got. A follow-up without its own subject
+/// answers that one, whatever the first step says now.
+fn sent_subject(conn: &Connection, rid: i64) -> Result<Option<String>, AppError> {
+    Ok(conn
+        .prepare_cached(
+            "SELECT coalesce(rendered_subject,'') FROM campaign_sends
+             WHERE recipient_id=?1 AND step_order=1 AND status='sent'",
+        )?
+        .query_row([rid], |r| r.get(0))
+        .optional()?)
 }
 
 /// None when a value is missing. The runner excludes that recipient by itself.
@@ -80,11 +104,13 @@ pub(super) fn email(
     rid: i64,
     address: &str,
     slots: &BTreeMap<String, String>,
+    sent_subject: Option<String>,
 ) -> Option<Email> {
     let mut words: Vec<Words> = Vec::with_capacity(steps.len());
     for base in steps {
         let step = studio::step(plan, rid, base.to_canonical());
         let subject = match words.first() {
+            None if sent_subject.is_some() => Ok(sent_subject.clone().unwrap_or_default()),
             None => render_template(step.subject_template.as_deref().unwrap_or(""), declared, slots),
             Some(first) => render_step_subject(&step, &first.subject, declared, slots),
         };
@@ -100,6 +126,9 @@ pub(super) fn email(
         email: address.into(),
         content_sha256: sha256_hex(&exact),
         steps: words,
+        cleared: false,
+        allowed: false,
+        proposed: false,
     })
 }
 
@@ -168,7 +197,8 @@ pub(super) fn summary(
     )?;
     let mut out = Summary::default();
     for r in still_to_send(recipients, steps) {
-        let words = email(plan, steps, declared, r.id, &r.email, &r.slots);
+        let sent = sent_subject(conn, r.id)?;
+        let words = email(plan, steps, declared, r.id, &r.email, &r.slots, sent);
         let (sha, subject) = words
             .map(|w| (w.content_sha256, w.steps.into_iter().next().map(|s| s.subject)))
             .unwrap_or_default();
@@ -219,6 +249,7 @@ pub fn export(
 ) -> Result<Vec<Email>, AppError> {
     let mut detail = get_campaign_detail(conn, id)?
         .ok_or_else(|| AppError::General(format!("campaign '{id}' not found")))?;
+    let proposed = plan.is_some();
     let plan = match plan {
         Some(plan) => {
             studio::project(conn, &mut detail, &plan)?;
@@ -226,11 +257,25 @@ pub fn export(
         }
         None => studio::load(conn, id)?,
     };
-    Ok(still_to_send(&detail.recipients, &detail.steps)
-        .filter_map(|r| {
-            email(plan.as_ref(), &detail.steps, &detail.summary.slots, r.id, &r.email, &r.slots)
-        })
-        .collect())
+    let mut out = Vec::new();
+    for r in still_to_send(&detail.recipients, &detail.steps) {
+        let sent = sent_subject(conn, r.id)?;
+        let slots = &detail.summary.slots;
+        let Some(mut e) = email(plan.as_ref(), &detail.steps, slots, r.id, &r.email, &r.slots, sent)
+        else {
+            continue;
+        };
+        e.proposed = proposed;
+        e.cleared = cleared(conn, r.id, &e.content_sha256)?;
+        e.allowed = conn
+            .prepare_cached(
+                "SELECT EXISTS(SELECT 1 FROM campaign_email_checks WHERE recipient_id=?1
+                 AND content_sha256=?2 AND allowed_by IS NOT NULL)",
+            )?
+            .query_row(params![r.id, e.content_sha256], |x| x.get(0))?;
+        out.push(e);
+    }
+    Ok(out)
 }
 
 #[derive(Debug, Deserialize)]
@@ -254,6 +299,16 @@ fn is_sha(value: &str) -> bool {
 pub fn record(conn: &mut Connection, id: &str, verdicts: &[Verdict]) -> Result<usize, AppError> {
     let invalid = || AppError::General("Invalid email check result".into());
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    // The database enforces the rule. Never turn it on where it can't.
+    let guards: i64 = tx.query_row(
+        "SELECT count(*) FROM sqlite_master WHERE type='trigger' AND tbl_name='campaign_sends'
+         AND name IN ('campaign_email_check_insert','campaign_email_check_update')",
+        [],
+        |r| r.get(0),
+    )?;
+    if guards != 2 {
+        return Err(AppError::General("CXMail hasn't finished updating its database".into()));
+    }
     let now = Utc::now().to_rfc3339();
     let mut saved = 0;
     {
@@ -292,13 +347,16 @@ pub fn record(conn: &mut Connection, id: &str, verdicts: &[Verdict]) -> Result<u
 }
 
 /// Send one held email anyway. HUMAN-ONLY, bound to the words the person read.
-/// The campaign's own approval, limits and schedule still apply.
+/// The campaign's own approval, limits and schedule still apply. `prepared` is
+/// the wording waiting for approval now, if any. Words from an older screen are
+/// refused even though their verdict is still on record.
 pub fn allow(
     conn: &mut Connection,
     id: &str,
     recipient_id: i64,
     content_sha256: &str,
     surface: &str,
+    prepared: &[Email],
 ) -> Result<CampaignDetail, AppError> {
     if !is_human_actor(surface) {
         return Err(AppError::General(format!(
@@ -316,17 +374,16 @@ pub fn allow(
         return Err(changed());
     }
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let current = export(&tx, id, None)?
-        .into_iter()
-        .any(|e| e.recipient_id == recipient_id && e.content_sha256 == sha);
-    // Prepared wording isn't in the campaign yet, but its verdict is on record.
+    let is_it = |e: &Email| e.recipient_id == recipient_id && e.content_sha256 == sha;
+    let current = export(&tx, id, None)?.iter().any(is_it);
+    // Prepared wording: only a recorded verdict proves what the reader was shown.
     let checked: bool = tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM campaign_email_checks k JOIN campaign_recipients r ON r.id=k.recipient_id
          WHERE r.id=?1 AND r.campaign_id=?2 AND k.content_sha256=?3 AND r.status IN ('pending','active'))",
         params![recipient_id, id, sha],
         |r| r.get(0),
     )?;
-    if !current && !checked {
+    if !current && !(checked && prepared.iter().any(is_it)) {
         return Err(changed());
     }
     tx.execute(

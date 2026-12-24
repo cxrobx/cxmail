@@ -52,9 +52,9 @@ describe("email check", () => {
     expect(
       screen.getByText("Email check: 74 passed · 1 held · 1 not checked yet · 1 sending anyway"),
     ).toBeTruthy();
-    expect(screen.getByText("the subject is too long")).toBeTruthy();
+    expect(screen.getByText("The subject is too long")).toBeTruthy();
     expect(screen.getByText("Not checked yet")).toBeTruthy();
-    expect(screen.getByText("You chose to send this anyway. the subject is too long")).toBeTruthy();
+    expect(screen.getByText("You chose to send this anyway. The subject is too long")).toBeTruthy();
     expect(screen.getAllByRole("button")).toHaveLength(1);
   });
 

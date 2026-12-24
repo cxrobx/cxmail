@@ -2991,6 +2991,11 @@ pub fn claim_next_send(
             if let Some(arm)=experiment.as_ref().and_then(|p|p.assignments.get(&recipient_id)){
                 if !studio::allowed(arm,&recipient_email,now_utc,&recent,&window_days,window_start_hour,window_end_hour){continue}
             }
+            let step1_subject = prev_sends
+                .iter()
+                .find(|(ord, _, _, _, _)| *ord == 1)
+                .and_then(|(_, _, subj, _, _)| subj.clone())
+                .unwrap_or_default();
             // Held, or edited since its check: skip it, so it can't block the others.
             let mut check_sha256 = None;
             if must_pass {
@@ -3001,6 +3006,7 @@ pub fn claim_next_send(
                     recipient_id,
                     &recipient_email,
                     &r_slots,
+                    (next_step_order > 1).then(|| step1_subject.clone()),
                 ) else {
                     continue;
                 };
@@ -3010,11 +3016,6 @@ pub fn claim_next_send(
                 check_sha256 = Some(words.content_sha256);
             }
             let canonical_step = studio::step(experiment.as_ref(), recipient_id,step.to_canonical());
-            let step1_subject = prev_sends
-                .iter()
-                .find(|(ord, _, _, _, _)| *ord == 1)
-                .and_then(|(_, _, subj, _, _)| subj.clone())
-                .unwrap_or_default();
             let rendered_subject = if next_step_order == 1 {
                 match render_template(
                     canonical_step.subject_template.as_deref().unwrap_or(""),
@@ -4489,14 +4490,14 @@ mod tests {
         // Only a person, and only for the words on their screen.
         let (rid, sha) = (mail[0].recipient_id, mail[0].content_sha256.clone());
         for actor in ["mcp", "agent", "runner", ""] {
-            assert!(email_check::allow(&mut conn, &id, rid, &sha, actor).is_err(), "{actor}");
+            assert!(email_check::allow(&mut conn, &id, rid, &sha, actor, &[]).is_err(), "{actor}");
         }
         for wrong in ["", "x", &mail[2].content_sha256, &"0".repeat(64)] {
-            let e = email_check::allow(&mut conn, &id, rid, wrong, "desktop").unwrap_err();
+            let e = email_check::allow(&mut conn, &id, rid, wrong, "desktop", &[]).unwrap_err();
             assert!(e.to_string().contains("fingerprint_mismatch"), "{e}");
         }
         assert!(claim_next_send(&mut conn, later, offset).unwrap().0.is_none());
-        let after = email_check::allow(&mut conn, &id, rid, &sha, "remote").unwrap();
+        let after = email_check::allow(&mut conn, &id, rid, &sha, "remote", &[]).unwrap();
         assert_eq!(after.email_check.as_ref().unwrap().allowed, 1);
         assert_eq!((after.events[0].event_type.as_str(), after.events[0].actor.as_str()),
                    ("held_email_allowed", "remote"));
@@ -4556,6 +4557,69 @@ mod tests {
         ] {
             assert!(email_check::record(&mut conn, &id, &[bad]).is_err());
         }
+    }
+
+    #[test]
+    fn a_follow_up_is_checked_with_the_subject_it_really_answers() {
+        let mut conn = setup_db();
+        let offset = FixedOffset::west_opt(5 * 3600).unwrap();
+        let now = offset.with_ymd_and_hms(2026, 11, 30, 10, 0, 0).unwrap().with_timezone(&Utc);
+        let id = create_campaign(&conn, sample_create("acc1"), "agent").unwrap().summary.id;
+        add_recipients(&conn, &id, &[rec("sam@acme.example", "Sam", "Acme")], "agent").unwrap();
+        approve_now(&mut conn, &id);
+        let first = claim_next_send(&mut conn, now, offset).unwrap().0.unwrap();
+        complete_claimed_send(&mut conn, first.send_id, SendOutcome::Sent {
+            message_id: "m1@local".into(), rendered_subject: first.rendered_subject,
+        }).unwrap();
+        conn.execute("UPDATE campaign_sends SET sent_at=?1, claimed_at=?1", [now.to_rfc3339()]).unwrap();
+        let mut steps = sample_create("acc1").steps;
+        steps[0].subject_template = Some("A new subject for {{company}}".into());
+        update_campaign(&conn, &id, UpdateCampaignInput { steps: Some(steps), ..Default::default() }, "mcp").unwrap();
+        approve_now(&mut conn, &id);
+
+        let mail = email_check::export(&conn, &id, None).unwrap();
+        email_check::record(&mut conn, &id, &[verdict(&mail[0], &[])]).unwrap();
+        assert_eq!(get_campaign_detail(&conn, &id).unwrap().unwrap().email_check.unwrap().passed, 1);
+        let follow = claim_next_send(&mut conn, now + Duration::days(4), offset).unwrap().0.unwrap();
+        assert_eq!(follow.rendered_subject, "Re: Quick question for Acme");
+        assert_eq!(mail[0].steps[1].subject, follow.rendered_subject);
+    }
+
+    #[test]
+    fn a_release_is_refused_for_words_the_campaign_no_longer_sends() {
+        let mut conn = setup_db();
+        let id = create_campaign(&conn, sample_create("acc1"), "agent").unwrap().summary.id;
+        add_recipients(&conn, &id, &[rec("sam@acme.example", "Sam", "Acme")], "agent").unwrap();
+        let old = email_check::export(&conn, &id, None).unwrap().remove(0);
+        email_check::record(&mut conn, &id, &[verdict(&old, &["the subject is too long"])]).unwrap();
+        let mut steps = sample_create("acc1").steps;
+        steps[1].body_template = "Something else, {{first_name}}.".into();
+        update_campaign(&conn, &id, UpdateCampaignInput { steps: Some(steps), ..Default::default() }, "mcp").unwrap();
+        let e = email_check::allow(&mut conn, &id, old.recipient_id, &old.content_sha256, "desktop", &[]);
+        assert!(e.unwrap_err().to_string().contains("fingerprint_mismatch"));
+        let released: i64 = conn.query_row(
+            "SELECT count(*) FROM campaign_email_checks WHERE allowed_by IS NOT NULL", [], |r| r.get(0)).unwrap();
+        assert_eq!(released, 0);
+    }
+
+    #[test]
+    fn a_half_finished_upgrade_never_turns_the_check_on() {
+        let mut conn = setup_db();
+        let id = create_campaign(&conn, sample_create("acc1"), "agent").unwrap().summary.id;
+        add_recipients(&conn, &id, &[rec("sam@acme.example", "Sam", "Acme")], "agent").unwrap();
+        let mail = email_check::export(&conn, &id, None).unwrap();
+        conn.execute_batch("DROP TRIGGER campaign_email_check_update").unwrap();
+        assert!(email_check::record(&mut conn, &id, &[verdict(&mail[0], &[])]).is_err());
+        assert!(!email_check::required(&conn).unwrap());
+        email_check::migrate(&conn).unwrap();
+        assert_eq!(email_check::record(&mut conn, &id, &[verdict(&mail[0], &[])]).unwrap(), 1);
+        // The upgrade itself is all or nothing. This one fails after its first table.
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE VIEW campaign_sends AS SELECT 'sent' AS status").unwrap();
+        assert!(email_check::migrate(&conn).is_err());
+        let made: i64 = conn.query_row(
+            "SELECT count(*) FROM sqlite_master WHERE name='campaign_email_checks'", [], |r| r.get(0)).unwrap();
+        assert_eq!(made, 0);
     }
 
     #[test]

@@ -2809,6 +2809,8 @@ class Handler(BaseHTTPRequestHandler):
                 # Release one email the owner's check held. The page posts the
                 # fingerprint of the words it showed; the helper refuses if
                 # they changed. The campaign still needs its own approval.
+                if DEV:
+                    return self._err(403, "Campaign changes require authenticated Remote.")
                 cid = self._campaign_id(data.get("campaign_id"))
                 rid = data.get("recipient_id")
                 if type(rid) is not int or not 0 < rid < 2 ** 63:

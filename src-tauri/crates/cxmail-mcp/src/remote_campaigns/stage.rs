@@ -4,7 +4,7 @@ use super::open_db;
 use crate::{
     db::campaigns::{
         email_check::{self, Email},
-        studio,
+        studio, CampaignDetail,
     },
     error::AppError,
 };
@@ -139,23 +139,49 @@ fn emails_from(db_path: &str, dir: &Path, id: &str) -> Result<Vec<Email>, AppErr
     } else {
         email_check::export(&tx, id, None)?
     };
-    if valid_id(id) {
-        // Unreadable, out of date or already applied: nobody can approve it, so
-        // there is nothing to check yet.
-        let proposed = read_plan(dir, id).ok().and_then(|(bytes, modified)| {
-            let plan: studio::Plan = serde_json::from_slice(&bytes).ok()?;
-            let plan = (plan.campaign_id == id)
-                .then(|| studio::pending_plan(&tx, plan, (modified / 1_000_000_000) as i64))?
-                .ok()?;
-            email_check::export(&tx, id, Some(plan)).ok()
-        });
-        for email in proposed.unwrap_or_default() {
-            if !out.iter().any(|e| e.content_sha256 == email.content_sha256) {
-                out.push(email);
-            }
+    for email in prepared_from(&tx, dir, id) {
+        if !out.iter().any(|e| e.content_sha256 == email.content_sha256) {
+            out.push(email);
         }
     }
     Ok(out)
+}
+
+/// The emails prepared wording would send. Empty when it is unreadable, out of
+/// date or already applied: nobody can approve it, so there is nothing to check.
+fn prepared_from(conn: &rusqlite::Connection, dir: &Path, id: &str) -> Vec<Email> {
+    let read = || {
+        let (bytes, modified) = valid_id(id).then(|| read_plan(dir, id).ok())??;
+        let plan: studio::Plan = serde_json::from_slice(&bytes).ok()?;
+        let plan = (plan.campaign_id == id)
+            .then(|| studio::pending_plan(conn, plan, (modified / 1_000_000_000) as i64))?
+            .ok()?;
+        email_check::export(conn, id, Some(plan)).ok()
+    };
+    read().unwrap_or_default()
+}
+
+/// Send one held email anyway, from the Mac app or the phone. HUMAN-ONLY.
+pub fn allow_held(
+    conn: &mut rusqlite::Connection,
+    id: &str,
+    recipient_id: i64,
+    content_sha256: &str,
+    surface: &str,
+) -> Result<CampaignDetail, AppError> {
+    allow_from(conn, &directory()?, id, recipient_id, content_sha256, surface)
+}
+
+fn allow_from(
+    conn: &mut rusqlite::Connection,
+    dir: &Path,
+    id: &str,
+    recipient_id: i64,
+    content_sha256: &str,
+    surface: &str,
+) -> Result<CampaignDetail, AppError> {
+    let prepared = prepared_from(conn, dir, id);
+    email_check::allow(conn, id, recipient_id, content_sha256, surface, &prepared)
 }
 
 #[derive(Deserialize)]
@@ -344,7 +370,18 @@ with sqlite3.connect(db) as c:
         assert_eq!(check["emails"][0]["can_allow"], true);
         assert_eq!(check["emails"][1]["can_allow"], false, "nobody has checked these words");
         let held = &mail[3];
-        super::super::allow_email(&path, id, held.recipient_id, &held.content_sha256).unwrap();
+        let allow = |dir: &Path| {
+            let mut c = rusqlite::Connection::open(&path).unwrap();
+            allow_from(&mut c, dir, id, held.recipient_id, &held.content_sha256, "remote")
+        };
+        // Its verdict is still on record, but this wording is no longer waiting.
+        let e = allow(Path::new("/nonexistent")).unwrap_err().to_string();
+        assert!(e.contains("fingerprint_mismatch"), "{e}");
+        allow(&dir.0).unwrap();
+        let mail = emails_from(&path, &dir.0, id).unwrap();
+        assert_eq!((mail[0].proposed, mail[0].cleared, mail[0].allowed), (false, true, false));
+        assert_eq!((mail[3].proposed, mail[3].cleared, mail[3].allowed), (true, true, true));
+        assert!(!mail[4].cleared);
         assert_eq!(preview()["email_check"]["allowed"], 1);
         conn.execute_batch("UPDATE campaigns SET updated_at='2020-01-01';
             DELETE FROM campaign_approvals; DELETE FROM campaign_events; DELETE FROM campaign_settings WHERE key='require_email_check'").unwrap();

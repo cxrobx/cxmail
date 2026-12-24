@@ -2295,6 +2295,10 @@ echo '{"found":true,"timed_out":false,"checked":1,"total":2,"unreachable":[]}'
             code, _, raw = self.req(path, dict(body, content_sha256=DIGEST.upper()))
             self.assertEqual((code, json.loads(raw)), (200, {"ok": True, "summary": {"id": "camp-1"}}))
             helper.assert_called_once_with("campaign-approve", "--email", "camp-1", "7", DIGEST)
+        # A development server has no sign-in, so it can never release an email.
+        with patch.object(server, "DEV", True), patch.object(server, "run_send_bin") as helper:
+            self.assertEqual(self.req(path, body, login=None)[0], 403)
+            helper.assert_not_called()
         changed = server.SendError("fingerprint_mismatch: this email changed since you read it. Reload the campaign.")
         with patch.object(server, "run_send_bin", side_effect=changed):
             code, _, raw = self.req(path, body)

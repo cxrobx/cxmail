@@ -63,7 +63,7 @@ test('the email check lists held emails and sends one only after a second tap', 
     emails: [email(1, 'held', ['the subject is too long']), ...[2, 3, 4, 5, 6].map(n => email(n, 'unchecked')), email(7, 'allowed', ['too many questions'])] },
   id, () => reloads++);
   assert.match(panel.textContent, /74 passed · 1 held · 5 not checked yet · 1 sending anyway/);
-  assert.match(panel.textContent, /the subject is too long/);
+  assert.match(panel.textContent, /The subject is too long/);
   assert.match(panel.querySelector('details').textContent, /Show 2 more/);
   const buttons = [...panel.querySelectorAll('button')];
   assert.equal(buttons.length, 6, 'an allowed email has no button');

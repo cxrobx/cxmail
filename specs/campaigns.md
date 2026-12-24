@@ -186,14 +186,17 @@ enforces them.
 - **A verdict belongs to one person and one text.** Its fingerprint is a SHA-256 over the
   address and the rendered subject and body of every step, before the signature and postal
   footer that every campaign shares. Any later edit makes a new fingerprint, so that email
-  counts as not checked.
+  counts as not checked. Once the first email is sent, a follow-up is checked with the subject
+  that person really got, because that is the one it answers.
 - **Held or not checked means not sent.** The runner skips that recipient and carries on with
   the rest. A follow-up needs the same clearance as the first email. The same transaction that
   claims a send writes `campaign_sends.check_sha256`, and two triggers abort a claim whose
   fingerprint isn't cleared. The app and the `cxmail-mcp` HTTP process both send and can be
-  different versions, so an older copy stops too instead of sending unchecked.
+  different versions, so an older copy stops too instead of sending unchecked. The upgrade that
+  adds them is all or nothing, and no verdict can turn the check on while a trigger is missing.
 - **Send anyway** is a person's action, on Desktop, Remote and iPhone, one email at a time
-  with a confirmation. It is bound to the fingerprint on screen, is logged as
+  with a confirmation. It is bound to the fingerprint on screen, is refused once the campaign
+  would send other words, is refused by a development Remote (no sign-in), is logged as
   `held_email_allowed`, and survives a later check of the same words. The campaign still
   needs its own approval, and caps, windows and suppression still apply. MCP has no such tool.
 - **The check's own commands** are `cxmail-mcp remote campaign-check-emails <id>`, which lists
@@ -201,7 +204,8 @@ enforces them.
   `{"campaign_id", "verdicts": [{"recipient_id", "content_sha256", "passed", "reasons"}]}` on
   stdin. An agent may run both: they can hold an email or clear it, never approve or send.
   A running campaign with prepared wording waiting lists both versions of an email. A draft
-  lists only the prepared one, because approval refuses the text it replaces.
+  lists only the prepared one, because approval refuses the text it replaces. Each email says
+  whether it is `cleared`, `allowed` by a person, or `proposed` (prepared wording).
 - **Human release from a shell** is `remote campaign-approve --email <id> <recipient_id>
   <content_sha256>`, which Remote calls. It is a flag of `campaign-approve` so that the
   agent-shell rule above already denies it.

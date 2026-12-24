@@ -9,7 +9,7 @@
 use crate::db;
 mod stage;
 pub use stage::{
-    approve_proposal, emails_to_check, preview_proposal, stage_proposal, valid_id, wording_waiting,
+    allow_held, approve_proposal, emails_to_check, preview_proposal, stage_proposal, valid_id, wording_waiting,
     WAITING_WORDING,
 };
 use crate::db::campaigns::{
@@ -174,7 +174,7 @@ pub fn allow_email(
     content_sha256: &str,
 ) -> Result<CampaignDetail, AppError> {
     let mut conn = open_db(db_path)?;
-    db::campaigns::email_check::allow(&mut conn, campaign_id, recipient_id, content_sha256, "remote")
+    allow_held(&mut conn, campaign_id, recipient_id, content_sha256, "remote")
 }
 
 /// `campaign-check-record`: verdicts from the owner's own check, JSON on stdin.

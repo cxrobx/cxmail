@@ -20,6 +20,12 @@ export function checkCounts(c: Check): string {
     .join(" · ");
 }
 
+/** "The subject is too long; it asks for two things". */
+function why(reasons: string[]): string {
+  const text = reasons.join("; ");
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
 type Props = {
   check?: Check | null;
   campaignId: string;
@@ -82,7 +88,7 @@ export default function EmailCheck({ check, campaignId, onChanged, onError }: Pr
                 <div className="mt-0.5 text-content-secondary">
                   {e.state === "allowed" && "You chose to send this anyway. "}
                   {e.state === "unchecked" && !e.reasons.length && "Not checked yet"}
-                  {e.reasons.join("; ")}
+                  {why(e.reasons)}
                 </div>
               </div>
               {e.can_allow && (

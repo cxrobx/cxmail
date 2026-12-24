@@ -258,7 +258,7 @@ pub async fn allow_held_campaign_email(
     }
     let detail = {
         let mut conn = state.db.safe_lock();
-        db::campaigns::email_check::allow(&mut conn, &id, recipient_id, &sha, "desktop")?
+        crate::mcp_remote_campaigns::allow_held(&mut conn, &id, recipient_id, &sha, "desktop")?
     };
     let _ = app.emit("campaigns-changed", ());
     Ok(detail)
