@@ -3,13 +3,9 @@
 # `externalBin` in tauri.conf.json exists, so this file is committed to let
 # `cargo build`, `cargo test` and `tauri dev` work from a fresh clone.
 #
-# A real bundle must carry a real helper. release.yml builds both architectures
-# before bundling; for a local build, stage one first (see .claude/commands/ship.md):
-#
-#   cd src-tauri
-#   cargo build --release --bin cxmail-helper --target aarch64-apple-darwin
-#   cp target/aarch64-apple-darwin/release/cxmail-helper binaries/cxmail-helper-aarch64-apple-darwin
-#
-# Then `git checkout -- src-tauri/binaries/` afterwards, so a built helper is never committed.
+# A real bundle must carry a real helper. release.yml builds both architectures over
+# this path on a throwaway runner. A local build must not: the helper holds the Google
+# client secret and this file is tracked. It goes to target/sidecar/ instead, bundled with
+# `--config src-tauri/tauri.ship.conf.json` (see .claude/commands/ship.md, steps 0 and 1).
 echo "cxmail-helper: this is the committed placeholder, not a build. See src-tauri/binaries/cxmail-helper-aarch64-apple-darwin." >&2
 exit 1

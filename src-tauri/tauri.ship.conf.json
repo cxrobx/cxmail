@@ -1,0 +1,5 @@
+{
+  "bundle": {
+    "externalBin": ["target/sidecar/cxmail-helper"]
+  }
+}

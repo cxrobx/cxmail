@@ -29,15 +29,18 @@ export PATH="$HOME/.nvm/versions/node/v24.11.1/bin:$PATH"
 ```
 
 0. **Stage a helper that carries the Google OAuth client.** The Google client id and
-   secret are not in the source tree (`secrets.rs` header), and `npm run tauri build`
+   secret are not in the source tree (`secrets.rs` header), and a plain `npm run tauri build`
    bundles `src-tauri/binaries/cxmail-helper-aarch64-apple-darwin` exactly as committed
    — and the committed file is a placeholder shell script that only prints an error.
-   So build a real one over it now, and put the placeholder back in step 1b:
+   So build a real one into the git-ignored `target/sidecar/`, which step 1 bundles through
+   `src-tauri/tauri.ship.conf.json`. **Never copy it into `src-tauri/binaries/`**: that file is
+   tracked, this repo is public, and the helper holds the secret.
    ```bash
    source "$HOME/.cargo/env" && cd src-tauri && \
      secret run -k CXMAIL_GOOGLE_CLIENT_ID -k CXMAIL_GOOGLE_CLIENT_SECRET -- \
      cargo build --release --bin cxmail-helper --target aarch64-apple-darwin && \
-     cp target/aarch64-apple-darwin/release/cxmail-helper binaries/cxmail-helper-aarch64-apple-darwin && cd ..
+     mkdir -p target/sidecar && \
+     cp target/aarch64-apple-darwin/release/cxmail-helper target/sidecar/cxmail-helper-aarch64-apple-darwin && cd ..
    ```
 
 1. **Build the app bundle** → `src-tauri/target/release/bundle/macos/CXMail.app`
@@ -46,8 +49,12 @@ export PATH="$HOME/.nvm/versions/node/v24.11.1/bin:$PATH"
    ```bash
    source "$HOME/.cargo/env" && CXMAIL_OWNER_LICENSE=owner TAURI_SIGNING_PRIVATE_KEY_PASSWORD="" \
      secret run -k TAURI_SIGNING_PRIVATE_KEY -k CXMAIL_GOOGLE_CLIENT_ID -k CXMAIL_GOOGLE_CLIENT_SECRET \
-     -- npm run tauri build
+     -- npm run tauri build -- --config src-tauri/tauri.ship.conf.json
    ```
+   With that `--config`, a build where step 0 never ran stops with "resource path
+   `target/sidecar/cxmail-helper-aarch64-apple-darwin` doesn't exist". Leave it out and the build
+   succeeds with the placeholder inside.
+
    The two `CXMAIL_GOOGLE_*` keys are compiled in by `option_env!`; leave them out and
    the build succeeds with **no Gmail sign-in** — `require_client_id` reports "not
    configured" only when someone tries to add or refresh a Gmail account.
@@ -75,15 +82,16 @@ export PATH="$HOME/.nvm/versions/node/v24.11.1/bin:$PATH"
      hardware problem and has nothing to do with one.
 
 1a. **Confirm the bundle carries the real helper**, not the committed placeholder script
-   (a skipped step 0 builds fine and ships a helper that only prints an error):
+   (a build without step 1's `--config` ships a helper that only prints an error):
    ```bash
    file src-tauri/target/release/bundle/macos/CXMail.app/Contents/MacOS/cxmail-helper | grep -q Mach-O \
-     && echo "helper OK" || echo "STOP: bundled helper is the placeholder — redo step 0"
+     && echo "helper OK" || echo "STOP: bundled helper is the placeholder — redo steps 0 and 1"
    ```
 
-1b. **Put the committed placeholder back**, so the staged copy (which holds the secret) is
-   never committed: `git checkout -- src-tauri/binaries/cxmail-helper-aarch64-apple-darwin`,
-   then `git status --short` must be empty.
+1b. **Confirm the tracked placeholder is untouched** (nothing above writes to it):
+   ```bash
+   git diff --quiet HEAD -- src-tauri/binaries && echo "placeholder OK" || echo "STOP: src-tauri/binaries changed — do not commit it"
+   ```
 
    Checking a binary for the secret: **use Python, not `grep`**. Under `sh -c` (which is
    how `secret run` runs a check) `grep -a -c -F` returned 0 on a 7 MB helper that
