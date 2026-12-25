@@ -54,6 +54,7 @@ pub const UNTRUSTED_OUTPUT: &[&str] = &[
     "campaign_update",
     "campaign_add_recipients",
     "campaign_remove_recipients",
+    "campaign_edit_email",
     "campaign_preview",
     "campaign_status",
     "list_campaigns",

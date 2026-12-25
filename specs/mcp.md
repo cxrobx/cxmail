@@ -319,6 +319,10 @@ campaign_add_recipients(campaign_id, recipients) → add report + exclusions
 campaign_remove_recipients(campaign_id, emails) → removal count
   - Always allowed (safe direction)
 
+campaign_edit_email(campaign_id, email, changes?) → that email's parts, its text and any suggestion
+  - Without `changes` it only reads. Nobody approved the email yet: changed at once. Approved:
+    a suggestion, and that one email waits for "Use this" or "Discard" in CXMail. Never approves
+    (specs/campaigns.md § Editing one email)
 campaign_preview(campaign_id, sample_count?) → rendered samples + exclusions + fingerprints
   - Renders samples with unsubscribe line, postal footer, and signature; returns steps_sha256 + list_sha256
 

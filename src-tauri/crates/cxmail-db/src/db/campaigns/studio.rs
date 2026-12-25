@@ -1,5 +1,6 @@
 //! An experiment changes copy and timing only for existing, unsent recipients.
-//! Its complete immutable assignment is covered by the human approval digest.
+//! Its complete assignment is covered by the human approval digest. Only a
+//! person's own edit to one email (`edits`) changes it afterwards.
 use super::*;
 use chrono_tz::Tz;
 use cxmail_core::campaigns::sha256_hex;
@@ -605,9 +606,11 @@ fn forecast(
         .query_map([&s.id], |r| r.get::<_, i64>(0))?
         .collect::<rusqlite::Result<HashSet<_>>>()?;
     // Emails that failed the check won't go. Unchecked ones usually will.
-    if let Some(check) = email_check::summary(conn, &s.slots, steps, rows, plan, false)? {
+    let editing = edits::waiting_ids(conn, &s.id)?;
+    if let Some(check) = email_check::summary(conn, &editing, &s.slots, steps, rows, plan, false)? {
         skip.extend(check.emails.iter().filter(|e| e.state == "held").map(|e| e.recipient_id));
     }
+    skip.extend(editing);
     let mut queue = Vec::new();
     for r in rows
         .iter()

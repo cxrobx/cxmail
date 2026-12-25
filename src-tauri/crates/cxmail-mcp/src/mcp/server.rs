@@ -728,6 +728,19 @@ pub struct CampaignRemoveRecipientsParams {
 }
 
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+pub struct CampaignEditEmailParams {
+    #[schemars(description = "Campaign ID.")]
+    pub campaign_id: String,
+    #[schemars(description = "Address of the recipient whose email to change.")]
+    pub email: String,
+    #[schemars(
+        description = "New text by slot name, only for what changes. For a campaign with assigned wording the names are subject, opener and followup. Leave it out to read the email and its parts without changing anything."
+    )]
+    #[serde(default)]
+    pub changes: std::collections::BTreeMap<String, String>,
+}
+
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
 pub struct CampaignPreviewParams {
     #[schemars(description = "Campaign ID.")]
     pub campaign_id: String,
@@ -8502,6 +8515,32 @@ impl CxMailMcp {
     }
 
     #[tool(
+        name = "campaign_edit_email",
+        description = "Change the wording of one recipient's email, before their first email goes out. An email nobody has approved yet is changed at once, also when the rest of its campaign is approved. One that a person approved gets a suggestion instead: only that email waits, everyone else's keeps sending, and a person decides in CXMail. You can replace a suggestion but not take it back, so suggest only what you mean. A new one starts from the email as it stands. Text shared by the whole campaign changes with campaign_update instead. With no changes it returns the email, its parts and any waiting suggestion."
+    )]
+    async fn campaign_edit_email(
+        &self,
+        Parameters(params): Parameters<CampaignEditEmailParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let mut conn = self.open_db()?;
+        let id = params.campaign_id.as_str();
+        let invalid = |e: crate::error::AppError| McpError::invalid_params(e.to_string(), None);
+        let writes = !params.changes.is_empty();
+        let editor = if writes {
+            crate::remote_campaigns::suggest_edit(&mut conn, id, &params.email, &params.changes)
+        } else {
+            crate::remote_campaigns::find_email(&conn, id, &params.email)
+        }
+        .map_err(invalid)?;
+        if writes {
+            notify(&Envelope::new("email-mutated", "", "", 0).with_tool("campaign_edit_email")).await;
+        }
+        let json = serde_json::to_string_pretty(&editor)
+            .map_err(|e| McpError::internal_error(format!("Serialize failed: {}", e), None))?;
+        Ok(campaign_handoff(json, [id], phone_link_base().as_deref()))
+    }
+
+    #[tool(
         name = "campaign_preview",
         description = "Render sample recipient emails exactly as they would be sent (including signature, unsubscribe line, postal address footer, and List-Unsubscribe header), together with exclusion reasons, limits, blockers, and canonical fingerprints. `email_check`, when present, lists the emails that will not send because they failed the owner's own check or were not checked. Read-only."
     )]
@@ -9937,6 +9976,7 @@ mod tests {
             "campaign_update",
             "campaign_add_recipients",
             "campaign_remove_recipients",
+            "campaign_edit_email",
             "campaign_preview",
             "campaign_status",
             "list_campaigns",
@@ -9972,6 +10012,8 @@ mod tests {
             "email_check",
             "send_anyway",
             "allow_email",
+            "save_email",
+            "discard_edit",
         ];
         let forbidden_desc_phrases = [
             "approve a campaign",
@@ -12661,6 +12703,110 @@ mod tests {
         assert!(db::campaigns::get_campaign_detail(&conn, &draft).unwrap().is_none());
         assert!(db::campaigns::get_campaign_detail(&conn, &approved).unwrap().is_some());
         assert!(db::campaigns::get_campaign_detail(&conn, &sent).unwrap().is_some());
+        drop(conn);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// An agent edits a draft directly and can only suggest once a person approved.
+    #[tokio::test]
+    async fn campaign_edit_email_tool_edits_a_draft_and_only_suggests_after_approval() {
+        use std::collections::BTreeMap;
+        let path = std::env::temp_dir().join(format!(
+            "cxmail-mcp-campaign-edit-{}-{}.db",
+            std::process::id(),
+            line!()
+        ));
+        let _ = std::fs::remove_file(&path);
+        let map = |pairs: &[(&str, &str)]| -> BTreeMap<String, String> {
+            pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+        };
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        crate::db::schema::initialize(&conn).unwrap();
+        conn.execute(
+            "INSERT INTO accounts (id, email, provider, imap_host, smtp_host, campaign_sender)
+             VALUES ('acct', 'outreach@try.northwind.example', 'gmail', 'imap.gmail.com', 'smtp.gmail.com', 1)",
+            [],
+        )
+        .unwrap();
+        db::campaigns::set_postal_address(&conn, "1 Main St, Springfield").unwrap();
+        let id = db::campaigns::create_campaign(
+            &conn,
+            db::campaigns::CreateCampaignInput {
+                name: "Harbor".into(),
+                account_id: "acct".into(),
+                slots: vec!["first_name".into(), "line".into()],
+                steps: vec![db::campaigns::StepInput {
+                    step_order: 1,
+                    subject_template: Some("Hello {{first_name}}".into()),
+                    body_template: "Hi {{first_name}},\n\n{{line}}".into(),
+                    delay_days: 0,
+                    delay_seconds_override: None,
+                }],
+                daily_cap: None,
+                min_gap_seconds: None,
+                max_gap_seconds: None,
+                window_days: None,
+                window_start_hour: None,
+                window_end_hour: None,
+                approval_ttl_days: None,
+                start_date: None,
+            },
+            "mcp",
+        )
+        .unwrap()
+        .summary
+        .id;
+        db::campaigns::add_recipients(
+            &conn,
+            &id,
+            &[db::campaigns::RecipientInput {
+                email: "ana@harbor.example".into(),
+                slots: map(&[("first_name", "Ana"), ("line", "Your pier photos are great.")]),
+            }],
+            "mcp",
+        )
+        .unwrap();
+        let line = |conn: &rusqlite::Connection| {
+            db::campaigns::get_campaign_detail(conn, &id).unwrap().unwrap().recipients[0].slots["line"].clone()
+        };
+        let mcp = CxMailMcp::new(path.to_string_lossy().to_string());
+        let call = |changes: BTreeMap<String, String>| {
+            mcp.campaign_edit_email(Parameters(CampaignEditEmailParams {
+                campaign_id: id.clone(),
+                email: "Ana@Harbor.example".into(),
+                changes,
+            }))
+        };
+        let text = |r: CallToolResult| serde_json::to_string(&r).unwrap();
+
+        // Reading changes nothing and names the parts.
+        let read = text(call(map(&[])).await.unwrap());
+        assert!(read.contains("Your pier photos are great."), "{read}");
+        assert_eq!(line(&conn), "Your pier photos are great.");
+
+        // Nobody approved this draft, so the edit is made.
+        call(map(&[("line", "Your pier photos sold us.")])).await.unwrap();
+        assert_eq!(line(&conn), "Your pier photos sold us.");
+        let err = call(map(&[("nope", "x")])).await.unwrap_err();
+        assert!(err.message.contains("first_name, line"), "{}", err.message);
+
+        let mut conn = conn;
+        let fp = db::campaigns::compute_campaign_fingerprints(&conn, &id).unwrap();
+        db::campaigns::approve_campaign(&mut conn, &id, &fp.steps_sha256, &fp.list_sha256, "remote").unwrap();
+
+        // Approved: the words a person read stay, and the edit waits for them.
+        let out = text(call(map(&[("line", "One more thought.")])).await.unwrap());
+        assert!(out.contains("One more thought."), "{out}");
+        assert_eq!(line(&conn), "Your pier photos sold us.");
+        let detail = db::campaigns::get_campaign_detail(&conn, &id).unwrap().unwrap();
+        assert_eq!((detail.summary.edits_waiting, detail.edits.len()), (1, 1));
+        assert!(!detail.summary.needs_reapproval);
+
+        // Suggesting the approved words again is not a way to take it back.
+        let err = call(map(&[("line", "Your pier photos sold us.")])).await.unwrap_err();
+        assert!(err.message.contains("already what the email says"), "{}", err.message);
+        let detail = db::campaigns::get_campaign_detail(&conn, &id).unwrap().unwrap();
+        assert_eq!(detail.summary.edits_waiting, 1);
         drop(conn);
         let _ = std::fs::remove_file(&path);
     }

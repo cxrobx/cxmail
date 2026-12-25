@@ -1,7 +1,7 @@
 use chrono::{DateTime, FixedOffset, Utc};
 use rusqlite::{Connection, Result};
 
-const CURRENT_VERSION: i32 = 81;
+const CURRENT_VERSION: i32 = 82;
 
 /// Initialize the database, creating tables if needed and running migrations.
 pub fn initialize(conn: &Connection) -> Result<()> {
@@ -298,6 +298,10 @@ pub fn initialize(conn: &Connection) -> Result<()> {
     if version < 81 {
         // Opt-in email check for campaigns. Additive; off until a verdict is recorded.
         super::campaigns::email_check::migrate(conn)?;
+    }
+    if version < 82 {
+        // Suggested edits to one campaign email. Additive.
+        super::campaigns::edits::migrate(conn)?;
     }
     set_schema_version(conn, CURRENT_VERSION)?;
     // Every start, not just the migration: an older binary still running during

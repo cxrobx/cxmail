@@ -5,7 +5,8 @@ All notable changes to CXMail are documented here.
 ## Unreleased
 
 ### Added
-- **Hold campaign emails that fail your own check.** Connect a check of your own and CXMail sends only the emails that passed it. Each campaign shows how many passed, which are held and why, on Mac, iPhone and the web, and you can send one anyway. An edit after the check holds that email until it's checked again. Off until you use it. The iPhone panel needs iOS build 36.
+- **Edit one person's email in a campaign.** Open their email, change the parts written for them and see the whole email as you type, on Mac, iPhone and the web. In an approved campaign your edit approves that one email and nobody else's; it never extends the approval or resumes a paused campaign, and it still has to pass your email check. An agent can only suggest an edit: that one email waits, everyone else keeps sending, and you see the old and new versions with Use this and Discard. Once their first email has gone out it can't be edited. The iPhone screen needs iOS build 37.
+- **Hold campaign emails that fail your own check.** Connect a check of your own and CXMail sends only the emails that passed it. Each campaign shows how many passed, which are held and why, on Mac, iPhone and the web, and you can send one anyway. An edit after the check holds that email until it's checked again. Off until you use it. The iPhone panel needs iOS build 37.
 - **Campaigns on your other Mac.** Campaigns live on the Mac that sends them. CXMail on a second Mac can now list, review, approve, pause and stop them there, over Tailscale. Set it up with `scripts/configure-campaign-host.py`.
 - **Review prepared wording on the Mac.** When a campaign has prepared wording waiting, Review & approve shows it person by person, with both emails, and approves it in one step, as on iPhone.
 - **Links can skip the browser on Mac.** A build signed with `scripts/sign-mac-links.sh` opens `https` draft and campaign links itself.

@@ -281,6 +281,52 @@ describe("CampaignsView", () => {
     expect(approveBtn.disabled).toBe(true);
   });
 
+  it("opens one person's email over the campaign and lists edits that wait", async () => {
+    const waiting = { ...summaryFixture, status: "approved" as const, edits_waiting: 1 };
+    vi.spyOn(api.campaigns, "list").mockResolvedValue([waiting]);
+    const detail = vi.spyOn(api.campaigns, "detail").mockResolvedValue({
+      ...detailFixture,
+      summary: waiting,
+      edits: [
+        { recipient_id: 1, email: "alex@beta.example", subject: "A new hello", created_at: "", stale: false, check: null },
+      ],
+    });
+    const email = {
+      campaign_id: "camp-1",
+      campaign_name: "Q4 Outreach",
+      recipient_id: 1,
+      email: "alex@beta.example",
+      approved: true,
+      blocked: null,
+      parts: [{ name: "company", value: "Beta", single_line: true }],
+      steps: [{ step_order: 1, subject: "Quick note for {{company}}", body: "Saw {{company}} launched." }],
+      content_sha256: "e".repeat(64),
+      revision: "f".repeat(64),
+      check: null,
+      suggestion: null,
+    };
+    const open = vi.spyOn(api.campaigns, "openEmail").mockResolvedValue(email);
+    const save = vi.spyOn(api.campaigns, "saveEmail").mockResolvedValue(email);
+
+    render(<CampaignsView />);
+    expect(await screen.findByText("1 edit to review")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Needs approval" }));
+    expect(screen.getAllByText("Q4 Outreach").length).toBeGreaterThan(0);
+    fireEvent.click(await screen.findByRole("button", { name: "Review the edit to alex@beta.example" }));
+    fireEvent.change(await screen.findByLabelText("Company"), { target: { value: "Beta Works" } });
+    const reads = detail.mock.calls.length;
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(save).toHaveBeenCalled());
+    await waitFor(() => expect(detail.mock.calls.length).toBeGreaterThan(reads));
+    fireEvent.click(screen.getByRole("button", { name: "Back to campaign" }));
+
+    // Someone excluded gets nothing, so only the pending person has an Edit button.
+    fireEvent.click(await screen.findByRole("button", { name: /Recipients \(2\)/ }));
+    expect(screen.queryByRole("button", { name: "Edit the email to missing@gamma.example" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Edit the email to alex@beta.example" }));
+    await waitFor(() => expect(open).toHaveBeenLastCalledWith("camp-1", 1));
+  });
+
   it("deletes a never-sent draft only after the destructive confirm", async () => {
     const listSpy = vi
       .spyOn(api.campaigns, "list")

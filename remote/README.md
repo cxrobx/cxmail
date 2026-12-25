@@ -234,6 +234,15 @@ status. An existing frozen review uses the ordinary approval endpoint.
 `content_sha256` of the email on screen, and releases one email that the owner's check
 held. Changed words return 409. See [the spec](../specs/campaigns.md#email-check).
 
+`GET /api/campaign-email?id=&recipient=` opens one person's email for editing.
+`POST /api/campaigns/edit-email` saves it and `POST /api/campaigns/discard-edit` drops an
+agent's suggestion. Both are a person's action and give back the `revision` that opening the
+email returned, so any change since is a 409. A development Remote refuses both. Set `CXMAIL_EMAIL_CHECK` to your own check, which gets the
+campaign ID as its last argument, and a save runs it right away for up to 25 seconds. Without
+it, or when it takes longer, the edited email waits for your next check. `install.sh` keeps
+this setting too. See
+[the spec](../specs/campaigns.md#editing-one-email).
+
 The authenticated `GET /api/campaign-plan?id=<id>` returns proposed plain text
 and current timing for pending recipients. The mini checks the local file and the
 read-only database in [campaign_plan.py](campaign_plan.py). It never invokes a

@@ -215,6 +215,46 @@ enforces them.
 An agent could record a pass without checking anything. That gains it nothing it didn't have:
 before this setting every email in an approved campaign was sent.
 
+### Editing one email
+
+A person can change one recipient's email, even in an approved campaign, without approving
+everyone again. The text everybody gets stays with the campaign.
+
+- **What can change.** Only the parts written for that person: the slot values its templates
+  use, or the subject, first email and follow-up when an experiment assigned the text. The
+  screens show the whole email as it would be sent while somebody types. A part can't be
+  empty, hold `{{`, `}}` or `<`, or carry invisible characters, and a subject is one line.
+  An email whose template needs a value the person doesn't have opens with that reason instead.
+- **When.** Until their first email is attempted. An ended campaign, an excluded person and a
+  draft with newer prepared wording waiting are refused with the reason on screen.
+- **A person's save is the approval of that email.** It copies the latest approval with new
+  fingerprints and the same creation time, dates, limits and expiry, so an edit never extends
+  an approval, resumes a paused campaign or approves anybody else's text. When the campaign no
+  longer matches its approval, the save is refused. In a draft nothing is approved.
+  Changing an approved email while new people wait for approval turns that approval into a full
+  one, so the preview stands for everybody again and not only the new people. Its samples also
+  include up to ten emails edited since the last approval, labelled Edited.
+- **It is bound to what was on screen.** Opening an email returns one `revision`: a SHA-256 over
+  the person and address, the approval in force, the templates, the parts and the suggestion. A
+  save or a discard gives it back, and any change since returns `fingerprint_mismatch`. So a
+  screen opened before an approval, or before a suggestion was replaced, can't act on what it
+  never showed.
+- **New words are not checked words.** With the email check on, an edited email waits until it
+  passes. Remote runs the owner's check straight after a save (`CXMAIL_EMAIL_CHECK`).
+- **An agent can only suggest.** `campaign_edit_email` changes a recipient nobody has approved
+  at once, like any draft edit. For an approved one it stores a suggestion in `campaign_edits`.
+  That one email then waits and everyone else keeps sending. A person sees the old and new
+  versions and picks **Use this** or **Discard**. A new suggestion replaces the last. An agent
+  can't take one back, because that would restart the email without anybody looking. One written
+  for words that changed since can only be discarded.
+- **The wait is enforced twice**: the runner skips that recipient, and two triggers on
+  `campaign_sends` abort the claim of an older copy that doesn't know about suggestions.
+- `campaign-check-emails` also lists suggested words, as `proposed` with their `slots`, so a
+  verdict is there before a person decides.
+- **From a shell** a person's edit is `remote campaign-approve --edit` and `--discard-edit`,
+  which Remote calls. They are flags of `campaign-approve` for the same reason as `--email`.
+- Every edit, suggestion and discard is logged with the text before and after.
+
 ## Stop rules (read from the inbox CXMail already syncs)
 
 | Signal | Effect |
@@ -240,6 +280,7 @@ All tools return fenced output as other tools do. None of them sends.
 | `campaign_update` | edit steps, slots, limits (limits only within ceilings; editing a non-draft campaign triggers `needs_reapproval`), or `start_date` (see Start date: later only once approved, no re-approval) |
 | `campaign_add_recipients` | rows of email + slot values; dedupe, validate, report exclusions |
 | `campaign_remove_recipients` | always allowed (safe direction) |
+| `campaign_edit_email` | change parts of one person's email; on an approved email it only suggests, and that email waits for a person (see Editing one email) |
 | `campaign_preview` | renders N recipients exactly as they'd be sent, with exclusions |
 | `campaign_status` / `list_campaigns` | counts per status, sends today, next send time, start date and `scheduled`, stop-rule events, replies with thread refs |
 | `campaign_pause` / `campaign_stop` | always allowed |
@@ -284,7 +325,8 @@ offers any of them.
 
 `campaigns`, `campaign_steps`, `campaign_recipients` (status: `pending|active|replied|
 bounced|unsubscribed|excluded|done`, with `exclude_reason`), `campaign_email_checks` (one
-verdict per recipient and text, see Email check), `campaign_sends` (one row
+verdict per recipient and text, see Email check), `campaign_edits` (at most one suggested
+edit per recipient, see Editing one email), `campaign_sends` (one row
 per recipient × step: status `pending|sending|sent|failed|unknown`, Message-ID,
 timestamps), `campaign_approvals`, `campaign_events` (append-only audit),
 `suppressions` (address or domain, source, created_at), and the `accounts.campaign_sender`

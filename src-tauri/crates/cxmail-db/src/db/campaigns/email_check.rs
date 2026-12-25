@@ -79,9 +79,12 @@ pub struct Email {
     pub cleared: bool,
     #[serde(default)]
     pub allowed: bool,
-    /// Prepared wording that isn't in the campaign yet.
+    /// Prepared wording, or a suggested edit, that isn't in the campaign yet.
     #[serde(default)]
     pub proposed: bool,
+    /// The values behind a suggested edit, because the campaign still holds the old ones.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slots: Option<BTreeMap<String, String>>,
 }
 
 /// The subject this person really got. A follow-up without its own subject
@@ -129,6 +132,7 @@ pub(super) fn email(
         cleared: false,
         allowed: false,
         proposed: false,
+        slots: None,
     })
 }
 
@@ -139,6 +143,40 @@ pub(super) fn cleared(conn: &Connection, rid: i64, sha: &str) -> Result<bool, Ap
              AND content_sha256=?2 AND (passed=1 OR allowed_by IS NOT NULL))",
         )?
         .query_row(params![rid, sha], |r| r.get(0))?)
+}
+
+/// What the check said about one exact email: `passed`, `held`, `unchecked` or
+/// `allowed` (a person said send it anyway).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Verified {
+    pub state: String,
+    #[serde(default)]
+    pub reasons: Vec<String>,
+}
+
+/// None when this install doesn't use the check.
+pub(super) fn verified(conn: &Connection, rid: i64, sha: &str) -> Result<Option<Verified>, AppError> {
+    if !required(conn)? {
+        return Ok(None);
+    }
+    let found: Option<(Option<bool>, String, bool)> = conn
+        .prepare_cached(
+            "SELECT passed, reasons_json, allowed_by IS NOT NULL FROM campaign_email_checks
+             WHERE recipient_id=?1 AND content_sha256=?2",
+        )?
+        .query_row(params![rid, sha], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .optional()?;
+    let (passed, reasons, allowed) = found.unwrap_or_default();
+    Ok(Some(Verified {
+        state: match (allowed, passed) {
+            (_, Some(true)) => "passed",
+            (true, _) => "allowed",
+            (_, Some(false)) => "held",
+            _ => "unchecked",
+        }
+        .into(),
+        reasons: serde_json::from_str(&reasons).unwrap_or_default(),
+    }))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -157,7 +195,8 @@ pub struct Waiting {
     pub can_allow: bool,
 }
 
-/// What the campaign screens show. Counts cover emails still to send.
+/// What the campaign screens show. Counts cover emails still to send, without
+/// those waiting on a suggested edit: a person decides about them first.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Summary {
     pub passed: usize,
@@ -182,6 +221,7 @@ fn still_to_send<'a>(
 /// isn't applied yet: only a recorded verdict proves what the reader was shown.
 pub(super) fn summary(
     conn: &Connection,
+    editing: &HashSet<i64>,
     declared: &[String],
     steps: &[CampaignStep],
     recipients: &[CampaignRecipient],
@@ -196,7 +236,7 @@ pub(super) fn summary(
          FROM campaign_email_checks WHERE recipient_id=?1 AND content_sha256=?2",
     )?;
     let mut out = Summary::default();
-    for r in still_to_send(recipients, steps) {
+    for r in still_to_send(recipients, steps).filter(|r| !editing.contains(&r.id)) {
         let sent = sent_subject(conn, r.id)?;
         let words = email(plan, steps, declared, r.id, &r.email, &r.slots, sent);
         let (sha, subject) = words
@@ -385,6 +425,11 @@ pub fn allow(
     )?;
     if !current && !checked {
         return Err(changed());
+    }
+    if edits::waiting_ids(&tx, id)?.contains(&recipient_id) {
+        return Err(AppError::General(
+            "A suggested edit is waiting for this email. Use it or discard it first.".into(),
+        ));
     }
     if !current && !prepared(&tx).iter().any(is_it) {
         // Also while one of the campaign's emails is on its way out.

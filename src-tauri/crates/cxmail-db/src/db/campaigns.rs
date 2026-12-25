@@ -12,6 +12,7 @@
 //! - Daily caps and jittered gaps are enforced across *all* campaigns sharing a
 //!   sender account.
 
+pub mod edits;
 pub mod email_check;
 pub mod studio;
 pub mod reply_context;
@@ -340,6 +341,9 @@ pub struct CampaignSummary {
     /// A label on top of the status, not a status of its own.
     #[serde(default)]
     pub scheduled: bool,
+    /// Suggested edits to single emails, waiting for a person. Those emails wait too.
+    #[serde(default)]
+    pub edits_waiting: i32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -349,6 +353,8 @@ pub struct CampaignDetail {
     /// Absent on an install that doesn't use the email check.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub email_check: Option<email_check::Summary>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub edits: Vec<edits::Waiting>,
     pub summary: CampaignSummary,
     pub steps: Vec<CampaignStep>,
     pub recipients: Vec<CampaignRecipient>,
@@ -1271,17 +1277,15 @@ pub fn add_recipients(
 
     let triggered_reapproval = s.status != "draft" && added > 0;
     if triggered_reapproval {
-        let next_kind = if s.reapproval_kind.as_deref() == Some("full") {
-            "full"
-        } else {
-            "delta"
-        };
+        // `s` was read before this transaction. An edit saved since may have asked for a
+        // full approval, and that must not shrink back to the new people only.
         tx.execute(
             "UPDATE campaigns
-             SET status = 'paused', needs_reapproval = 1, reapproval_kind = ?2,
+             SET status = 'paused', needs_reapproval = 1,
+                 reapproval_kind = CASE reapproval_kind WHEN 'full' THEN 'full' ELSE 'delta' END,
                  pause_reason = 'needs_reapproval', updated_at = datetime('now')
              WHERE id = ?1",
-            params![campaign_id, next_kind],
+            params![campaign_id],
         )?;
     }
 
@@ -1440,8 +1444,10 @@ fn render_preview(
     let plan = if let Some(plan) = proposed {
         // Project the exact stored bytes and schedule without taking a writer lock.
         studio::project(conn, &mut detail, &plan)?;
+        let editing = edits::waiting_ids(conn, campaign_id)?;
         detail.email_check = email_check::summary(
             conn,
+            &editing,
             &detail.summary.slots,
             &detail.steps,
             &detail.recipients,
@@ -1480,7 +1486,7 @@ fn render_preview(
     };
 
     let sender_display_name=plan.as_ref().map(|p|p.sender_name.clone()).or(sender_display_name);
-    let selected = if let Some(p)=plan.as_ref(){
+    let mut selected = if let Some(p)=plan.as_ref(){
         let mut examples=BTreeMap::new();
         for r in sample_pool.iter().filter(|r|matches!(r.status.as_str(),"pending"|"active")){
             let label=p.assignments.get(&r.id).map(|a|format!("{} · {}",a.variant,a.timezone)).unwrap_or_else(||"Original".into());
@@ -1488,6 +1494,14 @@ fn render_preview(
         }
         examples.into_values().collect()
     }else{select_preview_samples(sample_pool, sample_count.max(1), seed)};
+    for rid in edits::unapproved(conn, campaign_id)?.into_iter().take(10) {
+        let waiting = |r: &&&CampaignRecipient| r.id == rid && matches!(r.status.as_str(), "pending" | "active");
+        if let Some(r) = all_eligible.iter().find(waiting) {
+            if selected.iter().all(|(_, shown)| shown.id != rid) {
+                selected.push(("Edited".into(), *r));
+            }
+        }
+    }
     let canonical_steps: Vec<CanonicalStep> = detail
         .steps
         .iter()
@@ -2343,6 +2357,15 @@ pub fn delete_campaign(
 
     // Children first, explicitly: the FKs cascade, but only on a connection
     // with `PRAGMA foreign_keys = ON`, and this must not depend on the caller.
+    for table in ["campaign_edits", "campaign_email_checks"] {
+        tx.execute(
+            &format!(
+                "DELETE FROM {table} WHERE recipient_id IN
+                 (SELECT id FROM campaign_recipients WHERE campaign_id = ?1)"
+            ),
+            params![campaign_id],
+        )?;
+    }
     for table in [
         "campaign_events",
         "campaign_approvals",
@@ -2430,7 +2453,7 @@ pub fn summarize(all: &[CampaignSummary]) -> CampaignSidebarSummary {
     let mut paused_stop_rule = 0;
     let mut sending = 0;
     for c in all {
-        if c.needs_reapproval || (c.status == "draft" && c.counts.eligible > 0) {
+        if c.needs_reapproval || c.edits_waiting > 0 || (c.status == "draft" && c.counts.eligible > 0) {
             needs_approval += 1;
         }
         if c.status == "paused"
@@ -2576,6 +2599,7 @@ pub fn get_campaign_summary(
             Local::now().fixed_offset(),
             start_date.as_deref().and_then(|d| parse_start_date(d).ok()),
         );
+    let edits_waiting = edits::waiting_ids(conn, &id)?.len() as i32;
 
     Ok(Some(CampaignSummary {
         id,
@@ -2604,6 +2628,7 @@ pub fn get_campaign_summary(
         latest_approval,
         start_date,
         scheduled,
+        edits_waiting,
     }))
 }
 
@@ -2620,14 +2645,23 @@ pub fn get_campaign_detail(
     let fp = compute_campaign_fingerprints(conn, campaign_id)?;
     let performance=studio::performance(conn,&summary,&recipients,&steps)?;
     let plan = studio::load(conn, campaign_id)?;
-    let email_check =
-        email_check::summary(conn, &summary.slots, &steps, &recipients, plan.as_ref(), false)?;
-    if email_check.as_ref().is_some_and(|c| c.passed + c.allowed == 0) {
+    let editing = edits::waiting_ids(conn, campaign_id)?;
+    let edits = edits::waiting(
+        conn, campaign_id, &steps, &summary.slots, &recipients, plan.as_ref(),
+    )?;
+    let email_check = email_check::summary(
+        conn, &editing, &summary.slots, &steps, &recipients, plan.as_ref(), false,
+    )?;
+    if email_check.as_ref().is_some_and(|c| c.passed + c.allowed == 0)
+        || (!editing.is_empty()
+            && summary.counts.pending + summary.counts.active == editing.len() as i32)
+    {
         summary.next_send_at = None; // nothing left may send
     }
     Ok(Some(CampaignDetail {
         performance,
         email_check,
+        edits,
         summary,
         steps,
         recipients,
@@ -2702,6 +2736,7 @@ pub fn reap_stale_sending_rows(
 /// - sending window in owner's local time
 /// - per-account daily cap across ALL campaigns
 /// - per-account jittered gap since last send across ALL campaigns
+/// - no suggested edit to this person's email is waiting for a decision (`edits`)
 /// - recipient still eligible, not suppressed, no prior `sending`/`unknown`/`failed` send
 /// - if the owner uses the email check, these exact words passed it (`email_check`)
 /// - step delay elapsed for follow-ups
@@ -2880,11 +2915,14 @@ pub fn claim_next_send(
             "SELECT r.id, r.email, r.slots_json FROM campaign_recipients r
              JOIN cx_outreach_current v ON v.recipient_id=r.id AND v.email=r.email
              WHERE r.campaign_id=?1 AND r.status IN ('pending','active')
-               AND r.approved_at IS NOT NULL ORDER BY r.id ASC"
+               AND r.approved_at IS NOT NULL
+               AND NOT EXISTS (SELECT 1 FROM campaign_edits e WHERE e.recipient_id=r.id)
+             ORDER BY r.id ASC"
         } else {
             "SELECT id, email, slots_json
              FROM campaign_recipients
              WHERE campaign_id = ?1 AND status IN ('pending', 'active') AND approved_at IS NOT NULL
+               AND NOT EXISTS (SELECT 1 FROM campaign_edits e WHERE e.recipient_id=campaign_recipients.id)
              ORDER BY id ASC"
         })?;
         let candidates: Vec<(i64, String, String)> = r_stmt
@@ -4095,7 +4133,7 @@ mod tests {
     use super::*;
     use crate::db::schema;
 
-    fn setup_db() -> Connection {
+    pub(super) fn setup_db() -> Connection {
         let conn = Connection::open_in_memory().unwrap();
         schema::initialize(&conn).unwrap();
         conn.execute(
@@ -4109,7 +4147,7 @@ mod tests {
         conn
     }
 
-    fn sample_create(account_id: &str) -> CreateCampaignInput {
+    pub(super) fn sample_create(account_id: &str) -> CreateCampaignInput {
         CreateCampaignInput {
             name: "Q4 Pilot".into(),
             account_id: account_id.into(),
@@ -4141,7 +4179,7 @@ mod tests {
         }
     }
 
-    fn rec(email: &str, first: &str, company: &str) -> RecipientInput {
+    pub(super) fn rec(email: &str, first: &str, company: &str) -> RecipientInput {
         let mut slots = BTreeMap::new();
         if !first.is_empty() {
             slots.insert("first_name".into(), first.into());
@@ -4426,7 +4464,7 @@ mod tests {
         assert_eq!(claim.recipient_email, "good@acme.example");
     }
 
-    fn verdict(e: &email_check::Email, reasons: &[&str]) -> email_check::Verdict {
+    pub(super) fn verdict(e: &email_check::Email, reasons: &[&str]) -> email_check::Verdict {
         email_check::Verdict {
             recipient_id: e.recipient_id,
             content_sha256: e.content_sha256.clone(),
@@ -4435,7 +4473,7 @@ mod tests {
         }
     }
 
-    fn approve_now(conn: &mut Connection, id: &str) {
+    pub(super) fn approve_now(conn: &mut Connection, id: &str) {
         let fp = compute_campaign_fingerprints(conn, id).unwrap();
         approve_campaign(conn, id, &fp.steps_sha256, &fp.list_sha256, "desktop").unwrap();
     }

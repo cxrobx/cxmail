@@ -26,6 +26,7 @@ import {
 } from "lucide-react";
 import { Forecast, Results, Outcome } from "./Results";
 import EmailCheck from "./EmailCheck";
+import EmailEditor, { SuggestedEdits } from "./EmailEditor";
 import PlannedWording from "./PlannedWording";
 import { useCampaignHost } from "@/hooks/useCampaignHost";
 import { CAMPAIGN_FOCUS_EVENT, takeCampaignFocus } from "@/lib/campaignLink";
@@ -201,7 +202,7 @@ function matchesFilter(c: CampaignSummary, filter: FilterKey): boolean {
     case "all":
       return true;
     case "needs_approval":
-      return needsApproval(c);
+      return needsApproval(c) || (c.edits_waiting ?? 0) > 0;
     case "sending":
       return c.status === "sending" || c.status === "approved";
     case "paused":
@@ -232,6 +233,9 @@ export default function CampaignsView() {
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [recipientQuery, setRecipientQuery] = useState("");
   const [recipientStatusFilter, setRecipientStatusFilter] = useState<string>("all");
+
+  // One person's email, opened over the campaign or its review
+  const [editing, setEditing] = useState<number | null>(null);
 
   // Approval screen inline takeover state
   const [reviewing, setReviewing] = useState(false);
@@ -332,6 +336,7 @@ export default function CampaignsView() {
     const current = () => request === linkRequest.current;
     setFilter("all");
     setReviewing(false);
+    setEditing(null);
     setError(null);
     try {
       const rows = await api.campaigns.list();
@@ -382,6 +387,7 @@ export default function CampaignsView() {
     }
     setConfirmStop(false);
     setConfirmDelete(false);
+    setEditing(null);
     void loadDetail(selectedId);
     if (reviewing) {
       void loadPreview(selectedId);
@@ -759,6 +765,7 @@ export default function CampaignsView() {
                   onClick={() => {
                     setSelectedId(c.id);
                     setReviewing(false);
+                    setEditing(null);
                   }}
                   className={cn(
                     "flex w-full flex-col gap-1.5 px-3 py-2.5 text-left transition-colors",
@@ -784,6 +791,14 @@ export default function CampaignsView() {
                     <span className="tabular-nums">
                       {c.counts.sends_sent}/{c.counts.eligible} sent
                     </span>
+                    {(c.edits_waiting ?? 0) > 0 && (
+                      <>
+                        <span>·</span>
+                        <span className="tabular-nums text-warning">
+                          {c.edits_waiting} edit{c.edits_waiting === 1 ? "" : "s"} to review
+                        </span>
+                      </>
+                    )}
                     {c.counts.replied > 0 && (
                       <>
                         <span>·</span>
@@ -844,6 +859,20 @@ export default function CampaignsView() {
               outbound sequences here.
             </p>
           </div>
+        ) : editing !== null ? (
+          <EmailEditor
+            key={`${summary.id}:${editing}`}
+            campaignId={summary.id}
+            recipientId={editing}
+            onClose={() => setEditing(null)}
+            onSaved={() => {
+              void loadList();
+              // A save can finish after another campaign was opened.
+              if (selected.current !== summary.id) return;
+              void loadDetail(summary.id);
+              if (reviewing) void loadPreview(summary.id);
+            }}
+          />
         ) : reviewing ? (
           /* ── Inline Approval Screen Takeover ── */
           <div className="flex flex-1 flex-col overflow-hidden">
@@ -922,6 +951,7 @@ export default function CampaignsView() {
                   campaignId={preview.campaign_id}
                   onChanged={setDetail}
                   onError={setError}
+                  onEdit={plan ? undefined : setEditing}
                 />
 
                 {plan && (
@@ -1528,12 +1558,14 @@ export default function CampaignsView() {
                 )}
               </div>
               <Forecast data={detail.performance?.forecast} />
+              <SuggestedEdits edits={detail.edits} onOpen={setEditing} />
               <EmailCheck
                 key={summary.id}
                 check={detail.email_check}
                 campaignId={summary.id}
                 onChanged={setDetail}
                 onError={setError}
+                onEdit={setEditing}
               />
               <StartDateControl
                 key={`${summary.id}:${summary.start_date ?? ""}`}
@@ -1703,6 +1735,16 @@ export default function CampaignsView() {
                               </td>
                               <td className="px-3 py-2 text-right">
                                 <div className="inline-flex items-center gap-1.5">
+                                  {r.status === "pending" && canStop && (
+                                    <button
+                                      type="button"
+                                      onClick={() => setEditing(r.id)}
+                                      aria-label={`Edit the email to ${r.email}`}
+                                      className="rounded px-2 py-0.5 text-[11px] font-medium text-accent hover:bg-accent/10"
+                                    >
+                                      Edit
+                                    </button>
+                                  )}
                                   {/* A reply's place in the mailbox is this-Mac-only, like recipient edits */}
                                   {!host.remote && r.reply_account_id &&
                                     r.reply_folder_name &&

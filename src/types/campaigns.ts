@@ -123,6 +123,8 @@ export interface CampaignSummary {
   start_date?: string | null;
   /** Approved but waiting for its start date. A label on the status, not a status. */
   scheduled?: boolean;
+  /** Emails that wait for a person to decide on a suggested edit. */
+  edits_waiting?: number;
 }
 
 export interface CampaignReplyContext {
@@ -161,8 +163,57 @@ export interface EmailCheck {
   emails: CheckedEmail[];
 }
 
+/** What the check said about one exact wording. */
+export type WordsCheck = Pick<CheckedEmail, "state" | "reasons">;
+
+/** An edit an agent suggested to one person's email. */
+export interface SuggestedEdit {
+  recipient_id: number;
+  email: string;
+  /** Empty once the email changed under it. */
+  subject: string;
+  created_at: string;
+  stale: boolean;
+  check: WordsCheck | null;
+}
+
+/** One person's email, ready to edit. Mirrors `Editor` in `campaigns/edits.rs`. */
+export interface CampaignEmail {
+  campaign_id: string;
+  campaign_name: string;
+  recipient_id: number;
+  email: string;
+  /** Saving approves these words for this person, because the campaign is approved. */
+  approved: boolean;
+  /** Why it can't be edited, ready to show. */
+  blocked: string | null;
+  parts: { name: string; value: string; single_line: boolean }[];
+  /** `subject` null: a reply to the first email. Placeholders name `parts`. */
+  steps: { step_order: number; subject: string | null; body: string }[];
+  content_sha256: string;
+  /** Everything on this screen, for a save or a discard to give back. */
+  revision: string;
+  check: WordsCheck | null;
+  suggestion: {
+    parts: Record<string, string>;
+    suggested_by: string;
+    created_at: string;
+    /** Written for an older version of the email, so it can only be discarded. */
+    stale: boolean;
+    check: WordsCheck | null;
+  } | null;
+}
+
+export interface SaveCampaignEmail {
+  campaign_id: string;
+  recipient_id: number;
+  revision: string;
+  parts: Record<string, string>;
+}
+
 export interface CampaignDetail {
   performance?: Performance;
+  edits?: SuggestedEdit[];
   email_check?: EmailCheck | null;
   summary: CampaignSummary;
   steps: CampaignStep[];

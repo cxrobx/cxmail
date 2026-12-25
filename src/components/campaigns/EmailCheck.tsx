@@ -31,10 +31,11 @@ type Props = {
   campaignId: string;
   onChanged: (detail: CampaignDetail) => void;
   onError: (message: string) => void;
+  onEdit?: (recipientId: number) => void;
 };
 
 /** What the owner's email check said about every email still to send. */
-export default function EmailCheck({ check, campaignId, onChanged, onError }: Props) {
+export default function EmailCheck({ check, campaignId, onChanged, onError, onEdit }: Props) {
   const [all, setAll] = useState(false);
   const [armed, setArmed] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
@@ -91,6 +92,16 @@ export default function EmailCheck({ check, campaignId, onChanged, onError }: Pr
                   {why(e.reasons)}
                 </div>
               </div>
+              {onEdit && (
+                <button
+                  type="button"
+                  aria-label={`Edit the email to ${e.email}`}
+                  onClick={() => onEdit(e.recipient_id)}
+                  className="shrink-0 rounded-md px-2.5 py-1 text-[11px] font-medium text-accent hover:bg-accent/10"
+                >
+                  Edit
+                </button>
+              )}
               {e.can_allow && (
                 <button
                   type="button"

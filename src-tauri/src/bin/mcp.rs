@@ -885,6 +885,29 @@ async fn run_remote(db_path: &str, args: &[String]) -> (i32, String) {
                 Err(e) => err(e.to_string()),
             }
         }
+        Some("campaign-email") if args.len() == 3 => {
+            let result = match args[2].parse::<i64>() {
+                Ok(rid) => cxmail_lib::mcp_remote_campaigns::email_editor(db_path, &args[1], rid),
+                Err(_) => Err(cxmail_lib::error::AppError::General("invalid recipient id".into())),
+            };
+            match result {
+                Ok(e) => (0, serde_json::to_string(&e).unwrap_or_default()),
+                Err(e) => err(e.to_string()),
+            }
+        }
+        // One person's email, JSON on stdin. Flags of campaign-approve for the same reason.
+        Some("campaign-approve") if args.len() == 2 && matches!(args[1].as_str(), "--edit" | "--discard-edit") => {
+            use cxmail_lib::mcp_remote_campaigns as campaigns;
+            let input = std::io::stdin().lock();
+            let result = match args[1].as_str() {
+                "--edit" => campaigns::edit_email(db_path, input),
+                _ => campaigns::discard_email_edit(db_path, input),
+            };
+            match result {
+                Ok(e) => (0, serde_json::to_string(&e).unwrap_or_default()),
+                Err(e) => err(e.to_string()),
+            }
+        }
         // The owner's own check: read every email still to send, then store verdicts.
         Some("campaign-check-emails") if args.len() == 2 => {
             match cxmail_lib::mcp_remote_campaigns::emails_to_check(db_path, &args[1]) {
@@ -970,7 +993,7 @@ async fn run_remote(db_path: &str, args: &[String]) -> (i32, String) {
                 Err(_) => err("Invalid postal address body".into()),
             }
         }
-        _ => err("usage: cxmail-mcp remote preview-draft <account> <folder> <uid> | send-draft <account> <folder> <uid> <digest> | campaign-list [status] | campaign-detail <id> | campaign-preview <id> [n] | campaign-approve <id> <steps_sha256> <list_sha256> | campaign-approve --email <id> <recipient_id> <content_sha256> | campaign-check-emails <id> | campaign-check-record (JSON on stdin) | campaign-resume <id> <steps_sha256> <list_sha256> | campaign-pause <id> [reason] | campaign-stop <id> [reason] | campaign-delete <id> | campaign-start-date <id> [YYYY-MM-DD] | campaign-settings | campaign-sender <account> on|off | campaign-postal-address (JSON on stdin)".into()),
+        _ => err("usage: cxmail-mcp remote preview-draft <account> <folder> <uid> | send-draft <account> <folder> <uid> <digest> | campaign-list [status] | campaign-detail <id> | campaign-preview <id> [n] | campaign-approve <id> <steps_sha256> <list_sha256> | campaign-approve --email <id> <recipient_id> <content_sha256> | campaign-approve --edit | campaign-approve --discard-edit (JSON on stdin) | campaign-email <id> <recipient_id> | campaign-check-emails <id> | campaign-check-record (JSON on stdin) | campaign-resume <id> <steps_sha256> <list_sha256> | campaign-pause <id> [reason] | campaign-stop <id> [reason] | campaign-delete <id> | campaign-start-date <id> [YYYY-MM-DD] | campaign-settings | campaign-sender <account> on|off | campaign-postal-address (JSON on stdin)".into()),
     }
 }
 

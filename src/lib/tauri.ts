@@ -6,6 +6,7 @@ import type {
   AddRecipientsResult,
   CampaignApproval,
   CampaignDetail,
+  CampaignEmail,
   CampaignChange,
   CampaignHost,
   CampaignReplyContext,
@@ -15,6 +16,7 @@ import type {
   CampaignSummary,
   CreateCampaignInput,
   RecipientInput,
+  SaveCampaignEmail,
   Suppression,
   UpdateCampaignInput,
 } from "@/types/campaigns";
@@ -1050,6 +1052,12 @@ export const api = {
     /** Sends one email the check held, bound to the words shown. */
     sendAnyway: (campaignId: string, recipientId: number, contentSha256: string) =>
       invoke<CampaignDetail>("allow_held_campaign_email", { campaignId, recipientId, contentSha256 }),
+    openEmail: (campaignId: string, recipientId: number) =>
+      invoke<CampaignEmail>("open_campaign_email", { campaignId, recipientId }),
+    /** A person's edit of one email. On an approved campaign it approves those words. */
+    saveEmail: (input: SaveCampaignEmail) => invoke<CampaignEmail>("save_campaign_email", { input }),
+    discardEdit: (campaignId: string, recipientId: number, revision: string) =>
+      invoke<CampaignEmail>("discard_campaign_edit", { campaignId, recipientId, revision }),
     resume: (campaignId: string, stepsSha256: string, listSha256: string) =>
       invoke<CampaignDetail>("resume_campaign", { campaignId, stepsSha256, listSha256 }),
     pause: (campaignId: string, reason?: string | null) =>

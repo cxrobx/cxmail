@@ -9,7 +9,8 @@
 use crate::db;
 mod stage;
 pub use stage::{
-    allow_held, approve_proposal, emails_to_check, preview_proposal, stage_proposal, valid_id, wording_waiting,
+    allow_held, approve_proposal, discard_edit, emails_to_check, find_email, open_email, preview_proposal,
+    save_email, stage_proposal, suggest_edit, valid_id, wording_waiting,
     WAITING_WORDING,
 };
 use crate::db::campaigns::{
@@ -175,6 +176,48 @@ pub fn allow_email(
 ) -> Result<CampaignDetail, AppError> {
     let mut conn = open_db(db_path)?;
     allow_held(&mut conn, campaign_id, recipient_id, content_sha256, "remote")
+}
+
+/// `campaign-email <campaign> <recipient id>`: one person's email, ready to edit.
+pub fn email_editor(
+    db_path: &str,
+    campaign_id: &str,
+    recipient_id: i64,
+) -> Result<db::campaigns::edits::Editor, AppError> {
+    let mut conn = Connection::open_with_flags(db_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    conn.busy_timeout(Duration::from_secs(5))?;
+    let tx = conn.transaction()?;
+    open_email(&tx, campaign_id, recipient_id)
+}
+
+/// `campaign-approve --edit`, JSON on stdin: save one person's email. On an
+/// approved campaign that approves the new words, so it is a flag of
+/// `campaign-approve` and the agent-shell rule already denies it.
+pub fn edit_email(
+    db_path: &str,
+    input: impl std::io::Read,
+) -> Result<db::campaigns::edits::Editor, AppError> {
+    let input: db::campaigns::edits::Save = serde_json::from_reader(input.take(200_000))
+        .map_err(|_| AppError::General("Invalid campaign email".into()))?;
+    save_email(&mut open_db(db_path)?, &input, "remote")
+}
+
+/// `campaign-approve --discard-edit`, JSON on stdin: drop a suggested edit, so
+/// the approved words go back in line to send. Human-only for that reason.
+pub fn discard_email_edit(
+    db_path: &str,
+    input: impl std::io::Read,
+) -> Result<db::campaigns::edits::Editor, AppError> {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Input {
+        campaign_id: String,
+        recipient_id: i64,
+        revision: String,
+    }
+    let i: Input = serde_json::from_reader(input.take(4096))
+        .map_err(|_| AppError::General("Invalid campaign email".into()))?;
+    discard_edit(&mut open_db(db_path)?, &i.campaign_id, i.recipient_id, &i.revision, "remote")
 }
 
 /// `campaign-check-record`: verdicts from the owner's own check, JSON on stdin.

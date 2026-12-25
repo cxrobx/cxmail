@@ -3,6 +3,7 @@
 use super::open_db;
 use crate::{
     db::campaigns::{
+        edits::{self, Editor, Save},
         email_check::{self, Email},
         studio, CampaignDetail,
     },
@@ -122,6 +123,7 @@ pub fn valid_id(id: &str) -> bool {
 }
 
 /// Every email this campaign still has to send, for the owner's check to read.
+/// Also each suggested edit, so a person sees the verdict before deciding.
 /// Two versions while prepared wording waits: a campaign that is already running
 /// keeps sending the first until a person applies the second. A draft can only
 /// ever send the second, because approval refuses the text it replaces.
@@ -139,7 +141,7 @@ fn emails_from(db_path: &str, dir: &Path, id: &str) -> Result<Vec<Email>, AppErr
     } else {
         email_check::export(&tx, id, None)?
     };
-    for email in prepared_from(&tx, dir, id) {
+    for email in prepared_from(&tx, dir, id).into_iter().chain(edits::export(&tx, id)?) {
         if !out.iter().any(|e| e.content_sha256 == email.content_sha256) {
             out.push(email);
         }
@@ -159,6 +161,50 @@ fn prepared_from(conn: &rusqlite::Connection, dir: &Path, id: &str) -> Vec<Email
         email_check::export(conn, id, Some(plan)).ok()
     };
     read().unwrap_or_default()
+}
+
+/// One person's email, ready to edit. Read-only.
+pub fn open_email(conn: &rusqlite::Connection, id: &str, rid: i64) -> Result<Editor, AppError> {
+    let dir = directory()?;
+    edits::open(conn, id, rid, &|c| waiting_in(c, &dir, id))
+}
+
+/// The same by address, for the agent tool.
+pub fn find_email(conn: &rusqlite::Connection, id: &str, address: &str) -> Result<Editor, AppError> {
+    open_email(conn, id, edits::recipient(conn, id, address)?)
+}
+
+/// Save one person's email, from the Mac app or the phone. HUMAN-ONLY.
+pub fn save_email(
+    conn: &mut rusqlite::Connection,
+    input: &Save,
+    surface: &str,
+) -> Result<Editor, AppError> {
+    let dir = directory()?;
+    edits::save(conn, input, surface, &|c| waiting_in(c, &dir, &input.campaign_id))
+}
+
+/// Keep the email as it is and drop the suggested edit. HUMAN-ONLY.
+pub fn discard_edit(
+    conn: &mut rusqlite::Connection,
+    id: &str,
+    rid: i64,
+    revision: &str,
+    surface: &str,
+) -> Result<Editor, AppError> {
+    let dir = directory()?;
+    edits::discard(conn, id, rid, revision, surface, &|c| waiting_in(c, &dir, id))
+}
+
+/// An agent's edit: made at once in a draft, a suggestion once a person approved.
+pub fn suggest_edit(
+    conn: &mut rusqlite::Connection,
+    id: &str,
+    address: &str,
+    changes: &std::collections::BTreeMap<String, String>,
+) -> Result<Editor, AppError> {
+    let dir = directory()?;
+    edits::suggest(conn, id, address, changes, "mcp", &|c| waiting_in(c, &dir, id))
 }
 
 /// Send one held email anyway, from the Mac app or the phone. HUMAN-ONLY.
@@ -502,6 +548,57 @@ with sqlite3.connect(db) as c:
         assert!(!waiting(), "an applied plan is what the preview renders");
         for other in ["cmp_test", "../cmp_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", ""] {
             assert!(!waiting_in(&conn, &dir.0, other).unwrap());
+        }
+    }
+
+    #[test]
+    fn one_email_can_be_edited_unless_newer_wording_waits() {
+        let (dir, path) = super::super::tests::temp_db();
+        let mut conn = open_db(&path).unwrap();
+        let id = "cmp_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        conn.execute_batch(r#"INSERT INTO campaigns(id,name,account_id,status,slots_json)
+              VALUES('cmp_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa','Studio','acct-1','draft','["line"]');
+            INSERT INTO campaign_steps(campaign_id,step_order,subject_template,body_template,delay_days)
+              SELECT id,1,'Open day','{{line}}',0 FROM campaigns;
+            INSERT INTO campaign_recipients(campaign_id,id,email,slots_json)
+              SELECT id,7,'alex@studio.example','{"line":"A visit?"}' FROM campaigns;"#).unwrap();
+        let file = dir.0.join(format!("{id}.json"));
+        let newer = |c: &rusqlite::Connection| waiting_in(c, &dir.0, id);
+        let change = |to: &str| std::collections::BTreeMap::from([("line".to_string(), to.to_string())]);
+        let subjects = || {
+            let mail = emails_from(&path, &dir.0, id).unwrap();
+            mail.into_iter().map(|e| (e.proposed, e.steps[0].body.clone())).collect::<Vec<_>>()
+        };
+
+        // A file nobody can read still means somebody prepared other words.
+        std::fs::write(&file, "{not json").unwrap();
+        let editor = edits::open(&conn, id, 7, &newer).unwrap();
+        assert!(editor.blocked.unwrap().starts_with("Newer wording is waiting"));
+        let err = edits::suggest(&mut conn, id, "alex@studio.example", &change("Tea?"), "mcp", &newer);
+        assert!(err.unwrap_err().to_string().contains("Newer wording is waiting"));
+        std::fs::remove_file(&file).unwrap();
+        edits::suggest(&mut conn, id, "alex@studio.example", &change("Tea?"), "mcp", &newer).unwrap();
+        assert_eq!(subjects(), [(false, "Tea?".to_string())], "a draft is edited at once");
+
+        // Approved: the check reads the suggestion too, before a person decides.
+        conn.execute("UPDATE campaign_recipients SET approved_at=datetime('now')", []).unwrap();
+        edits::suggest(&mut conn, id, "alex@studio.example", &change("Coffee?"), "mcp", &newer).unwrap();
+        assert_eq!(subjects(), [(false, "Tea?".to_string()), (true, "Coffee?".to_string())]);
+        let mail = emails_from(&path, &dir.0, id).unwrap();
+        assert_eq!(mail[1].slots.as_ref().unwrap()["line"], "Coffee?");
+        assert!(mail[0].slots.is_none());
+    }
+
+    /// The command-line half: a flag of `campaign-approve`, JSON on stdin, strict.
+    #[test]
+    fn the_edit_commands_take_exactly_what_a_person_saw() {
+        let (_dir, path) = super::super::tests::temp_db();
+        for bad in ["", "[]", "{}", r#"{"campaign_id":"cmp_x","recipient_id":7}"#,
+                    r#"{"campaign_id":"cmp_x","recipient_id":7,"revision":"a","parts":{},"surface":"desktop"}"#] {
+            let err = super::super::edit_email(&path, bad.as_bytes()).unwrap_err().to_string();
+            assert!(err.contains("Invalid campaign email"), "{bad}: {err}");
+            let err = super::super::discard_email_edit(&path, bad.as_bytes()).unwrap_err().to_string();
+            assert!(err.contains("Invalid campaign email"), "{bad}: {err}");
         }
     }
 

@@ -69,7 +69,7 @@ fn app_dir(db_path: &Path) -> Result<&Path, AppError> {
     db_path.parent().ok_or_else(|| AppError::General("Cannot find the CXMail data folder".into()))
 }
 
-fn configured(state: &crate::AppState) -> Result<Option<Host>, AppError> {
+pub(crate) fn configured(state: &crate::AppState) -> Result<Option<Host>, AppError> {
     read(app_dir(&state.db_path)?)
 }
 

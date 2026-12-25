@@ -759,7 +759,7 @@ function campaignNeverSent(c) { return !!c.counts && c.counts.sends_total === 0;
 function campaignDeletable(c) { return campaignNeverSent(c) && c.status !== "sending"; }
 function campaignNeedsAttention(c) {
   const [lbl, tone] = campaignPill(c);
-  return tone === "err" || lbl === "Needs approval";
+  return tone === "err" || lbl === "Needs approval" || c.edits_waiting > 0;
 }
 function updateCampaignBadge(list) {
   state.campaignBadge = list.filter(campaignNeedsAttention).length;
@@ -783,7 +783,7 @@ function todayYmd() {
 function startDateEditable(c) {
   return c.status !== "completed" && c.status !== "stopped" && campaignNeverSent(c);
 }
-function startDateSection(s) {
+function startDateSection(s, reopen) {
   const has = !!s.start_date;
   const pending = !has || !s.counts || s.counts.sends_total === 0;
   const lead = has
@@ -800,7 +800,7 @@ function startDateSection(s) {
       try {
         await api("/api/campaigns/start-date", { campaign_id: s.id, start_date: value });
         haptic(); toast(value ? "Starts " + fmtStartDate(value) : "Start date cleared");
-        refreshCampaignBadge(); openCampaign(s.id);
+        refreshCampaignBadge(); reopen();
       } catch (e) { toast(e.message, 5000); save.disabled = false; if (clear) clear.disabled = false; }
     };
     input.addEventListener("input", () => { save.disabled = !input.value || input.value === (s.start_date || ""); });
@@ -853,7 +853,8 @@ function renderCampaignList(err) {
     const stats = (c.start_date && !cnt.sends_sent ? "Starts " + fmtStartDate(c.start_date, true) + " · " : "")
       + (cnt.sends_sent || 0) + " sent · " + (cnt.eligible || 0) + " eligible"
       + (cnt.replied ? " · " + cnt.replied + " replied" : "")
-      + (cnt.bounced ? " · " + cnt.bounced + " bounced" : "");
+      + (cnt.bounced ? " · " + cnt.bounced + " bounced" : "")
+      + (c.edits_waiting ? " · " + editsWaiting(c.edits_waiting) : "");
     box.append(h("a", { class: "msg", href: "#/campaign/" + encodeURIComponent(c.id) },
       h("div", { class: "top" },
         h("span", { class: "from", style: "font-weight:650" }, c.name),
@@ -948,15 +949,20 @@ function renderCampaignSettings(cs) {
     h("div", { class: "gfoot" }, "Printed at the bottom of every campaign email. Required before you can approve one."));
 }
 
+// Says whether the reader has moved on, so a late answer never replaces another screen.
+function newScreen() {
+  const mine = state.screen = {}, here = location.hash;
+  return () => state.screen !== mine || location.hash !== here;
+}
 async function openCampaign(id) {
   document.body.classList.add("reading");
-  const box = $("#reader");
+  const box = $("#reader"), gone = newScreen();
   box.replaceChildren(navbar("Campaign"), h("div", { class: "status" }, "Loading campaign…"));
   window.scrollTo(0, 0);
   let d;
   try { d = await api("/api/campaign?id=" + encodeURIComponent(id)); }
-  catch (e) { box.replaceChildren(navbar("Campaign"), h("div", { class: "banner" }, e.message)); return; }
-  renderCampaignDetail(d);
+  catch (e) { if (!gone()) box.replaceChildren(navbar("Campaign"), h("div", { class: "banner" }, e.message)); return; }
+  if (!gone()) renderCampaignDetail(d);
 }
 function forecastLine(f) {
   return h("div", {class: f.before_expiry < f.remaining ? "banner warn" : "csec"},
@@ -966,6 +972,36 @@ function forecastLine(f) {
       f.sharing + " other campaigns share this mailbox. " + f.scheduled +
       " local windows, " + f.grouped + " district limits. Assumes no replies and timely renewals."));
 }
+const editsWaiting = (n) => n + " suggested edit" + (n === 1 ? "" : "s") + " waiting";
+const emailRoute = (campaignId, rid) => "#/campaign/" + encodeURIComponent(campaignId) + "/email/" + rid;
+const capital = (text) => text && text[0].toUpperCase() + text.slice(1);
+const editLink = (campaignId, rid, email) =>
+  h("a", { class: "cpill", href: emailRoute(campaignId, rid), "aria-label": "Edit the email to " + email }, "Edit");
+
+// What the check said about one email, in a sentence.
+function checkSentence(check) {
+  if (!check) return "";
+  const why = capital(check.reasons.join("; "));
+  if (check.state === "passed") return "Passed the email check.";
+  if (check.state === "allowed") return "You chose to send this anyway." + (why ? " " + why + "." : "");
+  if (check.state === "held") return "Held by the email check, so it won’t send. " + why + ".";
+  return "Not checked yet. It won’t send until it is.";
+}
+// Edits an agent suggested. Each of those emails waits for a person.
+function suggestedEditsSection(edits, campaignId) {
+  if (!edits || !edits.length) return null;
+  return h("section", { class: "csec", "aria-label": "Suggested edits" },
+    h("h2", {}, "Suggested edits"),
+    h("b", {}, edits.length === 1 ? "1 email waits for you" : edits.length + " emails wait for you"),
+    h("div", { class: "meta" }, edits.length === 1 ? "It won’t send until you decide. Everyone else’s email is unaffected."
+      : "They won’t send until you decide. Everyone else’s email is unaffected."),
+    ...edits.map((e) => h("div", { class: "crow", style: "align-items:flex-start" },
+      h("div", { style: "min-width:0;overflow-wrap:anywhere" }, h("b", {}, e.subject || "The email changed since"),
+        h("div", { class: "meta", style: "font-size:12px" }, e.email),
+        h("div", { class: "meta", style: "font-size:12px" }, e.stale ? "Out of date" : checkSentence(e.check))),
+      h("a", { class: "cpill warn", href: emailRoute(campaignId, e.recipient_id), "aria-label": "Review the edit to " + e.email }, "Review"))));
+}
+
 // What the owner's email check said about every email still to send. `reload`
 // redraws the screen that asked, so the approval page stays the approval page.
 function emailCheckSection(check, campaignId, reload) {
@@ -994,7 +1030,8 @@ function emailCheckSection(check, campaignId, reload) {
     return h("div", { class: "crow", style: "align-items:flex-start" },
       h("div", { style: "min-width:0;overflow-wrap:anywhere" }, h("b", {}, e.subject || "No subject"),
         h("div", { class: "meta", style: "font-size:12px" }, e.email),
-        h("div", { class: "meta", style: "font-size:12px" }, why)), btn);
+        h("div", { class: "meta", style: "font-size:12px" }, why)),
+      h("div", { style: "display:grid;gap:6px;justify-items:end;flex:none" }, btn, editLink(campaignId, e.recipient_id, e.email)));
   };
   const more = check.emails.slice(shown);
   return h("section", { class: "csec", "aria-label": "Email check" },
@@ -1006,8 +1043,9 @@ function emailCheckSection(check, campaignId, reload) {
     more.length ? h("details", {}, h("summary", { style: "font-weight:600;cursor:pointer;padding-top:8px" }, "Show " + more.length + " more"), ...more.map(row)) : null);
 }
 function renderCampaignDetail(d) {
-  const box = $("#reader");
+  const box = $("#reader"), gone = newScreen();
   const s = d.summary;
+  const reopen = () => { if (!gone()) openCampaign(s.id); };
   const cnt = s.counts || {};
   const [pillLabel, pillTone] = campaignPill(s);
   const parts = [navbar(s.sender_email),
@@ -1037,7 +1075,8 @@ function renderCampaignDetail(d) {
     h("div", { class: "cstat" }, h("b", {}, String(cnt.bounced || 0)), h("span", {}, "Bounced")),
     h("div", { class: "cstat" }, h("b", {}, String(cnt.excluded || 0)), h("span", {}, "Excluded"))));
 
-  parts.push(emailCheckSection(d.email_check, s.id, () => openCampaign(s.id)));
+  parts.push(suggestedEditsSection(d.edits, s.id));
+  parts.push(emailCheckSection(d.email_check, s.id, reopen));
   if (d.performance) {
     if (d.performance.forecast.remaining) parts.push(forecastLine(d.performance.forecast));
     parts.push(h("div", {class:"csec"}, h("h2", {}, "Results by recipient"),
@@ -1045,7 +1084,7 @@ function renderCampaignDetail(d) {
         h("b",{},key), h("div",{},Object.entries(v).map(([metric,n]) => n+" "+metric).join(" · ")))),
       h("div",{class:"meta"},d.performance.health || "Authentication not checked")));
   }
-  if (s.start_date || startDateEditable(s)) parts.push(startDateSection(s));
+  if (s.start_date || startDateEditable(s)) parts.push(startDateSection(s, reopen));
 
   // Steps
   parts.push(h("div", { class: "csec" },
@@ -1055,15 +1094,20 @@ function renderCampaignDetail(d) {
       st.subject_template ? h("div", { class: "meta" }, "Subject: ", h("b", {}, st.subject_template)) : h("div", { class: "meta" }, "Subject: (threaded reply)"),
       h("pre", {}, st.body_template)))));
 
-  // Recipients (capped preview on mobile)
+  // Recipients, the first 40 open and the rest one tap away
   const rcpts = d.recipients || [];
+  const ended = s.status === "stopped" || s.status === "completed";
+  const rcpt = (r) => h("div", { class: "crow" },
+    h("div", { style: "min-width:0;flex:1;overflow:hidden;text-overflow:ellipsis" }, r.email,
+      r.exclude_reason ? h("div", { class: "meta", style: "font-size:12px" }, "Excluded: " + r.exclude_reason) : null),
+    r.status === "pending" && !ended ? editLink(s.id, r.id, r.email) : null,
+    h("span", { class: "cpill" + (r.status === "replied" || r.status === "done" ? " ok" : r.status === "bounced" || r.status === "unsubscribed" ? " err" : "") }, r.status));
   parts.push(h("div", { class: "csec" },
     h("h2", {}, "Recipients (" + rcpts.length + ")"),
-    ...rcpts.slice(0, 40).map((r) => h("div", { class: "crow" },
-      h("div", { style: "min-width:0;overflow:hidden;text-overflow:ellipsis" }, r.email,
-        r.exclude_reason ? h("div", { class: "meta", style: "font-size:12px" }, "Excluded: " + r.exclude_reason) : null),
-      h("span", { class: "cpill" + (r.status === "replied" || r.status === "done" ? " ok" : r.status === "bounced" || r.status === "unsubscribed" ? " err" : "") }, r.status))),
-    rcpts.length > 40 ? h("div", { class: "meta", style: "margin-top:8px" }, "Showing 40 of " + rcpts.length + " recipients.") : null));
+    ...rcpts.slice(0, 40).map(rcpt),
+    rcpts.length > 40 ? h("details", {},
+      h("summary", { style: "font-weight:600;cursor:pointer;padding-top:8px" }, "Show " + (rcpts.length - 40) + " more"),
+      ...rcpts.slice(40).map(rcpt)) : null));
 
   // Events
   const evs = d.events || [];
@@ -1091,7 +1135,7 @@ function renderCampaignDetail(d) {
     btns.push(tool("pause", "Pause", async () => {
       try {
         await api("/api/campaigns/pause", { campaign_id: s.id, reason: "remote_pause" });
-        haptic(); toast("Campaign paused"); refreshCampaignBadge(); openCampaign(s.id);
+        haptic(); toast("Campaign paused"); refreshCampaignBadge(); reopen();
       } catch (e) { toast(e.message, 5000); }
     }));
   }
@@ -1106,7 +1150,7 @@ function renderCampaignDetail(d) {
       clearTimeout(stopT);
       try {
         await api("/api/campaigns/stop", { campaign_id: s.id });
-        haptic(); toast("Campaign stopped"); refreshCampaignBadge(); openCampaign(s.id);
+        haptic(); toast("Campaign stopped"); refreshCampaignBadge(); reopen();
       } catch (e) { toast(e.message, 5000); }
     });
     btns.push(stopBtn);
@@ -1126,7 +1170,7 @@ function renderCampaignDetail(d) {
         haptic(); toast("Campaign deleted");
         state.campaigns = state.campaigns.filter((c) => c.id !== s.id);
         updateCampaignBadge(state.campaigns); renderChrome();
-        location.hash = "#/";
+        if (!gone()) location.hash = "#/";
       } catch (e) { toast(e.message, 5000); }
     }));
   }
@@ -1136,18 +1180,18 @@ function renderCampaignDetail(d) {
 
 async function openCampaignApproval(id, mode) {
   document.body.classList.add("reading");
-  const box = $("#reader");
+  const box = $("#reader"), gone = newScreen();
   const title = mode === "resume" ? "Review & resume" : "Review & approve";
   box.replaceChildren(navbar(title), h("div", { class: "status" }, "Rendering approval preview…"));
   window.scrollTo(0, 0);
   let p;
   try { p = await api("/api/campaign-preview?id=" + encodeURIComponent(id) + "&samples=3"); }
-  catch (e) { box.replaceChildren(navbar(title), h("div", { class: "banner" }, e.message)); return; }
-  renderCampaignApproval(p, mode);
+  catch (e) { if (!gone()) box.replaceChildren(navbar(title), h("div", { class: "banner" }, e.message)); return; }
+  if (!gone()) renderCampaignApproval(p, mode);
 }
 
 function renderCampaignApproval(p, mode) {
-  const box = $("#reader");
+  const box = $("#reader"), gone = newScreen();
   const isResume = mode === "resume";
   const blocked = (p.blockers || []).length > 0;
   const parts = [navbar(isResume ? "Confirm resume" : "Confirm approval"),
@@ -1166,7 +1210,7 @@ function renderCampaignApproval(p, mode) {
       ...p.blockers.map((b) => h("div", { style: "margin-top:4px" }, "• " + b))));
   }
 
-  parts.push(emailCheckSection(p.email_check, p.campaign_id, () => openCampaignApproval(p.campaign_id, mode)));
+  parts.push(emailCheckSection(p.email_check, p.campaign_id, () => { if (!gone()) openCampaignApproval(p.campaign_id, mode); }));
   if (p.forecast?.remaining) parts.push(forecastLine(p.forecast));
   // Render every variant.
   parts.push(h("div", { class: "csec" },
@@ -1218,7 +1262,7 @@ function renderCampaignApproval(p, mode) {
       });
       haptic(); toast(isResume ? "Campaign resumed" : "Campaign approved");
       refreshCampaignBadge();
-      location.hash = "#/campaign/" + encodeURIComponent(p.campaign_id);
+      if (!gone()) location.hash = "#/campaign/" + encodeURIComponent(p.campaign_id);
     } catch (e) {
       btn.disabled = false; setLabel(actionLabel); btn.classList.remove("armed"); armed = false;
       toast(e.message, 5000);
@@ -1227,6 +1271,129 @@ function renderCampaignApproval(p, mode) {
 
   parts.push(h("nav", { class: "toolbar", "aria-label": "Campaign approval" }, btn));
   box.replaceChildren(...parts.filter(Boolean));
+}
+
+// ─── one person's email ──────────────────────────────────
+// The parts written for them can change. The text around those is the campaign's.
+// One pass, so text somebody types can't be read as another placeholder.
+function fillParts(text, parts) {
+  return text.replace(/\{\{\s*(\w+)\s*\}\}/g, (all, name) => (Object.hasOwn(parts, name) ? parts[name].trim() : all));
+}
+function partLabel(e, name) {
+  const whole = e.steps.findIndex((st) => st.body.trim() === "{{" + name + "}}");
+  if (whole === 0) return "First email";
+  if (whole > 0) return "Follow-up" + (e.steps.length > 2 ? " " + whole : "");
+  return capital(name.replace(/_/g, " ").replace(/\burl\b/, "link"));
+}
+function wholeEmail(e, parts) {
+  const first = fillParts(e.steps[0]?.subject || "", parts);
+  const reply = /^re:/i.test(first) ? first : "Re: " + first;
+  return e.steps.map((st, i) => h("div", { class: "csample" },
+    h("div", { class: "meta" }, i ? "Follow-up" + (e.steps.length > 2 ? " " + i : "") : "First email"),
+    h("div", {}, h("b", {}, st.subject ? fillParts(st.subject, parts) : reply)),
+    h("pre", {}, fillParts(st.body, parts))));
+}
+async function openCampaignEmail(id, rid) {
+  document.body.classList.add("reading");
+  const box = $("#reader");
+  box.replaceChildren(navbar("Edit email"), h("div", { class: "status" }, "Loading email…"));
+  window.scrollTo(0, 0);
+  const gone = newScreen();
+  try {
+    const e = await api("/api/campaign-email?id=" + encodeURIComponent(id) + "&recipient=" + rid);
+    if (!gone()) renderCampaignEmail(e);
+  } catch (e) { if (!gone()) box.replaceChildren(navbar("Edit email"), h("div", { class: "banner" }, e.message)); }
+}
+// `start` is the text to begin editing with. Without it a suggestion is shown first.
+function renderCampaignEmail(e, start) {
+  const box = $("#reader");
+  const s = e.suggestion;
+  const now = Object.fromEntries(e.parts.map((p) => [p.name, p.value]));
+  // Text typed before leaving this page by accident comes back.
+  const kept = state.emailEdit;
+  const seen = e.revision;
+  const gone = newScreen();
+  if (!start && kept && kept.seen === seen) start = kept.parts;
+  const reviewing = s && !s.stale && !start && !e.blocked;
+  let parts = { ...now, ...(start || (reviewing ? s.parts : {})) };
+  let busy = false;
+
+  const send = async (path, body, done) => {
+    if (busy) return;
+    busy = true; draw();
+    try {
+      const out = await api(path, { campaign_id: e.campaign_id, recipient_id: e.recipient_id, revision: e.revision, ...body });
+      if (state.emailEdit?.seen === seen) state.emailEdit = null;
+      haptic(); toast(done(out), 4000); refreshCampaignBadge();
+      if (gone()) return;
+      renderCampaignEmail(out); window.scrollTo(0, 0);
+    } catch (err) { busy = false; draw(); toast(err.message, 6000); }
+  };
+  const save = () => send("/api/campaigns/edit-email",
+    { parts },
+    (out) => (out.check?.state === "held" ? "Saved, but the email check held it" : out.check?.state === "passed" ? "Saved. It passed the email check." : "Saved"));
+  const discard = () => send("/api/campaigns/discard-edit", {}, () => "Suggestion discarded");
+
+  const whole = h("div", {});
+  const status = h("div", { class: "csec", "aria-label": "Email check" }, h("h2", {}, "Email check"), checkSentence(e.check));
+  const main = h("button", { class: "sendbtn", onclick: save });
+  const others = [];
+  if (reviewing) others.push(tool("compose", "Change it", () => { renderCampaignEmail(e, s.parts); window.scrollTo(0, 0); }));
+  else if (s && !s.stale && !e.blocked) others.push(tool("back", "Suggestion", () => { state.emailEdit = null; renderCampaignEmail(e); window.scrollTo(0, 0); }));
+  if (s && (reviewing || s.stale || e.blocked)) others.push(tool("trash", "Discard", discard));
+  const draw = () => {
+    whole.replaceChildren(...wholeEmail(e, parts));
+    const changed = e.parts.some((p) => parts[p.name].trim() !== p.value);
+    main.disabled = busy || !(reviewing || changed);
+    status.style.display = changed ? "none" : ""; // It read the saved words, not these.
+    main.replaceChildren(icon("check"), busy ? (e.check ? "Saving and checking…" : "Saving…") : reviewing ? "Use this" : "Save");
+    [...others, ...fields.map((f) => f.field)].forEach((b) => { b.disabled = busy; });
+  };
+
+  const fields = e.parts.map((p) => {
+    const label = partLabel(e, p.name);
+    const field = h(p.single_line ? "input" : "textarea", { class: "gfield", "aria-label": label, ...(p.single_line ? { type: "text", maxlength: "250", style: "min-height:0" } : { rows: "2", style: "min-height:0" }) });
+    field.value = parts[p.name];
+    const fit = () => { if (!p.single_line) { field.style.height = "auto"; field.style.height = field.scrollHeight + "px"; } };
+    field.addEventListener("input", () => {
+      parts = { ...parts, [p.name]: field.value };
+      state.emailEdit = { seen, parts };
+      fit(); draw();
+    });
+    return { el: [h("div", { class: "ghead" }, label), h("div", { class: "group" }, field)], field, fit };
+  });
+  const changes = reviewing ? e.parts.filter((p) => s.parts[p.name] !== p.value) : [];
+
+  box.replaceChildren(...[
+    navbar(e.email),
+    h("div", { class: "rmeta" },
+      h("h1", {}, reviewing ? "Suggested edit" : "Edit email"),
+      h("div", { class: "meta" }, "To ", h("b", {}, e.email)),
+      h("div", { class: "meta" }, e.campaign_name)),
+    e.blocked ? h("div", { class: "banner warn" }, e.blocked) : null,
+    s && s.stale ? h("div", { class: "banner warn" }, "The email changed after an edit was suggested, so that suggestion can’t be used. Discard it, or save your own change.") : null,
+    s && !s.stale && !reviewing && !e.blocked ? h("div", { class: "banner warn" }, "Saving your version replaces the suggested edit.") : null,
+    reviewing ? h("div", { class: "csec", "aria-label": "What would change" },
+      h("h2", {}, "What would change"),
+      ...changes.map((p) => h("div", { class: "csample" },
+        h("b", {}, partLabel(e, p.name)),
+        h("div", { class: "meta", style: "margin-top:6px" }, "Now"),
+        h("pre", { style: "margin-top:2px;color:var(--mute)" }, p.value),
+        h("div", { class: "meta", style: "margin-top:8px" }, "Suggested"),
+        h("pre", { style: "margin-top:2px" }, s.parts[p.name]))),
+      h("div", { class: "meta", style: "margin-top:10px" }, checkSentence(s.check)))
+      : e.check ? status : null,
+    ...(reviewing || e.blocked ? [] : [
+      ...fields.flatMap((f) => f.el),
+      h("div", { class: "gfoot" }, "Only this person’s email changes." + (e.approved ? " Saving approves the new words for them." : "")
+        + (e.check ? " The email check reads it as soon as you save." : ""))]),
+    h("div", { class: "csec" }, h("h2", {}, reviewing ? "The whole email, with the change" : "The whole email"), whole,
+      h("div", { class: "meta", style: "margin-top:8px;font-size:12px" }, "Your address and the unsubscribe line are added when it sends.")),
+    e.blocked && !others.length ? null
+      : h("nav", { class: "toolbar", "aria-label": "Email actions" }, ...(e.blocked ? [] : [main]), ...others),
+  ].filter(Boolean));
+  draw();
+  fields.forEach((f) => f.fit());
 }
 
 // ─── wiring ──────────────────────────────────────────────
@@ -1246,6 +1413,8 @@ function onRoute() {
     if (cm[2]) return openCampaignApproval(id, cm[2]);
     return openCampaign(id);
   }
+  const em = location.hash.match(/^#\/campaign\/([^/]+)\/email\/(\d+)$/);
+  if (em) return openCampaignEmail(decodeURIComponent(em[1]), Number(em[2]));
   const m = location.hash.match(/^#\/(m|send)\/([^/]+)\/([^/]+)\/(\d+)$/);
   if (m && m[1] === "send") return openReview(decodeURIComponent(m[2]), decodeURIComponent(m[3]), Number(m[4]));
   if (m) return openMessage(decodeURIComponent(m[2]), decodeURIComponent(m[3]), Number(m[4]));

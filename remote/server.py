@@ -29,6 +29,7 @@ import time
 import secrets
 import shlex
 import shutil
+import signal
 import tempfile
 import urllib.error
 import urllib.parse
@@ -102,6 +103,12 @@ REPLY_BIN = os.environ.get("CXMAIL_REPLY_BIN", "")
 # added as the last argument. It writes the plan file only, never mail.
 PLAN_REFRESH = shlex.split(os.environ.get("CXMAIL_PLAN_REFRESH", ""))
 PLAN_REFRESH_LOCK = threading.Lock()
+# Optional command that checks the emails of one campaign, with the campaign ID as
+# its last argument. It runs right after somebody edits an email, so the new words
+# don't wait for the next daily check. It can hold or pass an email, never send one.
+EMAIL_CHECK = shlex.split(os.environ.get("CXMAIL_EMAIL_CHECK", ""))
+EMAIL_CHECK_SECONDS = 25  # The Mac app gives up on a request after 40.
+EMAIL_CHECK_LOCK = threading.Lock()
 SEARCH_BIN = os.environ.get("CXMAIL_SEARCH_BIN", SEND_BIN)
 SCHEDULE_PATH = os.environ.get('CXMAIL_SCHEDULE_DB', os.path.expanduser(
     '~/Library/Application Support/com.cxmail.remote/scheduled.sqlite'))
@@ -1305,6 +1312,37 @@ def refresh_outdated_plan(cid):
         return not outdated()
 
 
+def check_emails(cid):
+    """Check one campaign's emails now. True when the check ran to its end.
+
+    The edit is already saved, so nothing here may fail it: words nobody checked
+    stay held, and the next daily check reads them."""
+    until = time.monotonic() + EMAIL_CHECK_SECONDS
+    if DEV or not EMAIL_CHECK or not EMAIL_CHECK_LOCK.acquire(timeout=EMAIL_CHECK_SECONDS):
+        return False
+    try:
+        # Its output can name a company, so only the outcome is logged.
+        p = subprocess.Popen(EMAIL_CHECK + [cid], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL, start_new_session=True)
+        try:
+            code = p.wait(max(1, until - time.monotonic()))
+        except subprocess.TimeoutExpired:
+            # Whatever it started stops too, so the next check never runs beside it.
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(p.pid, signal.SIGKILL)
+            p.wait()
+            result = "stopped after {} s".format(EMAIL_CHECK_SECONDS)
+            return False
+        result = "exit {}".format(code)
+        return code == 0
+    except OSError as e:
+        result = type(e).__name__
+        return False
+    finally:
+        EMAIL_CHECK_LOCK.release()
+        sys.stderr.write("campaign email check: {}\n".format(result))
+
+
 def log_send_timings(out):
     """Log and drop the helper's per-step send timings; the phone doesn't use them."""
     steps = out.pop("timings_ms", None) if isinstance(out, dict) else None
@@ -2401,6 +2439,14 @@ class Handler(BaseHTTPRequestHandler):
                     return self._send(200, run_send_bin("campaign-settings"))
                 except SendError as e:
                     return self._campaign_error(e)
+            if url.path == "/api/campaign-email":
+                # One person's email, its parts and any suggested edit, ready to change.
+                cid = self._campaign_id(q.get("id"))
+                rid = self._recipient_id(int(q.get("recipient", "0")))
+                try:
+                    return self._send(200, run_send_bin("campaign-email", cid, rid))
+                except SendError as e:
+                    return self._edit_error(e)
             if url.path == "/api/campaign-preview":
                 cid = self._campaign_id(q.get("id"))
                 samples = int(q.get("samples", "3"))
@@ -2812,15 +2858,42 @@ class Handler(BaseHTTPRequestHandler):
                 if DEV:
                     return self._err(403, "Campaign changes require authenticated Remote.")
                 cid = self._campaign_id(data.get("campaign_id"))
-                rid = data.get("recipient_id")
-                if type(rid) is not int or not 0 < rid < 2 ** 63:
-                    raise ValueError("recipient_id must be a positive integer")
+                rid = self._recipient_id(data.get("recipient_id"))
                 sha = self._sha256_hex(data.get("content_sha256"), "content_sha256")
                 try:
                     out = run_send_bin("campaign-approve", "--email", cid, str(rid), sha)
                 except SendError as e:
                     return self._campaign_error(e)
                 return self._send(200, dict(out, ok=True))
+            if url.path in ("/api/campaigns/edit-email", "/api/campaigns/discard-edit"):
+                # A person changes one email, or drops the change suggested for it. On an
+                # approved campaign that approves the new words, so both are bound to what
+                # was on screen; the helper refuses when the email changed since.
+                if DEV:
+                    return self._err(403, "Campaign changes require authenticated Remote.")
+                edit = url.path.endswith("/edit-email")
+                body = {"campaign_id": self._campaign_id(data.get("campaign_id")),
+                        "recipient_id": self._recipient_id(data.get("recipient_id")),
+                        "revision": self._sha256_hex(data.get("revision"), "revision")}
+                if edit:
+                    parts = data.get("parts")
+                    if (not isinstance(parts, dict) or not 0 < len(parts) <= 50
+                            or not all(isinstance(v, str) for v in parts.values())
+                            or sum(len(k.encode()) + len(v.encode()) for k, v in parts.items()) > 100_000):
+                        raise ValueError("parts must be the text of one email")
+                    body["parts"] = parts
+                try:
+                    out = run_send_bin("campaign-approve", "--edit" if edit else "--discard-edit", payload=body)
+                except SendError as e:
+                    return self._edit_error(e)
+                unread = (out.get("check") or {}).get("state") == "unchecked"
+                if edit and unread and check_emails(body["campaign_id"]):
+                    # Saved either way. A verdict on words somebody else saved since is not theirs.
+                    with contextlib.suppress(SendError):
+                        now = run_send_bin("campaign-email", body["campaign_id"], body["recipient_id"])
+                        if now.get("content_sha256") == out.get("content_sha256"):
+                            out = now
+                return self._send(200, out)
             if url.path == "/api/campaigns/pause":
                 cid = self._campaign_id(data.get("campaign_id"))
                 reason = data.get("reason")
@@ -2942,6 +3015,22 @@ class Handler(BaseHTTPRequestHandler):
         if not isinstance(val, str) or not re.fullmatch(r"[a-fA-F0-9]{64}", val):
             raise ValueError("{} must be a 64-character SHA-256 hex digest".format(label))
         return val.lower()
+
+    def _recipient_id(self, val):
+        if type(val) is not int or not 0 < val < 2 ** 63:
+            raise ValueError("recipient_id must be a positive integer")
+        return val
+
+    def _edit_error(self, error):
+        """The helper refuses in words for the screen, so they pass through."""
+        msg = str(error)
+        stale = msg.partition("fingerprint_mismatch: ")[2]
+        if stale:
+            return self._send(409, {"error": stale[0].upper() + stale[1:], "code": "fingerprint_mismatch"})
+        if any(k in msg for k in (
+                "can’t", "isn’t", "too long", "must be", "hidden character", "is waiting", "Approve it again")):
+            return self._send(409, {"error": msg, "code": "edit_refused"})
+        return self._campaign_error(error)
 
     def _campaign_error(self, error):
         msg = str(error)

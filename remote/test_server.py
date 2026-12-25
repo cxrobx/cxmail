@@ -23,6 +23,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import datetime as dt
+from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 
 TMP = tempfile.mkdtemp()
@@ -2303,6 +2304,112 @@ echo '{"found":true,"timed_out":false,"checked":1,"total":2,"unreachable":[]}'
         with patch.object(server, "run_send_bin", side_effect=changed):
             code, _, raw = self.req(path, body)
         self.assertEqual((code, json.loads(raw)["code"]), (409, "fingerprint_mismatch"))
+
+    def test_campaign_email_opens_one_person(self):
+        editor = {"campaign_id": "camp-1", "recipient_id": 7, "parts": []}
+        with patch.object(server, "run_send_bin", return_value=editor) as helper:
+            self.assertEqual(self.req("/api/campaign-email?id=camp-1&recipient=7", login=None)[0], 403)
+            for bad in ("id=camp-1", "id=bad/id&recipient=7", "id=camp-1&recipient=x", "id=camp-1&recipient=0",
+                        "id=camp-1&recipient=-3", "id=camp-1&recipient=" + str(2 ** 63)):
+                self.assertEqual(self.req("/api/campaign-email?" + bad)[0], 400, bad)
+            helper.assert_not_called()
+            code, headers, raw = self.req("/api/campaign-email?id=camp-1&recipient=7")
+            self.assertEqual((code, json.loads(raw)), (200, editor))
+            helper.assert_called_once_with("campaign-email", "camp-1", 7)
+        for text, want in (("campaign 'camp-1' not found", 404), ("This email isn’t in the campaign any more.", 409),
+                           ("timed out", 502)):
+            with patch.object(server, "run_send_bin", side_effect=server.SendError(text)):
+                self.assertEqual(self.req("/api/campaign-email?id=camp-1&recipient=7")[0], want, text)
+
+    def test_campaign_edits_are_bound_to_what_was_on_screen(self):
+        words = {"campaign_id": "camp-1", "recipient_id": 7, "revision": DIGEST, "parts": {"line": "Hi – there"}}
+        drop = {"campaign_id": "camp-1", "recipient_id": 7, "revision": DIGEST}
+        edit, discard = "/api/campaigns/edit-email", "/api/campaigns/discard-edit"
+        with patch.object(server, "run_send_bin", return_value={"check": None}) as helper:
+            for path, body in ((edit, words), (discard, drop)):
+                self.assertEqual(self.req(path, body, login=None)[0], 403)
+                self.assertEqual(self.req(path, body, headers={"X-CXMail-Remote": "0"})[0], 400)
+                for bad in ({"campaign_id": "bad/id"}, {"recipient_id": "7"}, {"recipient_id": True}, {"recipient_id": 0},
+                            {"revision": "x"}, {"revision": ""}, {"revision": None}, {"revision": 7}):
+                    self.assertEqual(self.req(path, dict(body, **bad))[0], 400, bad)
+                with patch.object(server, "DEV", True):
+                    self.assertEqual(self.req(path, body, login=None)[0], 403)
+            for bad in ({"parts": None}, {"parts": {}}, {"parts": {"line": 1}}, {"parts": ["line"]},
+                        {"parts": {"line": "x" * 100_001}}, {"parts": {str(i): "" for i in range(51)}}):
+                self.assertEqual(self.req(edit, dict(words, **bad))[0], 400, str(bad)[:60])
+            helper.assert_not_called()
+            # Only the named fields reach the helper, and the text arrives unchanged.
+            self.assertEqual(self.req(edit, dict(words, surface="desktop", revision=DIGEST.upper()))[0], 200)
+            helper.assert_called_once_with("campaign-approve", "--edit", payload=words)
+            helper.reset_mock()
+            self.assertEqual(self.req(discard, drop)[0], 200)
+            helper.assert_called_once_with("campaign-approve", "--discard-edit", payload=drop)
+        for text, want, code_name, shown in (
+                ("fingerprint_mismatch: this email changed since you opened it. Open it again.", 409, "fingerprint_mismatch",
+                 "This email changed since you opened it. Open it again."),
+                ("“line” can’t be empty.", 409, "edit_refused", "“line” can’t be empty."),
+                ("Newer wording is waiting for this draft.", 409, "edit_refused", "Newer wording is waiting for this draft."),
+                ("campaign 'camp-1' not found", 404, None, "campaign 'camp-1' not found"),
+                ("timed out", 502, None, "timed out")):
+            with patch.object(server, "run_send_bin", side_effect=server.SendError(text)):
+                for path, body in ((edit, words), (discard, drop)):
+                    code, _, raw = self.req(path, body)
+                    out = json.loads(raw)
+                    self.assertEqual((code, out.get("code"), out["error"]), (want, code_name, shown))
+
+    def test_an_edited_email_is_checked_right_away_and_a_failed_check_never_loses_the_edit(self):
+        body = {"campaign_id": "camp-1", "recipient_id": 7, "revision": DIGEST, "parts": {"line": "Hi"}}
+        saved = {"content_sha256": "a", "check": {"state": "unchecked", "reasons": []}}
+        fresh = {"content_sha256": "a", "check": {"state": "held", "reasons": ["the subject is too long"]}}
+        helper = lambda *args, payload=None: fresh if args[0] == "campaign-email" else saved
+        done = lambda code: dict(return_value=unittest.mock.Mock(**{"wait.return_value": code}))
+
+        def save(out=saved, reload=helper, **run):
+            with patch.object(server, "EMAIL_CHECK", ["/opt/check"]), patch.object(server.sys, "stderr"), \
+                    patch.object(server, "run_send_bin", side_effect=reload), \
+                    patch.object(server.subprocess, "Popen", **run) as ran:
+                code, _, raw = self.req("/api/campaigns/edit-email", body)
+            self.assertEqual(code, 200)
+            self.assertFalse(server.EMAIL_CHECK_LOCK.locked())
+            return json.loads(raw), ran
+
+        out, ran = save(**done(0))
+        self.assertEqual(out, fresh)
+        self.assertEqual(ran.call_args[0][0], ["/opt/check", "camp-1"])
+        self.assertLessEqual(ran.return_value.wait.call_args[0][0], server.EMAIL_CHECK_SECONDS)
+        for failed in (done(1), dict(side_effect=OSError)):
+            self.assertEqual(save(**failed)[0], saved)
+
+        def lost(*args, payload=None):
+            if args[0] == "campaign-email":
+                raise server.SendError("timed out")
+            return saved
+        self.assertEqual(save(reload=lost, **done(0))[0], saved)
+        # Somebody saved other words while it ran: that verdict is not about these.
+        other = lambda *args, payload=None: dict(fresh, content_sha256="b") if args[0] == "campaign-email" else saved
+        self.assertEqual(save(reload=other, **done(0))[0], saved)
+        # Nothing to ask when the check is off or already knows these words.
+        for state in (None, {"state": "passed", "reasons": []}, {"state": "allowed", "reasons": []}):
+            out, ran = save(reload=lambda *_, payload=None: {"check": state}, **done(0))
+            self.assertEqual(out, {"check": state})
+            ran.assert_not_called()
+
+    def test_a_check_that_takes_too_long_is_stopped_with_everything_it_started(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pid = Path(tmp) / "pid"
+            slow = ["/bin/sh", "-c", 'sleep 60 & echo $! > "$0"; wait', str(pid)]
+            with patch.object(server, "EMAIL_CHECK", slow), patch.object(server, "EMAIL_CHECK_SECONDS", 1), \
+                    patch.object(server.sys, "stderr"):
+                self.assertFalse(server.check_emails("camp-1"))
+            self.assertFalse(server.EMAIL_CHECK_LOCK.locked())
+            child = int(pid.read_text())
+            for _ in range(50):
+                try:
+                    os.kill(child, 0)
+                except ProcessLookupError:
+                    return
+                time.sleep(0.05)
+            self.fail("the process it started is still running")
 
     def test_campaign_delete_is_csrf_guarded_and_maps_refusals(self):
         body = {"campaign_id": "camp-1"}

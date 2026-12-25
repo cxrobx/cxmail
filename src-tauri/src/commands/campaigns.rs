@@ -1,4 +1,4 @@
-use super::campaign_host::{elsewhere, require_local};
+use super::campaign_host::{configured, elsewhere, require_local};
 use crate::db;
 use crate::db::campaigns::{
     AddRecipientsResult, CampaignApproval, CampaignDetail, CampaignPreview,
@@ -235,6 +235,85 @@ pub async fn approve_campaign(
     };
     crate::mcp_remote_campaigns::post_macos_notification("CXMail Campaign Approved", &body);
     Ok(approval)
+}
+
+use db::campaigns::edits::{Editor, Save};
+
+fn validate_recipient(recipient_id: i64) -> Result<(), AppError> {
+    if recipient_id > 0 {
+        return Ok(());
+    }
+    Err(AppError::General("Invalid campaign recipient".into()))
+}
+
+/// One person's email, ready to edit.
+#[tauri::command]
+pub async fn open_campaign_email(
+    state: State<'_, AppState>,
+    campaign_id: String,
+    recipient_id: i64,
+) -> Result<Editor, AppError> {
+    let id = validate_non_empty_id("campaign_id", &campaign_id)?;
+    validate_recipient(recipient_id)?;
+    if let Some(host) = elsewhere(&state)? {
+        let rid = recipient_id.to_string();
+        return host.get("/api/campaign-email", &[("id", &id), ("recipient", &rid)]).await;
+    }
+    let conn = state.open_read_conn()?;
+    crate::mcp_remote_campaigns::open_email(&conn, &id, recipient_id)
+}
+
+/// Save one person's email. On an approved campaign this approves the new words,
+/// bound to what was on screen. Goes through Remote when it is set up, on this
+/// Mac too, because Remote runs the owner's check right after.
+#[tauri::command]
+pub async fn save_campaign_email(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    input: Save,
+) -> Result<Editor, AppError> {
+    validate_non_empty_id("campaign_id", &input.campaign_id)?;
+    validate_recipient(input.recipient_id)?;
+    validate_sha256("revision", &input.revision)?;
+    if let Some(host) = configured(&state)? {
+        let body = json!({
+            "campaign_id": input.campaign_id,
+            "recipient_id": input.recipient_id,
+            "revision": input.revision,
+            "parts": input.parts,
+        });
+        return host.change(&app, "/api/campaigns/edit-email", body).await;
+    }
+    let editor = {
+        let mut conn = state.db.safe_lock();
+        crate::mcp_remote_campaigns::save_email(&mut conn, &input, "desktop")?
+    };
+    let _ = app.emit("campaigns-changed", ());
+    Ok(editor)
+}
+
+/// Keep one email as it is and drop the edit suggested for it.
+#[tauri::command]
+pub async fn discard_campaign_edit(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    campaign_id: String,
+    recipient_id: i64,
+    revision: String,
+) -> Result<Editor, AppError> {
+    let id = validate_non_empty_id("campaign_id", &campaign_id)?;
+    validate_recipient(recipient_id)?;
+    validate_sha256("revision", &revision)?;
+    if let Some(host) = elsewhere(&state)? {
+        let body = json!({"campaign_id": id, "recipient_id": recipient_id, "revision": revision});
+        return host.change(&app, "/api/campaigns/discard-edit", body).await;
+    }
+    let editor = {
+        let mut conn = state.db.safe_lock();
+        crate::mcp_remote_campaigns::discard_edit(&mut conn, &id, recipient_id, &revision, "desktop")?
+    };
+    let _ = app.emit("campaigns-changed", ());
+    Ok(editor)
 }
 
 /// Send one email the check held. A person's decision, bound to the exact words
