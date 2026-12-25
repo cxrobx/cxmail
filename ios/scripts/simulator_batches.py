@@ -78,14 +78,44 @@ def skip(names):
     return ['-skip-testing:' + name for name in names]
 
 
-def plan(unsplit=False):
+def parse_failed(log, offset):
+    with open(log, 'rb') as f:
+        f.seek(int(offset))
+        text = f.read().decode('utf-8', 'replace')
+    found = re.findall(r"Test Case '-\[(\w+)\.(\w+) (\w+)\]' failed \(([\d.]+) seconds\)", text)
+    return list(dict.fromkeys('/'.join(t[:3]) for t in found))
+
+
+def load_failures(path):
+    if not path or not Path(path).is_file():
+        return []
+    known = set(ui_tests())
+    return list(dict.fromkeys(line.strip() for line in Path(path).read_text().splitlines() if line.strip() in known))
+
+
+def plan(unsplit=False, failures_file=None):
     if unsplit:
         return [('all', [])]
     history = timings()
-    items = [n for n in sorted(history) if not n.startswith(PROPOSALS + '/')]
+    prior = load_failures(failures_file)
+    prior_set = set(prior)
+    batches = []
+    taken = []
+    if prior:
+        for i, batch in enumerate(groups(prior, history)):
+            batches.append(('retry-failed' if i == 0 else 'retry-failed-%02d' % (i + 1), only(batch)))
+            taken.extend(batch)
+    proposal_tests = [n for n in ui_tests() if n.startswith(PROPOSALS + '/')]
+    if any(n in prior_set for n in proposal_tests):
+        rem_proposals = [n for n in proposal_tests if n not in prior_set]
+        if rem_proposals:
+            batches.append(('proposals', only(rem_proposals)))
+            taken.extend(rem_proposals)
+    else:
+        batches.append(('proposals', only([PROPOSALS])))
+        taken.append(PROPOSALS)
+    items = [n for n in sorted(history) if not n.startswith(PROPOSALS + '/') and n not in prior_set]
     items.sort(key=lambda n: not n.startswith(CAMPAIGNS + '/'))
-    batches = [('proposals', only([PROPOSALS]))]
-    taken = [PROPOSALS]
     # Unit tests, future tests and the final group run via one catch-all.
     # Never mix -only-testing and -skip-testing in the same command.
     for i, batch in enumerate(groups(items, history)[:-1]):
@@ -158,8 +188,17 @@ def check(log, offset, name, filters):
 
 def main(args):
     if args[:1] == ['plan']:
-        for name, filters in plan('--unsplit' in args):
+        failures_file = None
+        if '--prioritize-failures' in args:
+            idx = args.index('--prioritize-failures')
+            if idx + 1 < len(args):
+                failures_file = args[idx + 1]
+        for name, filters in plan('--unsplit' in args, failures_file=failures_file):
             print('\t'.join([name] + filters))
+        return 0
+    if args[:1] == ['failures'] and len(args) == 3:
+        for name in parse_failed(args[1], args[2]):
+            print(name)
         return 0
     if args[:1] == ['quick']:
         for name, filters in quick_plan(args[1:]):

@@ -64,8 +64,10 @@ def hit(kind, name):
 limited = any(f.startswith('-only') for f in filters)
 ran = [n for n in json.loads((root/'catalog').read_text()) if (hit('-only', n) or not limited) and not hit('-skip', n)]
 bundle = Path(args[args.index('-resultBundlePath') + 1])
-mode, _, target = os.environ.get('STUB_MODE', '').partition(':')
-mine = target and bundle.name.endswith('-' + target + '.xcresult')
+for part in os.environ.get('STUB_MODE', '').split(','):
+    mode, _, target = part.partition(':')
+    mine = target and bundle.name.endswith('-' + target + '.xcresult')
+    if mine: break
 if mine and mode == 'guard':
     print('xcodebuild guard: gave up'); sys.exit(75)
 if mine and mode == 'empty':
@@ -182,7 +184,7 @@ class QuickTests(unittest.TestCase):
 
 
 class MatrixTests(unittest.TestCase):
-    def run_matrix(self, passed=False, **environment):
+    def run_matrix(self, passed=False, last_failures=None, **environment):
         text = (SCRIPTS/'verify.sh').read_text().split('xcodegen generate\n')[1].split('/usr/bin/python3 ../remote')[0]
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
@@ -194,11 +196,15 @@ class MatrixTests(unittest.TestCase):
                 '#!/bin/bash\nif [[ $1 == read ]]; then cat pref; else echo "$5" >pref; fi\n')]:
             (root/name).write_text(body)
             (root/name).chmod(0o700)
-        env = {k: v for k, v in os.environ.items() if k not in ('CXMAIL_UNSPLIT', 'CXMAIL_BUILD_DIR')}
+        env = {k: v for k, v in os.environ.items() if k not in ('CXMAIL_UNSPLIT', 'CXMAIL_BUILD_DIR', 'CXMAIL_RUN_ALL')}
         if passed:
             record = root/'Library/Caches/com.cx.cxmail.simulator/full-passes'
-            record.parent.mkdir(parents=True)
+            record.parent.mkdir(parents=True, exist_ok=True)
             record.write_text('older\n' + b.sensitive_digest() + '\n')
+        if last_failures:
+            fails = root/'Library/Caches/com.cx.cxmail.simulator/last-failures'
+            fails.parent.mkdir(parents=True, exist_ok=True)
+            fails.write_text('\n'.join(last_failures) + '\n')
         env.update(environment, HOME=str(root), STUB_ROOT=str(root), PATH=str(root) + ':' + os.environ['PATH'])
         done = subprocess.run(['/bin/bash'], input='set -euo pipefail\nDUO=a OUT=out\n' + text + '\necho REACHED END\n',
                               cwd=root, env=env, capture_output=True, text=True, timeout=60)
@@ -252,6 +258,60 @@ class MatrixTests(unittest.TestCase):
         self.assertEqual(done.returncode, 1)
         self.assertIn('FAILED in: proposals', done.stdout)
         self.assertEqual(len(self.calls), 1 + len(b.plan()))
+        last = self.root/'Library/Caches/com.cx.cxmail.simulator/last-failures'
+        self.assertTrue(last.is_file())
+        self.assertIn(b.PROPOSALS + '/', last.read_text())
+
+    def test_prior_failures_run_first_and_stop_early_if_still_failing(self):
+        with tempfile.NamedTemporaryFile('w', delete=False) as f:
+            f.write(UI + 'testNeedsFeedback\n' + b.PROPOSALS + '/testNonexistent\n')
+            fail_file = Path(f.name)
+        self.addCleanup(fail_file.unlink, missing_ok=True)
+        prior_plan = b.plan(failures_file=str(fail_file))
+        self.assertEqual(prior_plan[0][0], 'retry-failed')
+        self.assertEqual(prior_plan[0][1], ['-only-testing:' + UI + 'testNeedsFeedback'])
+        # Coverage across retry-failed + remaining batches still matches the full catalog once each.
+        for name in catalog():
+            self.assertEqual(sum(selects(filters, name) for _, filters in prior_plan), 1, name)
+
+        # When retry-failed still fails, verify.sh stops after batch 1 instead of running all batches.
+        done2 = self.run_matrix(last_failures=[UI + 'testNeedsFeedback'], STUB_MODE='fail:retry-failed')
+        self.assertEqual(done2.returncode, 1, done2.stdout + done2.stderr)
+        self.assertIn('stopping early', done2.stdout)
+        self.assertEqual([c[0] for c in self.calls], ['build-for-testing', 'test-without-building'])
+
+        # CXMAIL_RUN_ALL=1 runs the entire suite even when retry-failed fails.
+        done_all = self.run_matrix(last_failures=[UI + 'testNeedsFeedback'], STUB_MODE='fail:retry-failed', CXMAIL_RUN_ALL='1')
+        self.assertEqual(done_all.returncode, 1)
+        self.assertEqual(len(self.calls), 1 + len(prior_plan))
+
+        # Passing clears last-failures.
+        done3 = self.run_matrix(last_failures=[UI + 'testNeedsFeedback'])
+        self.assertEqual(done3.returncode, 0, done3.stdout + done3.stderr)
+        self.assertFalse((self.root/'Library/Caches/com.cx.cxmail.simulator/last-failures').exists())
+
+    def test_a_run_that_stops_keeps_the_earlier_failures(self):
+        names = [name for name, _ in b.plan()]
+        old = [UI + 'testNeedsFeedback', UI + 'testExactOpenDuoViewport']
+        last = lambda: (self.root/'Library/Caches/com.cx.cxmail.simulator/last-failures').read_text().split()
+        # New failures, then the queue gives up before the rest had their turn.
+        done = self.run_matrix(last_failures=old, STUB_MODE=f'fail:{names[0]},guard:{names[1]}')
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertIn('xcodebuild exit 75', done.stdout)
+        self.assertEqual(last()[:2], old)
+        self.assertEqual(len(last()), 3)
+        # Only the first of the two still fails, and it stops there.
+        done = self.run_matrix(last_failures=old, STUB_MODE='fail:retry-failed')
+        self.assertIn('stopping early', done.stdout)
+        self.assertEqual(sorted(last()), sorted(old))
+        # Stopped with nothing new found.
+        self.run_matrix(last_failures=old, STUB_MODE=f'guard:{names[0]}')
+        self.assertEqual(last(), old)
+        # Everything had its turn: only what failed now stays.
+        done = self.run_matrix(last_failures=old, STUB_MODE=f'fail:{names[-1]}')
+        self.assertEqual(done.returncode, 1)
+        self.assertEqual(len(last()), 1)
+        self.assertNotIn(last()[0], old)
 
     def test_guard_stop_and_empty_batch_stop_the_run(self):
         for mode, message in [('guard:campaigns', 'xcodebuild exit 75'), ('empty:campaigns', 'NO TESTS RAN')]:

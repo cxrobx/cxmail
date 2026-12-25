@@ -23,6 +23,7 @@ LOCK_DIR="$HOME/Library/Caches/com.cx.cxmail.simulator"
 mkdir -p -m 700 "$LOCK_DIR"
 QUICK=${CXMAIL_QUICK:-}
 FULL_PASSES="$LOCK_DIR/full-passes"
+LAST_FAILURES="$LOCK_DIR/last-failures"
 if [ -n "$QUICK" ]; then /usr/bin/python3 -I scripts/simulator_batches.py covered "$FULL_PASSES"; fi
 (
 /usr/bin/python3 -I scripts/keyboard_lock.py
@@ -62,7 +63,7 @@ if [ -z "$QUICK" ] && [ "${CXMAIL_UNSPLIT:-}" = 1 ]; then
 else
   # Each batch is its own xcodebuild, so it gives up its simulator slot and queues again.
   ACTION=test-without-building
-  [ -n "$QUICK" ] || PLAN=$(/usr/bin/python3 -I scripts/simulator_batches.py plan)
+  [ -n "$QUICK" ] || PLAN=$(/usr/bin/python3 -I scripts/simulator_batches.py plan --prioritize-failures "$LAST_FAILURES")
   xcodebuild "${XCODE[@]}" build-for-testing </dev/null > "$LOG" 2>&1 || {
     tail -80 "$LOG"; echo "Build failed: $LOG"; exit 1;
   }
@@ -70,6 +71,8 @@ else
 fi
 echo "Log: $LOG"
 FAILED=""
+FAILED_TESTS=""
+STOPPED=""   # set when some batches never ran
 BUNDLES=()
 LEFT=$(printf '%s\n' "$PLAN" | wc -l)
 while IFS=$'\t' read -r -a BATCH; do
@@ -80,7 +83,7 @@ while IFS=$'\t' read -r -a BATCH; do
     if [ "$(built_products)" != "$PRODUCTS" ]; then
       echo "  $NAME: not run, another build replaced the products in $OUT (set CXMAIL_BUILD_DIR to a folder of your own)"
       FAILED="$FAILED $NAME"
-      break
+      STOPPED=yes; break
     fi
   fi
   # Another project's run may have changed this while the batch was queued.
@@ -98,19 +101,37 @@ while IFS=$'\t' read -r -a BATCH; do
   if [ "$ACTION" = test-without-building ] && [ "$(built_products)" != "$PRODUCTS" ]; then
     echo "  $NAME: another build replaced the products during this batch. Use an isolated CXMAIL_BUILD_DIR."
     FAILED="$FAILED $NAME"
-    break
+    STOPPED=yes; break
   fi
   RAN=yes
   /usr/bin/python3 -I scripts/simulator_batches.py check "$LOG" "$START" "$NAME" "${BATCH[@]:1}" || RAN=""
   if [ "$STATUS" -ne 0 ] || [ -z "$RAN" ]; then
     FAILED="$FAILED $NAME"
+    NEW_FAILS=$(/usr/bin/python3 -I scripts/simulator_batches.py failures "$LOG" "$START" || true)
+    [ -z "$NEW_FAILS" ] || FAILED_TESTS="${FAILED_TESTS}${NEW_FAILS}"$'\n'
     tail -c "+$((START + 1))" "$LOG" | tail -80
     echo "  $NAME: xcodebuild exit $STATUS"
+    case "$NAME" in
+      retry-failed*)
+        if [ "$STATUS" -eq 65 ] && [ "${CXMAIL_RUN_ALL:-}" != 1 ]; then
+          echo "  $NAME: previously failing tests still fail; stopping early (set CXMAIL_RUN_ALL=1 to run the full suite)"
+          STOPPED=yes; break
+        fi ;;
+    esac
     # 65 with tests run means some failed: finish the suite, as one long run would.
     # Anything else (guard stop, interrupt, no tests) stops here.
-    if [ "$STATUS" -ne 65 ] || [ -z "$RAN" ]; then break; fi
+    if [ "$STATUS" -ne 65 ] || [ -z "$RAN" ]; then STOPPED=yes; break; fi
   fi
 done <<< "$PLAN"
+if [ -z "$QUICK" ]; then
+  if [ -z "$FAILED" ]; then
+    rm -f "$LAST_FAILURES"
+  elif [ -n "$FAILED_TESTS" ]; then
+    # After a stop the earlier failures stay listed too: some may not have had their turn.
+    { [ -z "$STOPPED" ] || cat "$LAST_FAILURES" 2>/dev/null || true; printf '%s' "$FAILED_TESTS"; } |
+      awk 'NF && !seen[$0]++' > "$LAST_FAILURES.tmp.$$" && mv -f "$LAST_FAILURES.tmp.$$" "$LAST_FAILURES"
+  fi
+fi
 if [ "$ACTION" = test-without-building ] && [ "${#BUNDLES[@]}" -gt 0 ]; then
   if [ "${#BUNDLES[@]}" -eq 1 ]; then
     mv "${BUNDLES[0]}" "$RESULT"
