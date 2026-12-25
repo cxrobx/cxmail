@@ -89,6 +89,8 @@ struct CampaignSummary: Decodable, Hashable, Identifiable, CampaignLimits {
     var startDate: String?
     /// Approved but waiting for its start date. A label on the status, not a status.
     var scheduled: Bool?
+    /// Emails that wait for a person to decide on a suggested edit.
+    var editsWaiting: Int?
 
     var tally: CampaignCounts { counts ?? CampaignCounts() }
     var reapproval: Bool { needsReapproval ?? false }
@@ -110,7 +112,8 @@ struct CampaignSummary: Decodable, Hashable, Identifiable, CampaignLimits {
         return reason.range(of: "bounce|unsubscribe|stop_rule|rate|threshold", options: [.regularExpression, .caseInsensitive]) != nil
     }
     var needsApproval: Bool { reapproval || (status == "draft" && (stepCount ?? 0) > 0 && tally.eligible > 0) }
-    var needsAttention: Bool { needsApproval || pausedByStopRule }
+    var suggestedEdits: Int { editsWaiting ?? 0 }
+    var needsAttention: Bool { needsApproval || pausedByStopRule || suggestedEdits > 0 }
     /// Paused, and its approval no longer covers it. The mini refuses to resume
     /// this one: only a new approval restarts it.
     var approvalLapsed: Bool {
@@ -126,7 +129,7 @@ struct CampaignSummary: Decodable, Hashable, Identifiable, CampaignLimits {
         return nil
     }
     var section: CampaignSection {
-        if needsApproval { return .review }
+        if needsApproval || suggestedEdits > 0 { return .review }
         if isActive { return .active }
         if status == "paused" { return .paused }
         if status == "stopped" { return .stopped }
@@ -232,7 +235,43 @@ struct CampaignPerformance: Decodable, Hashable {
     var forecast: CampaignForecast
 }
 
+/// What the owner's check said about every email still to send. A held or
+/// unchecked email doesn't send. Absent when no check is in use.
+struct CampaignEmailCheck: Decodable, Hashable {
+    struct Email: Decodable, Hashable, Identifiable {
+        var recipientId: Int
+        var email, subject, state, contentSha256: String
+        var reasons: [String]
+        var canAllow: Bool
+
+        var id: Int { recipientId }
+        var why: String {
+            let text = reasons.joined(separator: "; ")
+            var parts = text.isEmpty ? [] : [text.prefix(1).uppercased() + text.dropFirst()]
+            if state == "allowed" { parts.insert("You chose to send this anyway.", at: 0) }
+            if state == "unchecked", reasons.isEmpty { parts = ["Not checked yet"] }
+            return parts.joined(separator: " ")
+        }
+    }
+    var passed, held, unchecked, allowed: Int
+    var emails: [Email]
+
+    var isEmpty: Bool { passed + emails.count == 0 }
+    var stopped: Int { held + unchecked }
+    var counts: String {
+        [(passed, "passed"), (held, "held"), (unchecked, "not checked yet"), (allowed, "sending anyway")]
+            .filter { $0.0 > 0 }.map { "\($0.0) \($0.1)" }.joined(separator: " · ")
+    }
+    var explanation: String {
+        [held > 0 ? "Held emails don’t send." : nil,
+         unchecked > 0 ? "Emails not checked yet wait for the next check." : nil]
+            .compactMap { $0 }.joined(separator: " ")
+    }
+}
+
 struct CampaignDetail: Decodable, Hashable {
+    var edits: [CampaignSuggestedEdit]?
+    var emailCheck: CampaignEmailCheck?
     var performance: CampaignPerformance?
     var summary: CampaignSummary
     var steps: [CampaignStep]?
@@ -264,6 +303,7 @@ struct ExclusionGroup: Decodable, Hashable {
 }
 
 struct CampaignPreview: Decodable, Hashable, CampaignLimits {
+    var emailCheck: CampaignEmailCheck?
     var reviewSha256: String?
     var forecast: CampaignForecast?
     var campaignId: String
@@ -466,6 +506,9 @@ enum CampaignFormat {
         case "campaign_approved": "Approved"
         case "campaign_delta_approved": "New recipients approved"
         case "campaign_resumed": "Resumed"
+        case "email_edited": "One email edited"
+        case "email_edit_suggested": "Edit suggested to one email"
+        case "email_edit_discarded": "Suggested edit discarded"
         case "campaign_paused": "Paused"
         case "campaign_stopped": "Stopped"
         case "campaign_completed": "Completed"

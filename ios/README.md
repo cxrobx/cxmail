@@ -174,6 +174,10 @@ The list groups Needs review, Active, Paused, Drafts, Stopped and Completed, and
 a stop that never sent anything reads "Stopped · never sent".
 Agents can draft campaigns but only these human screens approve them.
 
+Edit on a held or waiting person opens their email (`CampaignEmailView.swift`): the parts
+written for them, the whole email as it would be sent, and an agent's suggestion next to the
+current text with Use this and Discard. Closing it with unsaved text asks first.
+
 ## Chat
 
 The mailbox has separate chat and compose icons in its native toolbar. The Duo

@@ -199,6 +199,7 @@ struct CampaignPlanView: View {
                 }
                 .padding(.vertical, 4)
             }
+            CampaignEmailCheckSection(store: store, campaignID: id, check: preview.emailCheck) { await load() }
             Section("\(plan.assignments.count) pending recipients") {
                 Picker("Variant", selection: Binding(get: { current.variant }, set: { variant in
                     selection = plan.assignments.first { $0.variant == variant }?.id

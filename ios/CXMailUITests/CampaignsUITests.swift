@@ -131,6 +131,98 @@ final class CampaignsUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Approved"].appears(within: 10), "Clearing lets it send as soon as approved")
     }
 
+    func testHeldEmailSendsOnlyAfterConfirmation() {
+        launch(["--email-check"])
+        openCampaigns()
+        app.buttons["campaign-cmp_open_house"].tap()
+        let counts = app.staticTexts["emailCheckCounts"]
+        reveal(counts)
+        XCTAssertEqual(counts.label, "38 passed · 2 held · 4 not checked yet")
+        XCTAssertTrue(app.staticTexts["Held emails don’t send. Emails not checked yet wait for the next check."].exists)
+        capture("Email check on a campaign")
+
+        // The approval screen shows the same thing, and releasing one there keeps you there.
+        let review = app.buttons["reviewCampaign"]
+        if !review.isOnScreen { app.window.swipeDown() }
+        review.tap()
+        XCTAssertTrue(app.buttons["approveCampaign"].appears(within: 10))
+        reveal(counts)
+        let send = app.buttons["sendAnyway-1"]
+        reveal(send)
+        XCTAssertGreaterThanOrEqual(send.frame.height, 43.99, "44 points, give or take rounding")
+        capture("Email check before approval")
+        send.tap()
+        XCTAssertTrue(app.staticTexts["Send this email anyway?"].appears(within: 5))
+        capture("Send anyway confirmation")
+        XCTAssertTrue(app.staticTexts["checkedEmailReason-1"].label.hasPrefix("The subject"), "Nothing changes before the confirmation")
+        confirm("confirmSendAnyway")
+        let released = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label BEGINSWITH %@", "You chose to send this anyway."),
+                                                 object: app.staticTexts["checkedEmailReason-1"])
+        XCTAssertEqual(XCTWaiter.wait(for: [released], timeout: 10), .completed)
+        XCTAssertFalse(send.exists, "It is already released")
+        XCTAssertEqual(counts.label, "38 passed · 1 held · 4 not checked yet · 1 sending anyway")
+        XCTAssertTrue(app.buttons["approveCampaign"].exists, "The campaign itself still needs approval")
+        capture("Released email")
+    }
+
+    func testEditingOneHeldEmail() {
+        launch(["--email-check"])
+        openCampaigns()
+        app.buttons["campaign-cmp_open_house"].tap()
+        let edit = app.buttons["editEmail-1"]
+        reveal(edit)
+        XCTAssertGreaterThanOrEqual(edit.frame.height, 43.99, "44 points, give or take rounding")
+        edit.tap()
+        let subject = app.descendants(matching: .any)["emailPart-company"]
+        XCTAssertTrue(subject.appears(within: 10))
+        let save = app.buttons["saveCampaignEmail"]
+        XCTAssertFalse(save.isEnabled, "Nothing changed yet")
+        capture("Edit one email")
+        subject.enter(" and everyone who works there")
+        XCTAssertTrue(save.isEnabled)
+        // Leaving with typed text asks first.
+        app.buttons["closeCampaignEmail"].tap()
+        let question = app.staticTexts["Discard your changes?"]
+        XCTAssertTrue(question.appears(within: 5))
+        // As a popover it has no Keep editing button: a tap beside it, above the keyboard, closes it.
+        let keep = app.buttons["Keep editing"]
+        if keep.exists { keep.tap() }
+        else { app.window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.4)).tap() }
+        XCTAssertTrue(question.waitForNonExistence(timeout: 5))
+        save.tap()
+        let stopped = app.descendants(matching: .any)["savedButStopped"]
+        XCTAssertTrue(stopped.appears(within: 10), "A held email stays open, with the reason")
+        capture("Saved but held")
+        app.buttons["closeCampaignEmail"].tap()
+        XCTAssertTrue(edit.appears(within: 10), "Back on the campaign, with nothing left to discard")
+    }
+
+    func testSuggestedEditWaitsForADecision() {
+        launch(["--suggested-edit"])
+        openCampaigns()
+        capture("Campaign with a suggested edit in the list")
+        app.buttons["campaign-cmp_open_house"].tap()
+        let row = app.buttons["suggestedEdit-2"]
+        reveal(row)
+        capture("Suggested edits on a campaign")
+        row.tap()
+        let use = app.buttons["useSuggestion"]
+        XCTAssertTrue(app.navigationBars["Suggested edit"].appears(within: 10))
+        capture("Suggested edit, now and suggested")
+        reveal(use)
+        XCTAssertTrue(app.buttons["changeSuggestion"].exists && app.buttons["discardSuggestion"].exists)
+        app.buttons["changeSuggestion"].tap()
+        let back = app.buttons["backToSuggestion"]
+        XCTAssertTrue(back.waitForExistence(timeout: 5), "Changing it is never a dead end")
+        capture("Changing a suggested edit")
+        back.tap()
+        XCTAssertTrue(use.waitForExistence(timeout: 5))
+        reveal(use)
+        use.tap()
+        XCTAssertTrue(app.navigationBars["Suggested edit"].waitForNonExistence(timeout: 10), "Decided, so the sheet closes")
+        XCTAssertTrue(row.waitForNonExistence(timeout: 10), "Nothing waits any more")
+    }
+
     func testCampaignStepOpensItsFullMessage() {
         launch()
         openCampaigns()

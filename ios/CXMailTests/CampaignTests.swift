@@ -41,6 +41,111 @@ final class CampaignTests: XCTestCase {
         XCTAssertEqual(c.windowText.hasPrefix("Weekdays"), true)
     }
 
+    func testEmailCheckDecodesAndSaysWhatWontSend() throws {
+        let digest = String(repeating: "7", count: 64)
+        let json = """
+        {"summary":\(Self.summaryJSON),"steps":[],"recipients":[],"events":[],"email_check":
+          {"passed":74,"held":1,"unchecked":1,"allowed":1,"checked_at":"2026-12-24T12:10:00+00:00","emails":[
+            {"recipient_id":7,"email":"alex@studio.example","subject":"Open day","state":"held",
+             "reasons":["the subject is too long","it asks for two things"],"content_sha256":"\(digest)","can_allow":true},
+            {"recipient_id":8,"email":"sam@studio.example","subject":"","state":"unchecked","reasons":[],"content_sha256":"","can_allow":false},
+            {"recipient_id":9,"email":"pat@studio.example","subject":"Open day","state":"allowed","reasons":["no proof"],"content_sha256":"\(digest)","can_allow":false}]}}
+        """
+        let check = try XCTUnwrap(decode(CampaignDetail.self, json).emailCheck)
+        XCTAssertEqual(check.counts, "74 passed · 1 held · 1 not checked yet · 1 sending anyway")
+        XCTAssertEqual(check.explanation, "Held emails don’t send. Emails not checked yet wait for the next check.")
+        XCTAssertEqual(check.emails.map(\.why), ["The subject is too long; it asks for two things", "Not checked yet",
+                                                 "You chose to send this anyway. No proof"])
+        XCTAssertEqual(check.emails[0].contentSha256, digest)
+        XCTAssertNil(try decode(CampaignDetail.self, #"{"summary":\#(Self.summaryJSON),"email_check":null}"#).emailCheck)
+    }
+
+    func testSendAnywayRefusesAnEmailItCannotName() async throws {
+        let store = CampaignsStore(api: APIClient(baseURL: nil, fixture: true))
+        var email = CampaignEmailCheck.Email(recipientId: 1, email: "alex@studio.example", subject: "Open day",
+            state: "unchecked", contentSha256: "", reasons: [], canAllow: true)
+        do { try await store.sendAnyway("cmp_partners", email); XCTFail("No fingerprint, no release") } catch {}
+        email.contentSha256 = String(repeating: "7", count: 64); email.canAllow = false
+        do { try await store.sendAnyway("cmp_partners", email); XCTFail("Prepared wording nobody checked") } catch {}
+        XCTAssertFalse(Fixtures.releasedEmails.contains(1))
+        email.canAllow = true
+        try await store.sendAnyway("cmp_partners", email)
+        XCTAssertTrue(Fixtures.releasedEmails.contains(1))
+        Fixtures.releasedEmails = []
+    }
+
+    private static let words = String(repeating: "7", count: 64)
+    private func editor(_ rest: String = #""check":null,"suggestion":null"#, blocked: String = "null") throws -> CampaignEmail {
+        try decode(CampaignEmail.self, """
+        {"campaign_id":"cmp_open_house","campaign_name":"Open house","recipient_id":7,"email":"alex@studio.example","approved":true,
+         "blocked":\(blocked),"parts":[{"name":"first_name","value":"Alex","single_line":true},{"name":"gift_url","value":"A visit?","single_line":false}],
+         "steps":[{"step_order":1,"subject":"Hello {{first_name}}","body":"Hi {{ first_name }},\\n\\n{{gift_url}}"},
+                  {"step_order":2,"subject":null,"body":"Still: {{gift_url}} {{other}}"}],
+         "revision":"\(Self.words)",\(rest)}
+        """)
+    }
+
+    func testOneEmailReadsAsItWillSend() throws {
+        let email = try editor()
+        XCTAssertEqual(email.values, ["first_name": "Alex", "gift_url": "A visit?"], "Part names keep their underscores")
+        XCTAssertEqual(email.rendered(email.values).map(\.subject), ["Hello Alex", "Re: Hello Alex"])
+        // Typed text is never read as another placeholder, and spaces around it are no change.
+        let typed = ["first_name": "Alex", "gift_url": " $0 {{first_name}} "]
+        XCTAssertEqual(email.rendered(typed).map(\.body), ["Hi Alex,\n\n$0 {{first_name}}", "Still: $0 {{first_name}} {{other}}"])
+        XCTAssertTrue(email.differs(typed))
+        XCTAssertFalse(email.differs(["first_name": "Alex\n", "gift_url": " A visit? "]))
+        XCTAssertEqual(["first_name", "gift_url"].map(email.label), ["First name", "Gift link"])
+        var replied = email
+        replied.steps[0].subject = "RE: {{first_name}}"
+        XCTAssertEqual(replied.rendered(email.values).map(\.subject), ["RE: Alex", "RE: Alex"], "One Re: is enough")
+        var whole = email
+        whole.steps = [.init(stepOrder: 1, subject: "{{subject}}", body: "{{opener}}"), .init(stepOrder: 2, subject: nil, body: "{{followup}}")]
+        XCTAssertEqual(["subject", "opener", "followup"].map(whole.label), ["Subject", "First email", "Follow-up"])
+    }
+
+    func testCheckSentencesSayWhatWillHappen() {
+        let says = { (state: String, reasons: [String]) in CampaignWordsCheck(state: state, reasons: reasons).sentence }
+        XCTAssertEqual(says("passed", []), "Passed the email check.")
+        XCTAssertEqual(says("held", ["it is long", "it asks twice"]), "Held by the email check, so it won’t send. It is long; it asks twice.")
+        XCTAssertEqual(says("unchecked", []), "Not checked yet. It won’t send until it is.")
+        XCTAssertEqual(says("allowed", ["it is long"]), "You chose to send this anyway. It is long.")
+        XCTAssertEqual(["passed", "allowed", "held", "unchecked", "newer"].map { CampaignWordsCheck(state: $0, reasons: []).stops },
+                       [false, false, true, true, true])
+    }
+
+    func testAnEditIsBoundToTheWordsAndSuggestionOnScreen() async throws {
+        let store = CampaignsStore(api: APIClient(baseURL: nil, fixture: true))
+        defer { Fixtures.editedEmails = [:]; Fixtures.suggestedEdit = false }
+        Fixtures.suggestedEdit = true
+        let shown = try await store.openEmail(.init(campaignID: "cmp_open_house", recipientID: 2))
+        let suggestion = try XCTUnwrap(shown.suggestion)
+        // Opened before the suggestion arrived, or before the words changed.
+        var old = shown; old.revision = String(repeating: "7", count: 32) + String(repeating: "0", count: 32)
+        do { _ = try await store.saveEmail(old, parts: shown.values); XCTFail("The suggestion wasn’t on screen") } catch MailError.campaignChanged {}
+        do { try await store.discardEdit(old); XCTFail("Nor for a discard") } catch MailError.campaignChanged {}
+        old = shown; old.blocked = "Their first email has already gone out."
+        do { _ = try await store.saveEmail(old, parts: suggestion.parts); XCTFail("Nothing to save") } catch {}
+        XCTAssertTrue(Fixtures.editedEmails.isEmpty)
+        let saved = try await store.saveEmail(shown, parts: suggestion.parts)
+        XCTAssertEqual(saved.values, suggestion.parts)
+        XCTAssertNil(saved.suggestion)
+        XCTAssertEqual(store.emailsChanged, 1)
+        XCTAssertFalse(store.mutating)
+    }
+
+    func testSuggestedEditsNeedAttention() throws {
+        var c = try decode(CampaignSummary.self, #"{"id":"c-4","name":"Running","status":"sending","edits_waiting":1,"counts":{}}"#)
+        XCTAssertTrue(c.needsAttention)
+        XCTAssertFalse(c.needsApproval, "The campaign itself is still approved")
+        XCTAssertEqual(c.section, .review)
+        c.editsWaiting = nil
+        XCTAssertFalse(c.needsAttention)
+        let detail = try decode(CampaignDetail.self, """
+        {"summary":\(Self.summaryJSON),"edits":[{"recipient_id":7,"email":"alex@studio.example","subject":"","created_at":"x","stale":true,"check":null}]}
+        """)
+        XCTAssertEqual(detail.edits?.first?.stale, true)
+    }
+
     func testMinimalSummaryNeverFailsDecoding() throws {
         let c = try decode(CampaignSummary.self, #"{"id":"c-2","name":"Bare","status":"draft","counts":{}}"#)
         XCTAssertEqual(c.tally.eligible, 0)

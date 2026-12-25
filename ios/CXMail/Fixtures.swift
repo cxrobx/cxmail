@@ -519,6 +519,7 @@ extension Fixtures {
                 "window_days": "1,2,3,4,5", "window_start_hour": 8, "window_end_hour": 18, "approval_ttl_days": 14,
                 "needs_reapproval": c["needs_reapproval"] as? Bool ?? false, "reapproval_kind": NSNull(),
                 "pause_reason": c["pause_reason"] ?? NSNull(), "created_by": "agent",
+                "edits_waiting": suggestedEdit && id == "cmp_open_house" ? 1 : 0,
                 "created_at": "2026-11-24 15:02:11", "updated_at": "2026-11-29 09:14:40", "step_count": 2, "counts": counts,
                 // As the mini estimates it: never before the start day's window opens.
                 "next_send_at": !active ? NSNull() as Any
@@ -529,6 +530,57 @@ extension Fixtures {
                     "account_id": "outreach", "daily_cap": 30, "min_gap_seconds": 90, "max_gap_seconds": 180, "window_days": "1,2,3,4,5",
                     "window_start_hour": 8, "window_end_hour": 18, "expires_at": ISO8601DateFormatter().string(from: Date().addingTimeInterval(c["pause_reason"] as? String == "approval_expired" ? -3_600 : 10 * 86_400)), "approver_surface": "remote",
                     "approval_kind": "full", "recipient_count": counts["eligible"] ?? 0, "created_at": "2026-11-24 16:00:00"] as [String: Any] as Any : NSNull() as Any]
+    }
+
+    static var releasedEmails = Set<Int>()
+    /// Absent unless asked for, like an install that never recorded a check.
+    static func emailCheck(_ names: [String]) -> Any {
+        guard ProcessInfo.processInfo.arguments.contains("--email-check") else { return NSNull() }
+        let reasons = [["the subject is too long"], ["it asks for more than one thing", "the opener is not about their business"]]
+        let emails: [[String: Any]] = names.enumerated().map { index, name in
+            let state = releasedEmails.contains(index + 1) ? "allowed" : index < 2 ? "held" : "unchecked"
+            return ["recipient_id": index + 1, "email": name, "subject": "A quick invitation for the whole team",
+                    "state": state, "reasons": index < 2 ? reasons[index] : [], "content_sha256": String(repeating: "7", count: 64),
+                    "can_allow": state != "allowed"]
+        }
+        let count = { (state: String) in emails.filter { $0["state"] as? String == state }.count }
+        return ["passed": 38, "held": count("held"), "unchecked": count("unchecked"), "allowed": count("allowed"),
+                "checked_at": NSNull(), "emails": emails] as [String: Any]
+    }
+
+    /// One recipient's text after an edit, and whether a suggestion waits for the second person.
+    static var editedEmails: [Int: [String: String]] = [:]
+    static var suggestedEdit = ProcessInfo.processInfo.arguments.contains("--suggested-edit")
+    static func emailRevision(_ recipient: Int) -> String {
+        String(repeating: editedEmails[recipient] == nil ? "7" : "8", count: 32) + String(repeating: suggestedEdit && recipient == 2 ? "1" : "0", count: 32)
+    }
+
+    /// As `edits::open` on the mini answers it.
+    static func campaignEmail(_ id: String, _ recipient: Int) throws -> [String: Any] {
+        guard campaigns[id] != nil, campaignPeople.indices.contains(recipient - 1) else { throw MailError.server("This email isn’t in the campaign any more.") }
+        let person = campaignPeople[recipient - 1]
+        let checked = ProcessInfo.processInfo.arguments.contains("--email-check")
+        let parts = editedEmails[recipient] ?? ["company": person.2, "first_name": person.1,
+            "opening": "We’re opening the studio for an afternoon of short demos and coffee. I thought the team at \(person.2) might enjoy it."]
+        func verdict(_ text: [String: String]) -> Any {
+            guard checked else { return NSNull() }
+            let long = (text["company"] ?? "").count > 30
+            return ["state": long ? "held" : "passed", "reasons": long ? ["the subject is too long"] : []] as [String: Any]
+        }
+        var suggested = parts
+        suggested["opening"] = "We’re opening the studio next Thursday, and the letterpress will be running."
+        let suggestion: [String: Any] = ["parts": suggested, "suggested_by": "mcp",
+                                         "created_at": "2026-12-24T18:00:00Z", "stale": false, "check": verdict(suggested)]
+        let started = id != "cmp_open_house" && recipient != 1
+        return ["campaign_id": id, "campaign_name": campaigns[id]?["name"] as? String ?? id, "recipient_id": recipient, "email": person.0,
+                "approved": id != "cmp_open_house",
+                "blocked": started ? "Their first email has already gone out, so it can’t be edited." as Any : NSNull() as Any,
+                "parts": ["company", "first_name", "opening"].map { ["name": $0, "value": parts[$0]!, "single_line": $0 == "company"] as [String: Any] },
+                "steps": [["step_order": 1, "subject": "A quick invitation for {{company}}",
+                           "body": "Hi {{first_name}},\n\n{{opening}}\n\nWould a visit next Thursday work?\n\nMorgan"],
+                          ["step_order": 2, "subject": NSNull(), "body": "Hi {{first_name}}, happy to hold a spot for {{company}}."]] as [[String: Any]],
+                "revision": emailRevision(recipient), "check": verdict(parts),
+                "suggestion": suggestedEdit && recipient == 2 ? suggestion as Any : NSNull() as Any]
     }
 
     static func campaignSteps(_ id: String) -> [[String: Any]] {
@@ -563,7 +615,11 @@ extension Fixtures {
             events.insert(["id": 3, "campaign_id": id, "event_type": "campaign_paused", "actor": "runner",
                            "detail": ["reason": "bounce_threshold"], "created_at": "2026-11-28 11:40:00"], at: 0)
         }
-        return ["summary": campaignSummary(id), "steps": campaignSteps(id), "recipients": recipients, "events": events,
+        let edits: [[String: Any]] = !suggestedEdit || id != "cmp_open_house" ? [] : [
+            ["recipient_id": 2, "email": campaignPeople[1].0, "subject": "A quick invitation for \(campaignPeople[1].2)",
+             "created_at": "2026-12-24T18:00:00Z", "stale": false, "check": NSNull()]]
+        return ["summary": campaignSummary(id), "steps": campaignSteps(id), "recipients": recipients, "events": events, "edits": edits,
+                "email_check": emailCheck(campaignPeople.map(\.0)),
                 "steps_sha256": stepsDigest, "list_sha256": listDigest]
     }
 
@@ -587,7 +643,8 @@ extension Fixtures {
             blockers.append("Sender account outreach@try.example.com is not marked as a campaign account in Settings → Campaigns.")
         }
         if eligible == 0 { blockers.append("No eligible recipients to send to.") }
-        return ["campaign_id": id, "campaign_name": summary["name"] ?? id, "status": summary["status"] ?? "draft",
+        return ["email_check": emailCheck(campaignPeople.map(\.0)),
+                "campaign_id": id, "campaign_name": summary["name"] ?? id, "status": summary["status"] ?? "draft",
                 "sender_account_id": "outreach", "sender_email": "outreach@try.example.com", "sender_display_name": "Morgan at Bluebird",
                 "sender_is_campaign_account": campaignSenders["outreach"] ?? false, "postal_address": postalAddress as Any? ?? NSNull(),
                 "steps": campaignSteps(id), "samples": samples, "eligible_count": eligible, "delta_new_count": 0,
@@ -651,7 +708,7 @@ extension Fixtures {
                 "daily_cap": 10, "status": "paused", "needs_reapproval": true, "samples": samples,
                 "start_date": "2027-01-05", "window_days": "1,2,3,4,5", "window_start_hour": 8, "window_end_hour": 18,
                 "blockers": ProcessInfo.processInfo.arguments.contains("--blocked-change") ? ["Postal address required"] : [],
-                "forecast": forecast]
+                "forecast": forecast, "email_check": emailCheck(["alex@studio.example", "sam@studio.example"])]
             return ["campaign_id": id, "plan": plan, "preview": preview] as [String: Any]
         case "/api/campaigns/approve-changes":
             guard body?.count == 4, body?["review_sha256"] as? String == proposalVersion,
@@ -688,6 +745,28 @@ extension Fixtures {
                 ]]]
             }
             return result
+        case "/api/campaigns/send-anyway":
+            guard body?.count == 3, let recipient = body?["recipient_id"] as? Int,
+                  body?["content_sha256"] as? String == String(repeating: "7", count: 64)
+            else { throw MailError.campaignChanged }
+            releasedEmails.insert(recipient)
+            return ["ok": true]
+        case "/api/campaign-email":
+            return try campaignEmail(id, Int(q["recipient"] ?? "") ?? 0)
+        case "/api/campaigns/edit-email", "/api/campaigns/discard-edit":
+            let recipient = body?["recipient_id"] as? Int ?? 0
+            guard body?["revision"] as? String == emailRevision(recipient) else { throw MailError.campaignChanged }
+            if path.hasSuffix("/edit-email") {
+                guard !ProcessInfo.processInfo.arguments.contains("--campaign-changed"),
+                      let parts = body?["parts"] as? [String: String], Set(parts.keys) == ["company", "first_name", "opening"]
+                else { throw MailError.campaignChanged }
+                if let empty = parts.first(where: { CampaignEmail.trimmed($0.value).isEmpty }) {
+                    throw MailError.server("“\(empty.key.replacingOccurrences(of: "_", with: " "))” can’t be empty.")
+                }
+                editedEmails[recipient] = parts.mapValues(CampaignEmail.trimmed)
+            }
+            if recipient == 2 { suggestedEdit = false }
+            return try campaignEmail(id, recipient)
         case "/api/campaigns/approve", "/api/campaigns/resume":
             try require()
             if ProcessInfo.processInfo.arguments.contains("--campaign-changed") && !campaignChangedOnce {

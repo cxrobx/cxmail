@@ -26,6 +26,10 @@ final class CampaignsStore {
     var pendingSenders: Set<String> = []
     /// An approve/resume/pause/stop is in flight: the sheet can't be swiped away.
     var mutating = false
+    /// The one email open for editing, over whichever campaign screen asked for it.
+    var editing: EditedCampaignEmail?
+    /// Goes up when an email changed, so a review showing the old words reloads.
+    var emailsChanged = 0
 
     init(api: APIClient) { self.api = api }
 
@@ -141,6 +145,44 @@ final class CampaignsStore {
         let value: Any = day.map(CampaignFormat.startDayString) ?? NSNull()
         _ = try await api.data("/api/campaigns/start-date", body: ["campaign_id": id, "start_date": value])
         await afterMutation(id)
+    }
+
+    /// Releases one email the check held, bound to the words that were on screen.
+    /// The campaign still needs its own approval before anything sends.
+    func sendAnyway(_ id: String, _ email: CampaignEmailCheck.Email) async throws {
+        guard !mutating, email.canAllow, CampaignFormat.isDigest(email.contentSha256) else { throw MailError.unexpected }
+        mutating = true; defer { mutating = false }
+        _ = try await api.data("/api/campaigns/send-anyway", body: [
+            "campaign_id": id, "recipient_id": email.recipientId, "content_sha256": email.contentSha256])
+        await afterMutation(id)
+    }
+
+    func openEmail(_ item: EditedCampaignEmail) async throws -> CampaignEmail {
+        let email: CampaignEmail = try await api.get("/api/campaign-email", query: [
+            .init(name: "id", value: item.campaignID), .init(name: "recipient", value: String(item.recipientID))])
+        guard email.campaignId == item.campaignID, email.recipientId == item.recipientID else { throw MailError.unexpected }
+        return email
+    }
+
+    /// Saves one person's email, bound to everything that was on screen. On an approved campaign this approves the new words for that person.
+    func saveEmail(_ shown: CampaignEmail, parts: [String: String]) async throws -> CampaignEmail {
+        guard !mutating, shown.blocked == nil, CampaignFormat.isDigest(shown.revision) else { throw MailError.unexpected }
+        mutating = true; defer { mutating = false }
+        let saved: CampaignEmail = try await api.post("/api/campaigns/edit-email", body: [
+            "campaign_id": shown.campaignId, "recipient_id": shown.recipientId, "revision": shown.revision, "parts": parts])
+        await afterMutation(shown.campaignId)
+        emailsChanged += 1
+        return saved
+    }
+
+    /// Keeps the email as it is and drops the suggestion that was on screen.
+    func discardEdit(_ shown: CampaignEmail) async throws {
+        guard !mutating, CampaignFormat.isDigest(shown.revision) else { throw MailError.unexpected }
+        mutating = true; defer { mutating = false }
+        _ = try await api.data("/api/campaigns/discard-edit", body: [
+            "campaign_id": shown.campaignId, "recipient_id": shown.recipientId, "revision": shown.revision])
+        await afterMutation(shown.campaignId)
+        emailsChanged += 1
     }
 
     func stop(_ id: String) async throws {

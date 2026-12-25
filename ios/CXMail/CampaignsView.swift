@@ -40,6 +40,7 @@ struct CampaignsSheet: View {
         .tint(Color.accentColor)
         .mailAppearance()
         .interactiveDismissDisabled(store.mutating)
+        .sheet(item: $store.editing) { CampaignEmailSheet(store: store, item: $0) }
         .task { await store.load() }
     }
 }
@@ -178,6 +179,13 @@ struct CampaignRow: View {
                 }
                 .font(.footnote).foregroundStyle(.secondary)
             }
+            if campaign.suggestedEdits > 0 {
+                HStack(spacing: 4) {
+                    Image(systemName: "pencil").imageScale(.small)
+                    Text(campaign.suggestedEdits == 1 ? "1 suggested edit waiting" : "\(campaign.suggestedEdits) suggested edits waiting")
+                }
+                .font(.footnote).foregroundStyle(.secondary)
+            }
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 8) {
                     status(badge)
@@ -261,6 +269,8 @@ struct CampaignDetailView: View {
                         }
                     }
                 }
+                CampaignSuggestedEditsSection(store: store, campaignID: id, edits: detail?.edits)
+                CampaignEmailCheckSection(store: store, campaignID: id, check: detail?.emailCheck, canEdit: true)
                 startDate(summary)
                 progress(summary)
                 limits(summary)
@@ -500,6 +510,7 @@ struct CampaignDetailView: View {
     @ViewBuilder private func recipients(_ summary: CampaignSummary, _ rows: [CampaignRecipient]) -> some View {
         let t = summary.tally
         let shown = 20
+        let canEdit = !summary.isFinished
         Section {
             count("Total", t.totalRecipients)
             count("Waiting", t.pending)
@@ -507,23 +518,32 @@ struct CampaignDetailView: View {
             count("Finished", t.done)
             if !rows.isEmpty {
                 DisclosureGroup("Show recipients") {
-                    ForEach(rows.prefix(shown)) { row in
-                        VStack(alignment: .leading, spacing: 2) {
-                            HStack(alignment: .firstTextBaseline) {
-                                Text(row.email).lineLimit(1).truncationMode(.middle).textSelection(.enabled)
-                                Spacer(minLength: 8)
-                                Text(CampaignFormat.recipientStatus(row.status)).font(.footnote).foregroundStyle(.secondary)
-                            }
-                            if let reason = row.excludeReason {
-                                Text(CampaignFormat.exclusion(reason)).font(.caption).foregroundStyle(.secondary)
-                            }
+                    ForEach(rows.prefix(shown)) { recipient($0, canEdit: canEdit) }
+                    if rows.count > shown {
+                        DisclosureGroup("Show \(rows.count - shown) more") {
+                            ForEach(rows.dropFirst(shown)) { recipient($0, canEdit: canEdit) }
                         }
                     }
                 }
                 .accessibilityIdentifier("showRecipients")
             }
-        } header: { Text("Recipients") } footer: {
-            if rows.count > shown { Text("Showing \(shown) of \(rows.count).").monospacedDigit() }
+        } header: { Text("Recipients") }
+    }
+
+    private func recipient(_ row: CampaignRecipient, canEdit: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(row.email).lineLimit(1).truncationMode(.middle).textSelection(.enabled)
+                Spacer(minLength: 8)
+                Text(CampaignFormat.recipientStatus(row.status)).font(.footnote).foregroundStyle(.secondary)
+                if canEdit, row.status == "pending" {
+                    EditCampaignEmailButton(store: store, campaignID: id, recipientID: row.id, email: row.email,
+                                            identifier: "editRecipient")
+                }
+            }
+            if let reason = row.excludeReason {
+                Text(CampaignFormat.exclusion(reason)).font(.caption).foregroundStyle(.secondary)
+            }
         }
     }
 
@@ -581,6 +601,102 @@ struct CampaignDetailView: View {
 }
 
 // MARK: - Review & approve
+
+/// The check's result, with each held email and why. Shown on the campaign and on
+/// both review screens, so nobody approves without seeing what won't send.
+struct CampaignEmailCheckSection: View {
+    let store: CampaignsStore
+    let campaignID: String
+    let check: CampaignEmailCheck?
+    /// Off where prepared wording is on screen: it is approved first, then edited.
+    var canEdit = false
+    /// Redraws a screen that loads its own preview.
+    var reload: () async -> Void = {}
+    private let shown = 5
+
+    var body: some View {
+        if let check, !check.isEmpty {
+            Section {
+                Label {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(check.counts).monospacedDigit().accessibilityIdentifier("emailCheckCounts")
+                        if check.stopped > 0 {
+                            Text(check.explanation).font(.footnote).foregroundStyle(.secondary)
+                        }
+                    }
+                } icon: {
+                    Image(systemName: check.stopped > 0 ? "exclamationmark.shield" : "checkmark.shield")
+                        .foregroundStyle(check.stopped > 0 ? Color.orange : .green)
+                }
+                rows(check.emails.prefix(shown))
+                if check.emails.count > shown {
+                    DisclosureGroup("Show \(check.emails.count - shown) more") { rows(check.emails.dropFirst(shown)) }
+                }
+            } header: { Text("Email check") }
+        }
+    }
+
+    private func rows(_ emails: ArraySlice<CampaignEmailCheck.Email>) -> some View {
+        ForEach(emails) { CheckedEmailRow(store: store, campaignID: campaignID, email: $0, canEdit: canEdit, reload: reload) }
+    }
+}
+
+private struct CheckedEmailRow: View {
+    let store: CampaignsStore
+    let campaignID: String
+    let email: CampaignEmailCheck.Email
+    let canEdit: Bool
+    let reload: () async -> Void
+    @State private var confirming = false
+    @State private var error: String?
+    @State private var released = 0
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(verbatim: email.subject.isEmpty ? "No subject" : email.subject).font(.subheadline.weight(.semibold))
+            Text(verbatim: email.email).font(.footnote).foregroundStyle(.secondary).textSelection(.enabled)
+            Text(verbatim: email.why).font(.footnote).foregroundStyle(.secondary)
+                .accessibilityIdentifier("checkedEmailReason-\(email.id)")
+            if let error {
+                Text(error).font(.footnote).foregroundStyle(.red)
+            }
+            HStack(spacing: 24) {
+                if canEdit {
+                    EditCampaignEmailButton(store: store, campaignID: campaignID, recipientID: email.id, email: email.email)
+                }
+                if email.canAllow {
+                    Button { confirming = true } label: {
+                        Text("Send anyway").frame(minHeight: 44).contentShape(.rect)
+                    }
+                        .buttonStyle(.borderless)
+                        .disabled(store.mutating)
+                        .accessibilityLabel("Send anyway to \(email.email)")
+                        .accessibilityIdentifier("sendAnyway-\(email.id)")
+                        .confirmationDialog("Send this email anyway?", isPresented: $confirming, titleVisibility: .visible) {
+                            Button("Send anyway") { Task { await release() } }
+                                .accessibilityIdentifier("confirmSendAnyway")
+                            Button("Keep holding", role: .cancel) { }
+                        } message: {
+                            Text("\(email.why). It goes to \(email.email) with the rest of this campaign.")
+                        }
+                }
+            }
+        }
+        .padding(.vertical, 2)
+        .sensoryFeedback(.success, trigger: released)
+    }
+
+    private func release() async {
+        do {
+            try await store.sendAnyway(campaignID, email)
+            error = nil
+            released += 1
+        } catch {
+            self.error = store.friendly(error)
+        }
+        await reload()
+    }
+}
 
 /// Opens the wording that will send. A draft with a prepared plan is reviewed from
 /// that plan, which the mini updates first if the draft changed since. Only a
@@ -679,6 +795,7 @@ struct CampaignReviewView: View {
             .padding(.horizontal, 16).padding(.vertical, 8)
         }
         .task { if preview == nil { await load() } }
+        .onChange(of: store.emailsChanged) { Task { await load() } }
         .refreshable { if !saving { await load() } }
         .confirmationDialog(mode == .approve ? "Approve and start sending?" : "Resume sending?",
                             isPresented: Binding(get: { confirming != nil }, set: { if !$0 { confirming = nil } }),
@@ -741,6 +858,7 @@ struct CampaignReviewView: View {
                      : "Nothing sends before the start date. Sending pauses \(ttl) days after it until you approve again.")
             }
         }
+        CampaignEmailCheckSection(store: store, campaignID: id, check: p.emailCheck, canEdit: true) { await load() }
         if let forecast = p.forecast, forecast.remaining > 0 {
             Section("Sending forecast") { Text(forecast.report).font(.subheadline) }
         }
