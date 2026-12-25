@@ -176,7 +176,9 @@ Agents can draft campaigns but only these human screens approve them.
 
 ## Chat
 
-The mailbox has separate glass chat and compose icons. The chat uses T3's input
+The mailbox has separate chat and compose icons in its native toolbar. The Duo
+shows them in the right rail, closed and open wide. Open tall has no rail, so they
+sit at the top of the inbox drawer. The chat uses T3's input
 and transcript patterns: a multiline composer with send/stop inside its lower
 edge, quiet user bubbles, formatted assistant headings/lists/quotes/code, copy
 actions and collapsed tool activity. Mail permissions remain explicit.

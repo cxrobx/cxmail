@@ -4,7 +4,6 @@ struct ReaderView: View {
     @Bindable var store: MailStore
     let ref: MessageRef
     var split = false
-    var showsSidebar = false
     @State private var webLoading = true
     @State private var message: MailMessage?
     @State private var html: String?
@@ -126,7 +125,6 @@ struct ReaderView: View {
             }
         }
         .navigationTitle("").navigationBarTitleDisplayMode(.inline)
-        .toolbar(split && !showsSidebar ? .hidden : .visible, for: .navigationBar)
         .onChange(of: ref) { attachment = nil; agentRun = nil }
         .task(id: ref) { await load() }
     }

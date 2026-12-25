@@ -298,6 +298,7 @@ struct MailWorkspace: View {
     @FocusState private var searchFocused: Bool
     @State private var keyboardVisible = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(CampaignsStore.self) private var campaigns
 
     var body: some View {
         GeometryReader { geometry in
@@ -312,11 +313,12 @@ struct MailWorkspace: View {
                                 .toolbar { ToolbarItem(placement: .topBarLeading) {
                                     Button(tab.title, systemImage: tab.symbol) { store.selected = nil }.accessibilityIdentifier("dockInbox")
                                 } }
-                        } else { MailboxView(store: store, tab: tab, split: true, settings: $settings, searchFocused: $searchFocused, keyboardVisible: keyboardVisible) }
+                        } else { MailboxView(store: store, tab: tab, split: true, settings: $settings, searchFocused: $searchFocused, keyboardVisible: keyboardVisible, actionsVisible: actionsVisible) }
                     }
                 } else if layout.split || layout.overlay {
                     NavigationSplitView(columnVisibility: columnBinding) {
-                        MailboxView(store: store, tab: tab, split: true, settings: $settings, searchFocused: $searchFocused, keyboardVisible: keyboardVisible, largeTitle: layout.overlay)
+                        MailboxView(store: store, tab: tab, split: true, settings: $settings, searchFocused: $searchFocused, keyboardVisible: keyboardVisible, largeTitle: layout.overlay,
+                                    actionsVisible: actionsVisible, showsActions: layout.overlay)
                             .padding(.trailing, max(0, layout.gap - 1))
                             .toolbar(removing: .sidebarToggle)
                             .toolbar {
@@ -332,11 +334,12 @@ struct MailWorkspace: View {
                     } detail: {
                         NavigationStack {
                             Group {
-                                if store.tab == tab, let ref = store.selected { destination(ref, split: true, sidebar: layout.overlay || columns == .detailOnly) }
+                                if store.tab == tab, let ref = store.selected { destination(ref, split: true) }
                                 else { ContentUnavailableView("Choose a message", systemImage: "envelope.open", description: Text(layout.overlay ? "Open \(tab.title) to choose a message." : "Your conversation will open here.")) }
                             }
                             .toolbar {
                                 SearchKeyboardToolbar(enabled: tab == .search, focused: $searchFocused)
+                                if !layout.overlay { MailboxActions(store: store, visible: actionsVisible) }
                                 if layout.overlay || columns == .detailOnly {
                                     ToolbarItem(placement: .topBarLeading) {
                                         Button("Show \(tab.title)", systemImage: "sidebar.left") { setColumns(.all) }
@@ -359,7 +362,7 @@ struct MailWorkspace: View {
                     }
                 } else {
                     NavigationStack {
-                        MailboxView(store: store, tab: tab, split: false, settings: $settings, searchFocused: $searchFocused, keyboardVisible: keyboardVisible)
+                        MailboxView(store: store, tab: tab, split: false, settings: $settings, searchFocused: $searchFocused, keyboardVisible: keyboardVisible, actionsVisible: actionsVisible)
                             .toolbar { SearchKeyboardToolbar(enabled: tab == .search, focused: $searchFocused) }
                             .navigationDestination(isPresented: Binding(get: { store.tab == tab && store.selected != nil }, set: { if !$0 { store.selected = nil } })) {
                                 if let ref = store.selected { destination(ref) }
@@ -410,6 +413,9 @@ struct MailWorkspace: View {
             }
             .accessibilityIdentifier("mailSplitDivider")
     }
+    private var actionsVisible: Bool {
+        !keyboardVisible && store.composer == nil && store.review == nil && !store.chatPresented && !settings && !campaigns.presented
+    }
     private var hasSelection: Bool { store.tab == tab && store.selected != nil }
     /// The drawer can only close once a message is open; a dismissal tap or
     /// swipe with nothing selected reopens it so the inbox stays on screen.
@@ -432,9 +438,9 @@ struct MailWorkspace: View {
         store.chatCanDock = value
         if !value && store.chatDocked { store.chatDocked = false; store.chatPresented = true }
     }
-    @ViewBuilder func destination(_ ref: MessageRef, split: Bool = false, sidebar: Bool = false) -> some View {
+    @ViewBuilder func destination(_ ref: MessageRef, split: Bool = false) -> some View {
         if tab == .drafts { ReviewView(store: store, ref: ref, embedded: true) }
-        else { ReaderView(store: store, ref: ref, split: split, showsSidebar: sidebar) }
+        else { ReaderView(store: store, ref: ref, split: split) }
     }
 }
 
@@ -454,6 +460,9 @@ struct MailboxView: View {
     var searchFocused: FocusState<Bool>.Binding
     var keyboardVisible: Bool
     var largeTitle = false
+    var actionsVisible = true
+    /// Off when the reader's column carries them instead (see MailboxActions).
+    var showsActions = true
     @Environment(CampaignsStore.self) private var campaigns
     @Environment(SendProposalsStore.self) private var proposals
     let categories = ["all", "primary", "unread", "starred", "updates", "promotions", "social"]
@@ -576,22 +585,10 @@ struct MailboxView: View {
                         .accessibilityIdentifier("scheduledSends")
                 }
             }
+            if showsActions { MailboxActions(store: store, visible: actionsVisible) }
         }
         .refreshable { await store.load() }
         .safeAreaInset(edge: .top, spacing: 0) { mailboxControls }
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            if !keyboardVisible && store.composer == nil && store.review == nil && !store.chatPresented && !settings && !campaigns.presented {
-                HStack(spacing: 12) {
-                    Button { store.chatPresented = true } label: {
-                        Image(systemName: "bubble.left.and.bubble.right").font(.title3).frame(width: 48, height: 48)
-                    }.mailGlass(capsule: true).accessibilityLabel("Chat").accessibilityIdentifier("openChat")
-                    Spacer(minLength: 0)
-                    Button { store.newDraft() } label: {
-                        Image(systemName: "square.and.pencil").font(.title3).frame(width: 48, height: 48)
-                    }.mailGlass(capsule: true).accessibilityLabel("Compose").accessibilityIdentifier("compose").keyboardShortcut("n", modifiers: .command)
-                }.buttonStyle(.plain).foregroundStyle(Color.accentColor).padding(.horizontal, 16).padding(.vertical, 8)
-            }
-        }
         .modifier(MailSearch(enabled: tab == .search, query: $store.searchText, focused: searchFocused))
         .sensoryFeedback(.selection, trigger: store.category)
         .sensoryFeedback(.selection, trigger: store.selected)
@@ -725,6 +722,23 @@ struct MailboxView: View {
         return MailAccountTabs.displayName(for: account, in: store.snapshot.accounts, customNames: store.accountTabNames)
     }
     static let placeholder = MailMessage(account: "", folder: "", uid: 0, subject: "A note about next week", fromName: "Your correspondent", date: "", snippet: "A preview of your message will appear here.", read: false, starred: false, attachments: false)
+}
+
+/// Chat and compose as bar items, so the Duo puts them in its side rail, clear of the mail.
+/// Open wide, only the reader's column reaches the rail, so they belong to its toolbar there.
+struct MailboxActions: ToolbarContent {
+    let store: MailStore
+    var visible: Bool
+    var body: some ToolbarContent {
+        if visible {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                Button("Chat", systemImage: "bubble.left.and.bubble.right") { store.chatPresented = true }
+                    .accessibilityIdentifier("openChat")
+                Button("Compose", systemImage: "square.and.pencil") { store.newDraft() }
+                    .accessibilityIdentifier("compose").keyboardShortcut("n", modifiers: .command)
+            }
+        }
+    }
 }
 
 struct SearchKeyboardToolbar: ToolbarContent {

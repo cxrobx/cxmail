@@ -18,7 +18,8 @@ closed Duo drop its title band. Sender row first (36pt initial, name, domain sea
 date, recipients; one 44pt target that opens the details), then the subject right
 above the email. A failed domain check is a red shield plus words, never colour alone.
 The iOS icon uses the actual desktop CXMail artwork, not a generic envelope.
-Mail chat and compose actions are separate 48pt glass icon buttons. Chat follows
+Mail chat and compose are native toolbar items in the Duo's right rail, closed and
+open wide (the drawer's top bar when open tall), never floating over mail. Chat follows
 T3's composer/transcript structure: multiline text above an internal send/stop
 control, a centered reading column, neutral user bubbles and unboxed Markdown
 assistant responses. Keep tool activity collapsed and permission controls explicit.

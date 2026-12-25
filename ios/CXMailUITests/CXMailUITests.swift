@@ -136,6 +136,18 @@ final class CXMailUITests: XCTestCase {
         XCTAssertTrue(app.buttons["Notify Me"].firstMatch.appears(within: 5))
     }
 
+    /// Turning the open phone rebuilds the reader, so its email loads again. Asking a missing
+    /// element for its frame fails the test. A snapshot only throws, so it can be retried.
+    func waitUntilStill(_ element: XCUIElement) {
+        var last: CGRect?
+        for _ in 0..<20 { // Attempts, not seconds: XCTest can stall for 30 s inside one snapshot.
+            let frame = (try? element.snapshot())?.frame
+            if let frame, !frame.isEmpty, frame == last { return }
+            last = frame
+            usleep(700_000)
+        }
+        XCTFail("\(element) never settled after the turn")
+    }
     func testFixedWidthEmailFitsClosedReaderAndRotation() throws {
         try turnDuo(.portrait)
         launch(["--show-reader", "--fixed-width-email"])
@@ -146,14 +158,17 @@ final class CXMailUITests: XCTestCase {
         XCTAssertTrue(edge.isHittable, "The right edge of a fixed-width email must be visible")
         XCTAssertLessThanOrEqual(edge.frame.maxX, web.frame.maxX + 1)
         try turnDuo(.landscapeLeft)
-        XCTAssertTrue(edge.appears(within: 10))
+        waitUntilStill(edge)
         XCTAssertLessThanOrEqual(edge.frame.maxX, web.frame.maxX + 1, "Resize must refit the HTML")
         capture("600px email after width change")
         try turnDuo(.portrait)
         let footer = web.staticTexts["Bottom of the complete email"]
         let toolbar = app.buttons["readerArchive"]
+        waitUntilStill(footer)
         for _ in 0..<4 {
-            if footer.isHittable, footer.frame.maxY < toolbar.frame.minY { break }
+            // Frame first: isHittable fails the test outright for an element that is off screen.
+            let frame = footer.frame
+            if !frame.isEmpty, app.window.frame.contains(frame), frame.maxY < toolbar.frame.minY, footer.isHittable { break }
             web.swipeUp()
         }
         XCTAssertTrue(footer.isHittable, "Fitting must preserve the complete document height")
@@ -461,7 +476,18 @@ final class CXMailUITests: XCTestCase {
         XCTAssertTrue(app.buttons["inboxFilter-all"].exists)
         XCTAssertLessThan(app.buttons["inboxFilter-all"].frame.minX, app.buttons["inboxFilter-primary"].frame.minX)
         XCTAssertFalse(app.buttons["All mail"].exists)
+        for id in ["openChat", "compose"] {
+            XCTAssertTrue(app.buttons[id].isHittable)
+            XCTAssertGreaterThanOrEqual(app.buttons[id].frame.minX, app.buttons["Settings"].frame.maxX, "\(id) belongs in the side rail, not over the mail")
+        }
         capture("Dense glass inbox")
+        app.buttons["Drafts"].firstMatch.tap()
+        let clock = app.buttons["scheduledSends"]
+        XCTAssertTrue(clock.appears(within: 5))
+        for id in ["scheduledSends", "openChat", "compose"] {
+            XCTAssertTrue(app.buttons[id].isHittable, "Drafts must fit \(id) in the rail")
+        }
+        capture("Drafts rail")
     }
     func testBodyFailureIsRetryableAndNotMetadata() {
         launch(["--body-unavailable"])
@@ -1224,7 +1250,10 @@ final class CXMailUITests: XCTestCase {
         XCTAssertGreaterThanOrEqual(detail.minX - inbox.maxX, 0)
         XCTAssertLessThan(detail.minX - inbox.maxX, 64)
         XCTAssertGreaterThan(inbox.width, 290)
-        XCTAssertLessThan(app.buttons["compose"].frame.maxX, detail.minX)
+        for id in ["openChat", "compose"] {
+            XCTAssertTrue(app.buttons[id].isHittable)
+            XCTAssertGreaterThanOrEqual(app.buttons[id].frame.minX, detail.maxX, "\(id) stays in the side rail when the phone opens")
+        }
         capture("Native landscape sidebar")
     }
     func testPortraitInboxDrawer() throws {
