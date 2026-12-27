@@ -472,6 +472,28 @@ pub async fn set_campaign_start_date(
     Ok(detail)
 }
 
+/// Print or hide the postal address line in one campaign's emails. Desktop is a
+/// person; agents have no path to this.
+#[tauri::command]
+pub async fn set_campaign_show_postal_address(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    campaign_id: String,
+    show: bool,
+) -> Result<CampaignDetail, AppError> {
+    let id = validate_non_empty_id("campaign_id", &campaign_id)?;
+    if let Some(host) = elsewhere(&state)? {
+        let body = json!({"campaign_id": id, "show": show});
+        return host.change(&app, "/api/campaigns/mailing-address", body).await;
+    }
+    let detail = {
+        let mut conn = state.db.safe_lock();
+        db::campaigns::set_campaign_show_postal_address(&mut conn, &id, show, "desktop")?
+    };
+    let _ = app.emit("campaigns-changed", ());
+    Ok(detail)
+}
+
 #[tauri::command]
 pub async fn set_account_campaign_sender(
     app: AppHandle,

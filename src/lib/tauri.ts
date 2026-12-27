@@ -1070,6 +1070,9 @@ export const api = {
     /** Sets, moves or clears (null) the planned start date, YYYY-MM-DD local. */
     setStartDate: (campaignId: string, startDate: string | null) =>
       invoke<CampaignDetail>("set_campaign_start_date", { campaignId, startDate }),
+    /** Prints or hides the postal address line in this campaign's emails. */
+    setShowPostalAddress: (campaignId: string, show: boolean) =>
+      invoke<CampaignDetail>("set_campaign_show_postal_address", { campaignId, show }),
     setAccountCampaignSender: (accountId: string, enabled: boolean) =>
       invoke<number>("set_account_campaign_sender", { accountId, enabled }),
     getProtectedSenderDomains: () => invoke<string>("get_campaign_protected_sender_domains"),

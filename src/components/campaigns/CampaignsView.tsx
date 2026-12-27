@@ -13,6 +13,7 @@ import {
   Copy,
   ExternalLink,
   Mail,
+  MapPin,
   Megaphone,
   Pause,
   Play,
@@ -513,6 +514,20 @@ export default function CampaignsView() {
     try {
       const updated = await api.campaigns.setStartDate(detail.summary.id, startDate);
       setDetail(updated);
+      void loadList();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setActionBusy(null);
+    }
+  };
+
+  const handleShowAddress = async (show: boolean) => {
+    if (!detail) return;
+    setActionBusy("mailing-address");
+    setError(null);
+    try {
+      setDetail(await api.campaigns.setShowPostalAddress(detail.summary.id, show));
       void loadList();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -1573,6 +1588,13 @@ export default function CampaignsView() {
                 busy={actionBusy === "start-date"}
                 onSave={(d) => void handleSetStartDate(d)}
               />
+              {summary.status !== "completed" && summary.status !== "stopped" && (
+                <MailingAddressSwitch
+                  shown={summary.show_postal_address !== false}
+                  busy={actionBusy === "mailing-address"}
+                  onChange={(show) => void handleShowAddress(show)}
+                />
+              )}
             </div>
 
             {/* Segmented tabs */}
@@ -1819,6 +1841,51 @@ export default function CampaignsView() {
           </div>
         )}
       </div>
+    </div>
+  );
+}
+
+/** Whether this campaign's emails print the postal address. People only: agents
+ * have no way to change it. */
+function MailingAddressSwitch({
+  shown,
+  busy,
+  onChange,
+}: {
+  shown: boolean;
+  busy: boolean;
+  onChange: (show: boolean) => void;
+}) {
+  return (
+    <div className="mt-2 flex flex-wrap items-center gap-2 text-[11px] text-content-secondary">
+      <MapPin className="h-3 w-3 text-content-muted" />
+      <span id="mailing-address-label">Show mailing address</span>
+      <button
+        type="button"
+        role="switch"
+        aria-checked={shown}
+        aria-labelledby="mailing-address-label"
+        aria-describedby="mailing-address-hint"
+        disabled={busy}
+        onClick={() => onChange(!shown)}
+        className={cn(
+          "flex h-4 w-7 shrink-0 items-center rounded-full border p-px transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50",
+          shown ? "border-accent bg-accent" : "border-border bg-elevated",
+        )}
+      >
+        <span
+          className={cn(
+            "h-3 w-3 rounded-full bg-white shadow transition-transform",
+            shown ? "translate-x-3" : "translate-x-0",
+          )}
+        />
+      </button>
+      <span id="mailing-address-hint" className="text-content-muted">
+        {shown
+          ? "Printed under the “no thanks” line."
+          : "Hidden in this campaign’s emails. Your saved address isn’t deleted."}{" "}
+        US law requires a mailing address in sales emails.
+      </span>
     </div>
   );
 }

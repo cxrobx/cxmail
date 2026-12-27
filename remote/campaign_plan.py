@@ -200,7 +200,7 @@ def review(conn, query, *, changes=False):
                 or not any(delivered[rid] == changed for rid in removed)
                 or conn.execute("""
                     SELECT 1 FROM campaign_events WHERE campaign_id=?
-                      AND event_type!='message_sent'
+                      AND event_type NOT IN ('message_sent','mailing_address_shown','mailing_address_hidden')
                       AND CAST(strftime('%s',created_at) AS INTEGER)>? LIMIT 1
                 """, (cid, prepared)).fetchone()):
             return stale

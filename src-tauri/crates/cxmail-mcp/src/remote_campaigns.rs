@@ -293,6 +293,18 @@ pub fn set_start_date(
     db::campaigns::set_campaign_start_date(&mut conn, campaign_id, start_date, "remote")
 }
 
+/// Print or hide the postal address line in one campaign's emails.
+/// `campaign-postal-address <id> show|hide`: a form of that subcommand, so the
+/// agent-shell rule already denies it.
+pub fn set_show_postal_address(
+    db_path: &str,
+    campaign_id: &str,
+    show: bool,
+) -> Result<CampaignDetail, AppError> {
+    let mut conn = open_db(db_path)?;
+    db::campaigns::set_campaign_show_postal_address(&mut conn, campaign_id, show, "remote")
+}
+
 // ─── Campaign settings (human-only, like approve) ────────────────────────────
 //
 // Turning an account into a campaign sender and setting the CAN-SPAM postal

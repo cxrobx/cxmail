@@ -123,6 +123,8 @@ export interface CampaignSummary {
   start_date?: string | null;
   /** Approved but waiting for its start date. A label on the status, not a status. */
   scheduled?: boolean;
+  /** Emails print the postal address. Missing from an older Mac, which always prints it. */
+  show_postal_address?: boolean;
   /** Emails that wait for a person to decide on a suggested edit. */
   edits_waiting?: number;
 }
@@ -265,6 +267,7 @@ export interface CampaignPreview {
   sender_display_name: string | null;
   sender_is_campaign_account: boolean;
   postal_address: string | null;
+  show_postal_address?: boolean;
   steps: CampaignStep[];
   samples: RenderedSample[];
   eligible_count: number;

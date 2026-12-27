@@ -980,6 +980,14 @@ async fn run_remote(db_path: &str, args: &[String]) -> (i32, String) {
                 None => err("campaign-sender takes on or off".into()),
             }
         }
+        Some("campaign-postal-address")
+            if args.len() == 3 && matches!(args[2].as_str(), "show" | "hide") =>
+        {
+            match cxmail_lib::mcp_remote_campaigns::set_show_postal_address(db_path, &args[1], args[2] == "show") {
+                Ok(d) => (0, serde_json::to_string(&d).unwrap_or_default()),
+                Err(e) => err(e.to_string()),
+            }
+        }
         Some("campaign-postal-address") if args.len() == 1 => {
             #[derive(serde::Deserialize)]
             struct Body {
@@ -993,7 +1001,7 @@ async fn run_remote(db_path: &str, args: &[String]) -> (i32, String) {
                 Err(_) => err("Invalid postal address body".into()),
             }
         }
-        _ => err("usage: cxmail-mcp remote preview-draft <account> <folder> <uid> | send-draft <account> <folder> <uid> <digest> | campaign-list [status] | campaign-detail <id> | campaign-preview <id> [n] | campaign-approve <id> <steps_sha256> <list_sha256> | campaign-approve --email <id> <recipient_id> <content_sha256> | campaign-approve --edit | campaign-approve --discard-edit (JSON on stdin) | campaign-email <id> <recipient_id> | campaign-check-emails <id> | campaign-check-record (JSON on stdin) | campaign-resume <id> <steps_sha256> <list_sha256> | campaign-pause <id> [reason] | campaign-stop <id> [reason] | campaign-delete <id> | campaign-start-date <id> [YYYY-MM-DD] | campaign-settings | campaign-sender <account> on|off | campaign-postal-address (JSON on stdin)".into()),
+        _ => err("usage: cxmail-mcp remote preview-draft <account> <folder> <uid> | send-draft <account> <folder> <uid> <digest> | campaign-list [status] | campaign-detail <id> | campaign-preview <id> [n] | campaign-approve <id> <steps_sha256> <list_sha256> | campaign-approve --email <id> <recipient_id> <content_sha256> | campaign-approve --edit | campaign-approve --discard-edit (JSON on stdin) | campaign-email <id> <recipient_id> | campaign-check-emails <id> | campaign-check-record (JSON on stdin) | campaign-resume <id> <steps_sha256> <list_sha256> | campaign-pause <id> [reason] | campaign-stop <id> [reason] | campaign-delete <id> | campaign-start-date <id> [YYYY-MM-DD] | campaign-settings | campaign-sender <account> on|off | campaign-postal-address (JSON on stdin) | campaign-postal-address <id> show|hide".into()),
     }
 }
 

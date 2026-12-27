@@ -783,6 +783,30 @@ function todayYmd() {
 function startDateEditable(c) {
   return c.status !== "completed" && c.status !== "stopped" && campaignNeverSent(c);
 }
+// Whether this campaign's emails print the postal address. An older helper
+// doesn't send the field, and always prints it.
+const showsAddress = (x) => x.show_postal_address !== false;
+function mailingAddressSection(s) {
+  const label = h("span", { class: "glabel", id: "mailing-address-label" }, "Show mailing address");
+  const sw = h("button", { class: "switch", role: "switch", "aria-labelledby": "mailing-address-label" });
+  const hint = h("div", { class: "meta", style: "margin-top:8px;font-size:12px" });
+  const paint = () => {
+    sw.setAttribute("aria-checked", String(showsAddress(s)));
+    hint.textContent = (showsAddress(s) ? "Printed under the “no thanks” line." : "Hidden in this campaign’s emails. Your saved address isn’t deleted.")
+      + " US law requires a mailing address in sales emails.";
+  };
+  sw.addEventListener("click", async () => {
+    const show = !showsAddress(s);
+    sw.setAttribute("aria-checked", String(show)); sw.disabled = true; haptic();
+    try {
+      const out = await api("/api/campaigns/mailing-address", { campaign_id: s.id, show });
+      s.show_postal_address = out.summary.show_postal_address;
+    } catch (e) { toast(e.message, 5000); }
+    sw.disabled = false; paint();
+  });
+  paint();
+  return h("div", { class: "csec" }, h("div", { class: "row", style: "justify-content:space-between;align-items:center;min-height:44px" }, label, sw), hint);
+}
 function startDateSection(s, reopen) {
   const has = !!s.start_date;
   const pending = !has || !s.counts || s.counts.sends_total === 0;
@@ -1085,6 +1109,7 @@ function renderCampaignDetail(d) {
       h("div",{class:"meta"},d.performance.health || "Authentication not checked")));
   }
   if (s.start_date || startDateEditable(s)) parts.push(startDateSection(s, reopen));
+  if (s.status !== "completed" && s.status !== "stopped") parts.push(mailingAddressSection(s));
 
   // Steps
   parts.push(h("div", { class: "csec" },
@@ -1202,7 +1227,7 @@ function renderCampaignApproval(p, mode) {
       h("div", { class: "meta" }, "Cap ", p.daily_cap, "/day (today ", p.sends_today_account, ") · gap ", p.min_gap_seconds, "–", p.max_gap_seconds, "s · ", fmtWindow(p)),
       h("div", { class: "meta" }, "Starts: ", h("b", {}, p.start_date ? fmtStartDate(p.start_date) + ", " + p.window_start_hour + ":00" : "as soon as you approve")),
       h("div", { class: "meta" }, "Approval valid ", p.approval_ttl_days, " days", p.start_date ? " from the start date" : "", " (expires ", fmtExpiry(p.estimated_expiry), ")"),
-      p.postal_address ? h("div", { class: "meta" }, "Postal footer: ", p.postal_address) : null)];
+      p.postal_address ? h("div", { class: "meta" }, "Mailing address: ", showsAddress(p) ? p.postal_address : "hidden in this campaign") : null)];
 
   if (blocked) {
     parts.push(h("div", { class: "banner" },

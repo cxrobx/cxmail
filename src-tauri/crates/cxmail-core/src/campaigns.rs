@@ -454,11 +454,13 @@ pub fn render_step_subject(
 }
 
 /// Compose the final plain-text body with optional account signature,
-/// unsubscribe line, and CAN-SPAM postal address footer.
+/// unsubscribe line, and CAN-SPAM postal address footer. `postal_address` is
+/// `None` when a person hid the address for this campaign; the unsubscribe line
+/// is never optional.
 pub fn compose_campaign_plain_body(
     rendered_body: &str,
     signature: Option<&str>,
-    postal_address: &str,
+    postal_address: Option<&str>,
 ) -> String {
     let mut parts: Vec<String> = vec![rendered_body.trim_end().to_string()];
     if let Some(sig) = signature.map(str::trim).filter(|s| !s.is_empty()) {
@@ -468,8 +470,10 @@ pub fn compose_campaign_plain_body(
             parts.push(plain_sig.trim().to_string());
         }
     }
-    let footer = format!("{UNSUBSCRIBE_LINE}\n{}", postal_address.trim());
-    parts.push(footer);
+    parts.push(match shown_address(postal_address) {
+        Some(address) => format!("{UNSUBSCRIBE_LINE}\n{address}"),
+        None => UNSUBSCRIBE_LINE.to_string(),
+    });
     parts.join("\n\n")
 }
 
@@ -479,7 +483,7 @@ pub fn compose_campaign_plain_body(
 pub fn compose_campaign_html_body(
     rendered_body: &str,
     signature: Option<&str>,
-    postal_address: &str,
+    postal_address: Option<&str>,
 ) -> Option<String> {
     let looks_html = rendered_body.contains("<p")
         || rendered_body.contains("<br")
@@ -499,12 +503,17 @@ pub fn compose_campaign_html_body(
         }
         html.push_str("</div>");
     }
-    let escaped_addr = html_escape::encode_text(postal_address.trim()).replace('\n', "<br>");
-    let escaped_unsub = html_escape::encode_text(UNSUBSCRIBE_LINE);
-    html.push_str(&format!(
-        "<div style=\"margin-top:16px;\">{escaped_unsub}<br>{escaped_addr}</div></div>"
-    ));
+    let mut footer = html_escape::encode_text(UNSUBSCRIBE_LINE).into_owned();
+    if let Some(address) = shown_address(postal_address) {
+        footer.push_str("<br>");
+        footer.push_str(&html_escape::encode_text(address).replace('\n', "<br>"));
+    }
+    html.push_str(&format!("<div style=\"margin-top:16px;\">{footer}</div></div>"));
     Some(html)
+}
+
+fn shown_address(postal_address: Option<&str>) -> Option<&str> {
+    postal_address.map(str::trim).filter(|a| !a.is_empty())
 }
 
 fn strip_simple_html_to_plain(s: &str) -> String {
@@ -1212,11 +1221,22 @@ mod tests {
         let subj2 = render_step_subject(&step2, "Re: Intro for Alex", &[], &BTreeMap::new()).unwrap();
         assert_eq!(subj2, "Re: Intro for Alex");
 
-        let body = compose_campaign_plain_body("Hello Alex", Some("Best,\nSam"), "123 Main St, Austin, TX 78701");
+        let body = compose_campaign_plain_body("Hello Alex", Some("Best,\nSam"), Some("123 Main St, Austin, TX 78701"));
         assert!(body.contains("Hello Alex"));
         assert!(body.contains("Best,\nSam"));
         assert!(body.ends_with(&format!("{UNSUBSCRIBE_LINE}\n123 Main St, Austin, TX 78701")));
         assert!(!body.contains("\n--\n"), "no bulk-mail divider");
+    }
+
+    #[test]
+    fn a_hidden_address_leaves_the_unsubscribe_line_last_with_no_gap() {
+        let plain = compose_campaign_plain_body("Hello Alex", None, None);
+        assert_eq!(plain, format!("Hello Alex\n\n{UNSUBSCRIBE_LINE}"));
+        let html = compose_campaign_html_body("<p>Hello</p>", None, None).unwrap();
+        assert!(html.contains("no thanks"));
+        assert!(!html.contains("<br>"), "no empty line where the address was: {html}");
+        let shown = compose_campaign_html_body("<p>Hello</p>", None, Some("PO Box 1\nAustin <TX>")).unwrap();
+        assert!(shown.ends_with("<br>PO Box 1<br>Austin &lt;TX&gt;</div></div>"), "{shown}");
     }
 
     #[test]

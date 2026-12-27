@@ -2952,6 +2952,17 @@ class Handler(BaseHTTPRequestHandler):
                         return self._send(409, {"error": str(e), "code": "start_date_refused"})
                     return self._campaign_error(e)
                 return self._send(200, dict(out, ok=True))
+            if url.path == "/api/campaigns/mailing-address":
+                # Print or hide the postal address line in this campaign's emails.
+                cid = self._campaign_id(data.get("campaign_id"))
+                show = data.get("show")
+                if not isinstance(show, bool):
+                    raise ValueError("show must be true or false")
+                try:
+                    out = run_send_bin("campaign-postal-address", cid, "show" if show else "hide")
+                except SendError as e:
+                    return self._campaign_error(e)
+                return self._send(200, dict(out, ok=True))
             if url.path == "/api/campaigns/delete":
                 # Only a campaign that never sent anything; the helper's
                 # database check is the authority, this just maps its refusal.

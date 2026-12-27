@@ -79,6 +79,24 @@ resume and the state machine above are unchanged.
   agent-shell hook denies `cxmail-mcp remote campaign-start-date` like `campaign-approve`,
   since Remote's person rule would let a shell bring a date earlier.
 
+### Postal address line
+
+`campaigns.show_postal_address` (v83, default 1) decides whether a campaign's emails print
+the postal address under the unsubscribe line. Previews and the runner read the same flag,
+so the preview is what sends. Off removes that line only.
+
+- **People only** (`db::campaigns::set_campaign_show_postal_address`): Desktop
+  `set_campaign_show_postal_address`, Remote `POST /api/campaigns/mailing-address` →
+  `cxmail-mcp remote campaign-postal-address <id> show|hide`, a form of the subcommand the
+  agent-shell hook already denies. No MCP tool sets it. Refused on stopped/completed.
+- **The saved address is still required** to approve, resume or send, shown or not.
+- **Nothing is undone.** The footer is outside both approval fingerprints and the email
+  check. The change applies from the next send, follow-ups included. It leaves `updated_at`
+  alone and the plan reader ignores its events, so prepared wording doesn't go stale; an
+  applied plan open for approval does reload, because its screen shows the footer.
+- Each change logs `mailing_address_shown` or `mailing_address_hidden`. A Mac that doesn't
+  send the field prints the address, so clients read a missing field as shown.
+
 ### Deleting
 
 A campaign with **zero rows in `campaign_sends`** (no send was ever claimed, in any

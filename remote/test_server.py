@@ -53,7 +53,7 @@ case "$2" in
   campaign-start-date) case "$3" in camp-1) echo '{"summary":{"id":"camp-1","status":"approved","start_date":'$([ -n "$4" ] && echo '"'$4'"' || echo null)',"scheduled":'$([ -n "$4" ] && echo true || echo false)'},"steps":[],"recipients":[],"events":[],"steps_sha256":"x","list_sha256":"y"}' ;; camp-sent) echo '{"error":"this campaign has already started sending (3 sends); pause it instead of changing its start date"}'; exit 1 ;; *) echo '{"error":"campaign not found"}'; exit 1 ;; esac ;;
   campaign-settings) echo '{"postal_address":null,"accounts":[{"id":"a1","email":"me@example.com","display_name":"Me","campaign_sender":false}]}' ;;
   campaign-sender) if [ "$3" = "a1" ]; then echo '{"account_id":"a1","email":"me@example.com","campaign_sender":'$([ "$4" = on ] && echo true || echo false)',"paused_campaigns":0}'; else echo '{"error":"account not found"}'; exit 1; fi ;;
-  campaign-postal-address) cat > "$(dirname "$0")/postal.json"; echo '{"postal_address":"1 Main St"}' ;;
+  campaign-postal-address) if [ -n "$3" ]; then case "$3" in camp-1) echo '{"summary":{"id":"camp-1","status":"approved","show_postal_address":'$([ "$4" = show ] && echo true || echo false)'},"steps":[],"recipients":[],"events":[],"steps_sha256":"x","list_sha256":"y"}' ;; *) echo '{"error":"campaign not found"}'; exit 1 ;; esac; exit; fi; cat > "$(dirname "$0")/postal.json"; echo '{"postal_address":"1 Main St"}' ;;
   silent) exit 1 ;;
   email-id) case "$5" in
     12) echo '{"code":null,"clash":false,"label":"","text":null,"reference":"Email: (no short ID)"}' ;;
@@ -2165,6 +2165,10 @@ echo '{"found":true,"timed_out":false,"checked":1,"total":2,"unreachable":[]}'
                 c.execute("INSERT INTO campaign_events VALUES (?, 'message_sent', '2024-01-02 09:00:02')", (cid,))
                 c.commit()
                 self.assertEqual(self.j(url)["assignments"], result["assignments"][1:])
+                # Hiding the mailing address changes no wording: the plan stays current.
+                c.execute("INSERT INTO campaign_events VALUES (?, 'mailing_address_hidden', '2024-01-02 09:30:00')", (cid,))
+                c.commit()
+                self.assertEqual(self.j(url)["assignments"], result["assignments"][1:])
                 c.execute("INSERT INTO campaign_events VALUES (?, 'campaign_updated', '2024-01-01 11:00:00')", (cid,))
                 c.commit()
                 self.assertEqual(self.req(url)[0], 409)
@@ -2433,6 +2437,22 @@ echo '{"found":true,"timed_out":false,"checked":1,"total":2,"unreachable":[]}'
             logged = f.read()
         self.assertIn("remote campaign-delete camp-1", logged)
         self.assertNotIn("campaign-delete bad/id", logged)
+
+    def test_campaign_mailing_address_switch(self):
+        url, body = "/api/campaigns/mailing-address", {"campaign_id": "camp-1", "show": False}
+        self.assertEqual(self.req(url, body, login=None)[0], 403)
+        self.assertEqual(self.req(url, body, headers={"X-CXMail-Remote": "0"})[0], 400)
+        for bad in (None, "false", 0):
+            self.assertEqual(self.req(url, dict(body, show=bad))[0], 400, bad)
+        self.assertEqual(self.req(url, dict(body, campaign_id="missing"))[0], 404)
+        for show in (False, True):
+            code, _, raw = self.req(url, dict(body, show=show))
+            self.assertEqual(code, 200)
+            self.assertIs(json.loads(raw)["summary"]["show_postal_address"], show)
+        with open(CALLS) as f:
+            logged = f.read()
+        self.assertIn("remote campaign-postal-address camp-1 hide", logged)
+        self.assertIn("remote campaign-postal-address camp-1 show", logged)
 
     def test_campaign_start_date_sets_clears_and_maps_refusals(self):
         body = {"campaign_id": "camp-1", "start_date": "2026-12-14"}

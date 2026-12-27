@@ -341,6 +341,10 @@ pub struct CampaignSummary {
     /// A label on top of the status, not a status of its own.
     #[serde(default)]
     pub scheduled: bool,
+    /// Whether this campaign's emails print the postal address under the
+    /// unsubscribe line. Only a person can hide it.
+    #[serde(default = "shown")]
+    pub show_postal_address: bool,
     /// Suggested edits to single emails, waiting for a person. Those emails wait too.
     #[serde(default)]
     pub edits_waiting: i32,
@@ -484,6 +488,8 @@ pub struct CampaignPreview {
     pub sender_display_name: Option<String>,
     pub sender_is_campaign_account: bool,
     pub postal_address: Option<String>,
+    #[serde(default = "shown")]
+    pub show_postal_address: bool,
     pub steps: Vec<CampaignStep>,
     pub samples: Vec<RenderedSample>,
     pub eligible_count: i32,
@@ -664,6 +670,81 @@ pub fn set_postal_address(conn: &Connection, address: &str) -> Result<(), AppErr
         ));
     }
     set_setting(conn, SETTING_POSTAL_ADDRESS, trimmed)
+}
+
+/// v83: `campaigns.show_postal_address` (`specs/campaigns.md` § Postal address
+/// line). On for every existing and new campaign.
+pub(crate) fn migrate_show_postal_address(conn: &Connection) -> rusqlite::Result<()> {
+    let present: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('campaigns') WHERE name = 'show_postal_address')",
+        [],
+        |r| r.get(0),
+    )?;
+    if !present {
+        conn.execute_batch(
+            "ALTER TABLE campaigns ADD COLUMN show_postal_address INTEGER NOT NULL DEFAULT 1;",
+        )?;
+    }
+    Ok(())
+}
+
+/// Older peers don't send the field, and they always print the address.
+fn shown() -> bool {
+    true
+}
+
+fn shows_postal_address(conn: &Connection, campaign_id: &str) -> Result<bool, AppError> {
+    Ok(conn.query_row(
+        "SELECT show_postal_address FROM campaigns WHERE id = ?1",
+        [campaign_id],
+        |r| r.get(0),
+    )?)
+}
+
+/// Print or hide the postal address line in one campaign's emails, from its next
+/// send on. People only: the address is there because the law asks for it. The
+/// saved address stays, and without one nothing can be approved or sent.
+///
+/// The footer is outside both approval fingerprints and the email check, so
+/// neither is undone. `updated_at` stays too: moving it would make wording
+/// prepared for this campaign look out of date.
+pub fn set_campaign_show_postal_address(
+    conn: &mut Connection,
+    campaign_id: &str,
+    show: bool,
+    actor: &str,
+) -> Result<CampaignDetail, AppError> {
+    if !matches!(actor, "desktop" | "remote") {
+        return Err(AppError::General(
+            "only a person can show or hide the mailing address, in CXMail Desktop or Remote".into(),
+        ));
+    }
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let row: Option<(String, bool)> = tx
+        .query_row(
+            "SELECT status, show_postal_address FROM campaigns WHERE id = ?1",
+            params![campaign_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    let (status, current) =
+        row.ok_or_else(|| AppError::General(format!("campaign '{campaign_id}' not found")))?;
+    if matches!(status.as_str(), "stopped" | "completed") {
+        return Err(AppError::General(format!(
+            "cannot change the mailing address of a {status} campaign"
+        )));
+    }
+    if current != show {
+        tx.execute(
+            "UPDATE campaigns SET show_postal_address = ?2 WHERE id = ?1",
+            params![campaign_id, show],
+        )?;
+        let event = if show { "mailing_address_shown" } else { "mailing_address_hidden" };
+        log_event(&tx, campaign_id, event, actor, &serde_json::json!({}))?;
+    }
+    tx.commit()?;
+    get_campaign_detail(conn, campaign_id)?
+        .ok_or_else(|| AppError::General("campaign disappeared".into()))
 }
 
 // ─── Suppressions ─────────────────────────────────────────────────────────────
@@ -1507,9 +1588,11 @@ fn render_preview(
         .iter()
         .map(CampaignStep::to_canonical)
         .collect();
-    let preview_postal = postal_address
-        .as_deref()
-        .unwrap_or("[Postal address not set — configure in Settings → Campaigns]");
+    let preview_postal = s.show_postal_address.then(|| {
+        postal_address
+            .as_deref()
+            .unwrap_or("[Postal address not set — configure in Settings → Campaigns]")
+    });
     let unsub_hdr = list_unsubscribe_header(&account.email);
 
     let mut samples = Vec::new();
@@ -1618,6 +1701,7 @@ fn render_preview(
         sender_display_name,
         sender_is_campaign_account: account.campaign_sender,
         postal_address,
+        show_postal_address: s.show_postal_address,
         steps: detail.steps,
         samples,
         eligible_count: all_eligible.len() as i32,
@@ -2600,6 +2684,7 @@ pub fn get_campaign_summary(
             start_date.as_deref().and_then(|d| parse_start_date(d).ok()),
         );
     let edits_waiting = edits::waiting_ids(conn, &id)?.len() as i32;
+    let show_postal_address = shows_postal_address(conn, &id)?;
 
     Ok(Some(CampaignSummary {
         id,
@@ -2628,6 +2713,7 @@ pub fn get_campaign_summary(
         latest_approval,
         start_date,
         scheduled,
+        show_postal_address,
         edits_waiting,
     }))
 }
@@ -3077,15 +3163,17 @@ pub fn claim_next_send(
                 };
             let (sender_display_name, sender_signature) = load_account_identity(&tx, &account)?;
             let sender_display_name=experiment.as_ref().map(|p|p.sender_name.clone()).or(sender_display_name);
+            let printed_address =
+                shows_postal_address(&tx, &campaign_id)?.then_some(postal_address.as_str());
             let rendered_body_plain = compose_campaign_plain_body(
                 &rendered_body_raw,
                 sender_signature.as_deref(),
-                postal_address,
+                printed_address,
             );
             let rendered_body_html = compose_campaign_html_body(
                 &rendered_body_raw,
                 sender_signature.as_deref(),
-                postal_address,
+                printed_address,
             );
 
             // Threading headers for follow-up steps.
@@ -5041,6 +5129,86 @@ mod tests {
         approve_campaign(conn, &c.summary.id, &fp.steps_sha256, &fp.list_sha256, "desktop")
             .unwrap();
         (c.summary.id, start)
+    }
+
+    // ─── Postal address line ─────────────────────────────────────────────────
+
+    const ADDRESS: &str = "123 Main St, Austin, TX 78701";
+
+    #[test]
+    fn a_person_can_hide_the_address_without_undoing_the_approval() {
+        let mut conn = setup_db();
+        let (id, start) = approved_with_start(&mut conn, 0);
+        conn.execute("UPDATE campaigns SET updated_at = '2020-01-01 00:00:00'", []).unwrap();
+        let before = get_campaign_detail(&conn, &id).unwrap().unwrap();
+        assert!(before.summary.show_postal_address, "shown unless someone hides it");
+        let body = |conn: &Connection| {
+            let p = preview_campaign(conn, &id, 3, None).unwrap();
+            (p.show_postal_address, p.postal_address, p.samples[0].steps[0].body_plain.clone())
+        };
+        let (shown, _, text) = body(&conn);
+        assert!(shown && text.ends_with(&format!("no thanks\" and I won't email again.\n{ADDRESS}")), "{text}");
+
+        for agent in ["mcp", "agent", "runner"] {
+            let err = set_campaign_show_postal_address(&mut conn, &id, false, agent).unwrap_err();
+            assert!(err.to_string().contains("only a person"), "{agent}: {err}");
+        }
+        let hidden = set_campaign_show_postal_address(&mut conn, &id, false, "remote").unwrap();
+        assert!(!hidden.summary.show_postal_address);
+        assert_eq!(hidden.summary.status, "approved");
+        assert!(!hidden.summary.needs_reapproval);
+        assert_eq!(hidden.summary.updated_at, before.summary.updated_at, "prepared wording must not go stale");
+        assert_eq!((&hidden.steps_sha256, &hidden.list_sha256), (&before.steps_sha256, &before.list_sha256));
+
+        let (shown, saved, text) = body(&conn);
+        assert_eq!((shown, saved.as_deref()), (false, Some(ADDRESS)), "the saved address stays");
+        assert!(text.ends_with("no thanks\" and I won't email again."), "{text}");
+
+        let steps = preview_campaign(&conn, &id, 3, None).unwrap().samples.remove(0).steps;
+        assert!(steps.len() > 1 && steps.iter().all(|s| !s.body_plain.contains(ADDRESS)), "follow-ups too");
+        // What leaves is what the preview showed.
+        let (first, _) = claim_next_send(&mut conn, at_ten(start), local_offset()).unwrap();
+        assert_eq!(first.expect("still approved").rendered_body_plain, text);
+
+        // Repeating it changes nothing; showing it again puts it back.
+        set_campaign_show_postal_address(&mut conn, &id, false, "desktop").unwrap();
+        set_campaign_show_postal_address(&mut conn, &id, true, "desktop").unwrap();
+        assert!(body(&conn).2.ends_with(ADDRESS));
+        let events: Vec<String> = conn
+            .prepare("SELECT event_type || ' ' || actor FROM campaign_events WHERE event_type LIKE 'mailing%' ORDER BY id")
+            .unwrap().query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
+        assert_eq!(events, ["mailing_address_hidden remote", "mailing_address_shown desktop"]);
+    }
+
+    #[test]
+    fn hiding_the_address_is_per_campaign_and_never_replaces_saving_one() {
+        let mut conn = setup_db();
+        let (id, start) = approved_with_start(&mut conn, 0);
+        let other = create_campaign(&mut conn, sample_create("acc1"), "mcp").unwrap().summary.id;
+        set_campaign_show_postal_address(&mut conn, &id, false, "desktop").unwrap();
+        assert!(get_campaign_summary(&conn, &other).unwrap().unwrap().show_postal_address);
+
+        set_postal_address(&conn, "").unwrap();
+        let p = preview_campaign(&conn, &id, 1, None).unwrap();
+        assert!(p.blockers.iter().any(|b| b.contains("postal address")), "{:?}", p.blockers);
+        let fp = compute_campaign_fingerprints(&conn, &id).unwrap();
+        assert!(approve_campaign(&mut conn, &id, &fp.steps_sha256, &fp.list_sha256, "desktop").is_err());
+        assert!(claim_next_send(&mut conn, at_ten(start), local_offset()).unwrap().0.is_none());
+
+        stop_campaign(&conn, &id, "desktop").unwrap();
+        let err = set_campaign_show_postal_address(&mut conn, &id, true, "desktop").unwrap_err();
+        assert!(err.to_string().contains("stopped"), "{err}");
+        assert!(set_campaign_show_postal_address(&mut conn, "missing", true, "desktop").is_err());
+    }
+
+    #[test]
+    fn an_older_mac_that_never_sends_the_switch_reads_as_shown() {
+        let mut conn = setup_db();
+        let (id, _) = approved_with_start(&mut conn, 0);
+        let mut raw = serde_json::to_value(get_campaign_summary(&conn, &id).unwrap()).unwrap();
+        assert_eq!(raw["show_postal_address"], true);
+        raw.as_object_mut().unwrap().remove("show_postal_address");
+        assert!(serde_json::from_value::<CampaignSummary>(raw).unwrap().show_postal_address);
     }
 
     #[test]

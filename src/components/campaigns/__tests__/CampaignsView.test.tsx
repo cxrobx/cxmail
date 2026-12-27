@@ -441,6 +441,40 @@ describe("CampaignsView", () => {
     expect(screen.getByText(`${full}, 8:00`)).toBeTruthy();
   });
 
+  it("lets a person hide and show the mailing address, and says what the law asks", async () => {
+    const approved: CampaignSummary = { ...summaryFixture, status: "approved" };
+    vi.spyOn(api.campaigns, "list").mockResolvedValue([approved]);
+    vi.spyOn(api.campaigns, "detail").mockResolvedValue({ ...detailFixture, summary: approved });
+    const setSpy = vi
+      .spyOn(api.campaigns, "setShowPostalAddress")
+      .mockResolvedValueOnce({ ...detailFixture, summary: { ...approved, show_postal_address: false } })
+      .mockRejectedValueOnce(new Error("No answer from the mini."));
+
+    render(<CampaignsView />);
+    const toggle = await screen.findByRole("switch", { name: "Show mailing address" });
+    expect(toggle.getAttribute("aria-checked"), "on when an older Mac doesn't send the field").toBe("true");
+    expect(screen.getByText(/US law requires a mailing address/)).toBeTruthy();
+
+    fireEvent.click(toggle);
+    await waitFor(() => expect(setSpy).toHaveBeenCalledWith("camp-1", false));
+    await waitFor(() => expect(toggle.getAttribute("aria-checked")).toBe("false"));
+    expect(screen.getByText(/Your saved address isn’t deleted/)).toBeTruthy();
+
+    fireEvent.click(toggle);
+    await waitFor(() => expect(setSpy).toHaveBeenLastCalledWith("camp-1", true));
+    expect(await screen.findByText(/No answer from the mini/)).toBeTruthy();
+    expect(toggle.getAttribute("aria-checked"), "a failed change leaves it where it was").toBe("false");
+  });
+
+  it("offers no mailing address switch once a campaign is finished", async () => {
+    const done: CampaignSummary = { ...summaryFixture, status: "completed" };
+    vi.spyOn(api.campaigns, "list").mockResolvedValue([done]);
+    vi.spyOn(api.campaigns, "detail").mockResolvedValue({ ...detailFixture, summary: done });
+    render(<CampaignsView />);
+    await screen.findByText(/^Steps \(/);
+    expect(screen.queryByRole("switch", { name: "Show mailing address" })).toBeNull();
+  });
+
   it("hides the date field after the first send", async () => {
     const started: CampaignSummary = {
       ...summaryFixture,
