@@ -359,6 +359,10 @@ pub struct CampaignDetail {
     pub email_check: Option<email_check::Summary>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub edits: Vec<edits::Waiting>,
+    /// First subject per recipient, for a campaign whose plan wrote each email.
+    /// Anywhere else the step's own subject and the recipient's slots give it.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub subjects: BTreeMap<i64, String>,
     pub summary: CampaignSummary,
     pub steps: Vec<CampaignStep>,
     pub recipients: Vec<CampaignRecipient>,
@@ -2748,6 +2752,9 @@ pub fn get_campaign_detail(
         performance,
         email_check,
         edits,
+        subjects: plan
+            .map(|p| p.assignments.into_iter().map(|(rid, a)| (rid, a.subject)).collect())
+            .unwrap_or_default(),
         summary,
         steps,
         recipients,

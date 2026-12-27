@@ -272,6 +272,14 @@ everyone again. The text everybody gets stays with the campaign.
 - **From a shell** a person's edit is `remote campaign-approve --edit` and `--discard-edit`,
   which Remote calls. They are flags of `campaign-approve` for the same reason as `--email`.
 - Every edit, suggestion and discard is logged with the text before and after.
+- **A suggestion can say why.** `campaign_edit_email` takes an optional `reason`, one line of up to
+  300 characters. The iPhone shows it above the new words, and it is part of the `revision`.
+- **Leave one person out.** `POST /api/campaigns/leave-out {campaign_id, recipient_id, revision}`
+  (helper: `campaign-approve --leave-out`, JSON on stdin). People only, before that person's first
+  email. The row stays as `excluded` / `removed`, also in a draft: an approved list keeps matching
+  its approval, everyone sees who was left out, and an agent can't add them back.
+- `campaign-email` returns `ending`: the signature, the "no thanks" line and the address as this
+  campaign prints them, so a screen can show the finished email.
 
 ## Stop rules (read from the inbox CXMail already syncs)
 

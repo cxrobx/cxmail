@@ -2328,9 +2328,9 @@ echo '{"found":true,"timed_out":false,"checked":1,"total":2,"unreachable":[]}'
     def test_campaign_edits_are_bound_to_what_was_on_screen(self):
         words = {"campaign_id": "camp-1", "recipient_id": 7, "revision": DIGEST, "parts": {"line": "Hi – there"}}
         drop = {"campaign_id": "camp-1", "recipient_id": 7, "revision": DIGEST}
-        edit, discard = "/api/campaigns/edit-email", "/api/campaigns/discard-edit"
+        edit, discard, leave = ("/api/campaigns/" + p for p in ("edit-email", "discard-edit", "leave-out"))
         with patch.object(server, "run_send_bin", return_value={"check": None}) as helper:
-            for path, body in ((edit, words), (discard, drop)):
+            for path, body in ((edit, words), (discard, drop), (leave, drop)):
                 self.assertEqual(self.req(path, body, login=None)[0], 403)
                 self.assertEqual(self.req(path, body, headers={"X-CXMail-Remote": "0"})[0], 400)
                 for bad in ({"campaign_id": "bad/id"}, {"recipient_id": "7"}, {"recipient_id": True}, {"recipient_id": 0},
@@ -2348,6 +2348,9 @@ echo '{"found":true,"timed_out":false,"checked":1,"total":2,"unreachable":[]}'
             helper.reset_mock()
             self.assertEqual(self.req(discard, drop)[0], 200)
             helper.assert_called_once_with("campaign-approve", "--discard-edit", payload=drop)
+            helper.reset_mock()
+            self.assertEqual(self.req(leave, drop)[0], 200)
+            helper.assert_called_once_with("campaign-approve", "--leave-out", payload=drop)
         for text, want, code_name, shown in (
                 ("fingerprint_mismatch: this email changed since you opened it. Open it again.", 409, "fingerprint_mismatch",
                  "This email changed since you opened it. Open it again."),
@@ -2356,7 +2359,7 @@ echo '{"found":true,"timed_out":false,"checked":1,"total":2,"unreachable":[]}'
                 ("campaign 'camp-1' not found", 404, None, "campaign 'camp-1' not found"),
                 ("timed out", 502, None, "timed out")):
             with patch.object(server, "run_send_bin", side_effect=server.SendError(text)):
-                for path, body in ((edit, words), (discard, drop)):
+                for path, body in ((edit, words), (discard, drop), (leave, drop)):
                     code, _, raw = self.req(path, body)
                     out = json.loads(raw)
                     self.assertEqual((code, out.get("code"), out["error"]), (want, code_name, shown))

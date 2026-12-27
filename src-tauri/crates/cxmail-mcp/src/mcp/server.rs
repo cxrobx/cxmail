@@ -738,6 +738,11 @@ pub struct CampaignEditEmailParams {
     )]
     #[serde(default)]
     pub changes: std::collections::BTreeMap<String, String>,
+    #[schemars(
+        description = "Why, in one plain sentence of up to 300 characters. The person deciding on a suggestion reads it above the new wording, so say what changed for this recipient."
+    )]
+    #[serde(default)]
+    pub reason: Option<String>,
 }
 
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
@@ -8516,7 +8521,7 @@ impl CxMailMcp {
 
     #[tool(
         name = "campaign_edit_email",
-        description = "Change the wording of one recipient's email, before their first email goes out. An email nobody has approved yet is changed at once, also when the rest of its campaign is approved. One that a person approved gets a suggestion instead: only that email waits, everyone else's keeps sending, and a person decides in CXMail. You can replace a suggestion but not take it back, so suggest only what you mean. A new one starts from the email as it stands. Text shared by the whole campaign changes with campaign_update instead. With no changes it returns the email, its parts and any waiting suggestion."
+        description = "Change the wording of one recipient's email, before their first email goes out. An email nobody has approved yet is changed at once, also when the rest of its campaign is approved. One that a person approved gets a suggestion instead: only that email waits, everyone else's keeps sending, and a person decides in CXMail. You can replace a suggestion but not take it back, so suggest only what you mean, with a `reason`. A new one starts from the email as it stands. Text shared by the whole campaign changes with campaign_update instead. With no changes it returns the email, its parts and any waiting suggestion."
     )]
     async fn campaign_edit_email(
         &self,
@@ -8527,7 +8532,7 @@ impl CxMailMcp {
         let invalid = |e: crate::error::AppError| McpError::invalid_params(e.to_string(), None);
         let writes = !params.changes.is_empty();
         let editor = if writes {
-            crate::remote_campaigns::suggest_edit(&mut conn, id, &params.email, &params.changes)
+            crate::remote_campaigns::suggest_edit(&mut conn, id, &params.email, &params.changes, params.reason.as_deref())
         } else {
             crate::remote_campaigns::find_email(&conn, id, &params.email)
         }
@@ -12775,6 +12780,7 @@ mod tests {
                 campaign_id: id.clone(),
                 email: "Ana@Harbor.example".into(),
                 changes,
+                reason: Some("A shorter line reads better.".into()),
             }))
         };
         let text = |r: CallToolResult| serde_json::to_string(&r).unwrap();
@@ -12796,7 +12802,7 @@ mod tests {
 
         // Approved: the words a person read stay, and the edit waits for them.
         let out = text(call(map(&[("line", "One more thought.")])).await.unwrap());
-        assert!(out.contains("One more thought."), "{out}");
+        assert!(out.contains("One more thought.") && out.contains("A shorter line reads better."), "{out}");
         assert_eq!(line(&conn), "Your pier photos sold us.");
         let detail = db::campaigns::get_campaign_detail(&conn, &id).unwrap().unwrap();
         assert_eq!((detail.summary.edits_waiting, detail.edits.len()), (1, 1));

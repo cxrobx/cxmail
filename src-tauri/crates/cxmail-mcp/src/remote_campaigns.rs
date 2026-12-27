@@ -9,7 +9,7 @@
 use crate::db;
 mod stage;
 pub use stage::{
-    allow_held, approve_proposal, discard_edit, emails_to_check, find_email, open_email, preview_proposal,
+    allow_held, approve_proposal, discard_edit, emails_to_check, find_email, leave_out, open_email, preview_proposal,
     save_email, stage_proposal, suggest_edit, valid_id, wording_waiting,
     WAITING_WORDING,
 };
@@ -202,21 +202,39 @@ pub fn edit_email(
     save_email(&mut open_db(db_path)?, &input, "remote")
 }
 
+/// Which email, as it was on screen.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OneEmail {
+    campaign_id: String,
+    recipient_id: i64,
+    revision: String,
+}
+
+impl OneEmail {
+    fn read(input: impl std::io::Read) -> Result<Self, AppError> {
+        serde_json::from_reader(input.take(4096))
+            .map_err(|_| AppError::General("Invalid campaign email".into()))
+    }
+}
+
+/// `campaign-approve --leave-out`, JSON on stdin: this person gets nothing from
+/// the campaign. A flag of `campaign-approve`, so agent shells are already denied it.
+pub fn leave_out_email(
+    db_path: &str,
+    input: impl std::io::Read,
+) -> Result<db::campaigns::edits::Editor, AppError> {
+    let i = OneEmail::read(input)?;
+    leave_out(&mut open_db(db_path)?, &i.campaign_id, i.recipient_id, &i.revision, "remote")
+}
+
 /// `campaign-approve --discard-edit`, JSON on stdin: drop a suggested edit, so
 /// the approved words go back in line to send. Human-only for that reason.
 pub fn discard_email_edit(
     db_path: &str,
     input: impl std::io::Read,
 ) -> Result<db::campaigns::edits::Editor, AppError> {
-    #[derive(serde::Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct Input {
-        campaign_id: String,
-        recipient_id: i64,
-        revision: String,
-    }
-    let i: Input = serde_json::from_reader(input.take(4096))
-        .map_err(|_| AppError::General("Invalid campaign email".into()))?;
+    let i = OneEmail::read(input)?;
     discard_edit(&mut open_db(db_path)?, &i.campaign_id, i.recipient_id, &i.revision, "remote")
 }
 

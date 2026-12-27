@@ -896,11 +896,12 @@ async fn run_remote(db_path: &str, args: &[String]) -> (i32, String) {
             }
         }
         // One person's email, JSON on stdin. Flags of campaign-approve for the same reason.
-        Some("campaign-approve") if args.len() == 2 && matches!(args[1].as_str(), "--edit" | "--discard-edit") => {
+        Some("campaign-approve") if args.len() == 2 && matches!(args[1].as_str(), "--edit" | "--discard-edit" | "--leave-out") => {
             use cxmail_lib::mcp_remote_campaigns as campaigns;
             let input = std::io::stdin().lock();
             let result = match args[1].as_str() {
                 "--edit" => campaigns::edit_email(db_path, input),
+                "--leave-out" => campaigns::leave_out_email(db_path, input),
                 _ => campaigns::discard_email_edit(db_path, input),
             };
             match result {

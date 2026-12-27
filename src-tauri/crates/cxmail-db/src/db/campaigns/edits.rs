@@ -11,6 +11,7 @@ use rusqlite::Transaction;
 
 const SUBJECT_MAX: usize = 250;
 const PART_MAX: usize = 16_000;
+const REASON_MAX: usize = 300;
 
 /// All of it or none, like the email check: the triggers stop an older copy of
 /// CXMail, which doesn't know about suggestions, from sending past one.
@@ -41,6 +42,19 @@ pub fn migrate(conn: &Connection) -> rusqlite::Result<()> {
         }
     }
     conn.commit()
+}
+
+/// v84: `campaign_edits.reason`, the sentence a person reads above the new words.
+pub fn migrate_reason(conn: &Connection) -> rusqlite::Result<()> {
+    let present: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('campaign_edits') WHERE name='reason')",
+        [],
+        |r| r.get(0),
+    )?;
+    if !present {
+        conn.execute_batch("ALTER TABLE campaign_edits ADD COLUMN reason TEXT;")?;
+    }
+    Ok(())
 }
 
 /// One person's email, split into the parts written for them and the text
@@ -218,7 +232,7 @@ impl Campaign {
                 m.steps.iter().map(|s| (s.step_order, &s.subject_template, &s.body_template)).collect::<Vec<_>>()
             }),
             "parts": mail.map(|m| &m.parts),
-            "suggestion": s.map(|s| (&s.parts, &s.base_sha256, &s.suggested_by, &s.created_at)),
+            "suggestion": s.map(|s| (&s.parts, &s.base_sha256, &s.suggested_by, &s.created_at, &s.reason)),
         });
         sha256_hex(seen.to_string().as_bytes())
     }
@@ -254,12 +268,13 @@ struct Stored {
     base_sha256: String,
     suggested_by: String,
     created_at: String,
+    reason: Option<String>,
 }
 
 fn stored(conn: &Connection, rid: i64) -> Result<Option<Stored>, AppError> {
     Ok(conn
         .prepare_cached(
-            "SELECT parts_json, base_sha256, suggested_by, created_at FROM campaign_edits
+            "SELECT parts_json, base_sha256, suggested_by, created_at, reason FROM campaign_edits
              WHERE recipient_id=?1",
         )?
         .query_row([rid], |r| {
@@ -269,6 +284,7 @@ fn stored(conn: &Connection, rid: i64) -> Result<Option<Stored>, AppError> {
                 base_sha256: r.get(1)?,
                 suggested_by: r.get(2)?,
                 created_at: r.get(3)?,
+                reason: r.get(4)?,
             })
         })
         .optional()?)
@@ -300,6 +316,9 @@ pub struct Waiting {
     /// The subject it would have.
     pub subject: String,
     pub created_at: String,
+    /// Why it was suggested, in the agent's words.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
     /// The email changed after this was suggested, so it can only be discarded.
     pub stale: bool,
     pub check: Option<Verified>,
@@ -323,6 +342,7 @@ pub(super) fn waiting(
             email: r.email.clone(),
             subject: words.as_ref().map(|w| w.steps[0].subject.clone()).unwrap_or_default(),
             created_at: s.created_at,
+            reason: s.reason,
             stale: words.is_none(),
             check: match &words {
                 Some(w) => email_check::verified(conn, r.id, &w.content_sha256)?,
@@ -376,6 +396,8 @@ pub struct Suggestion {
     pub parts: BTreeMap<String, String>,
     pub suggested_by: String,
     pub created_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
     pub stale: bool,
     pub check: Option<Verified>,
 }
@@ -394,6 +416,10 @@ pub struct Editor {
     pub blocked: Option<String>,
     pub parts: Vec<Part>,
     pub steps: Vec<Template>,
+    /// What every one of these emails ends with: the signature, the "no thanks"
+    /// line and, unless this campaign hides it, the postal address.
+    #[serde(default)]
+    pub ending: String,
     /// The words as they stand, for the email check.
     pub content_sha256: String,
     /// What a save or a discard has to give back.
@@ -412,6 +438,16 @@ then you can edit one person’s email.";
 /// The campaign's text asks for a value this person doesn't have. The runner leaves
 /// them out, and a suggestion waiting for them can still be discarded.
 const UNWRITTEN: &str = "This email can’t be written: the campaign needs a value this person doesn’t have.";
+
+fn ending(conn: &Connection, s: &CampaignSummary) -> Result<String, AppError> {
+    let Some(account) = accounts::get_by_id(conn, &s.account_id)? else {
+        return Ok(String::new());
+    };
+    let (_, signature) = load_account_identity(conn, &account)?;
+    let address = if s.show_postal_address { get_postal_address(conn)? } else { None };
+    let text = compose_campaign_plain_body("", signature.as_deref(), address.as_deref());
+    Ok(text.trim().to_string())
+}
 
 pub fn open(conn: &Connection, id: &str, rid: i64, newer: Newer<'_>) -> Result<Editor, AppError> {
     let c = Campaign::load(conn, id)?;
@@ -436,6 +472,7 @@ pub fn open(conn: &Connection, id: &str, rid: i64, newer: Newer<'_>) -> Result<E
                 parts: s.parts,
                 suggested_by: s.suggested_by,
                 created_at: s.created_at,
+                reason: s.reason,
             })
         }
         None => None,
@@ -449,6 +486,7 @@ pub fn open(conn: &Connection, id: &str, rid: i64, newer: Newer<'_>) -> Result<E
         blocked: blocked.map(Into::into),
         parts: Vec::new(),
         steps: Vec::new(),
+        ending: ending(conn, &c.summary)?,
         content_sha256: String::new(),
         revision,
         check: None,
@@ -662,6 +700,42 @@ pub fn discard(
     Ok(done)
 }
 
+/// Leave one person out: they get nothing from this campaign. HUMAN-ONLY here, and
+/// bound to what was on screen. The row stays, so an approved list still matches its
+/// approval, everyone can see who was left out, and no agent can add them back.
+pub fn leave_out(
+    conn: &mut Connection,
+    id: &str,
+    rid: i64,
+    revision: &str,
+    surface: &str,
+    newer: Newer<'_>,
+) -> Result<Editor, AppError> {
+    person(surface)?;
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let c = Campaign::load(&tx, id)?;
+    let r = c.recipient(rid)?;
+    if c.blocked(&tx, r)?.is_some() {
+        return Err(AppError::General(
+            "This person can’t be left out any more. Open the campaign again to see why.".into(),
+        ));
+    }
+    let mail = c.mail(r);
+    if c.revision(r, mail.as_ref(), stored(&tx, rid)?.as_ref()) != revision {
+        return Err(changed());
+    }
+    tx.execute("DELETE FROM campaign_edits WHERE recipient_id=?1", [rid])?;
+    tx.execute(
+        "UPDATE campaign_recipients SET status='excluded', exclude_reason='removed',
+            updated_at=datetime('now') WHERE id=?1",
+        [rid],
+    )?;
+    note(&tx, id, "recipients_removed", surface, r, serde_json::json!({ "removed": 1 }))?;
+    let done = open(&tx, id, rid, newer)?;
+    tx.commit()?;
+    Ok(done)
+}
+
 /// Whose email was changed since the last approval, latest first. The usual samples
 /// stand for text everybody gets, and these don't.
 pub fn unapproved(conn: &Connection, id: &str) -> Result<Vec<i64>, AppError> {
@@ -699,9 +773,14 @@ pub fn suggest(
     id: &str,
     address: &str,
     changes: &BTreeMap<String, String>,
+    reason: Option<&str>,
     actor: &str,
     newer: Newer<'_>,
 ) -> Result<Editor, AppError> {
+    let reason = reason.map(str::trim).filter(|r| !r.is_empty());
+    if reason.is_some_and(|r| r.chars().count() > REASON_MAX || r.chars().any(char::is_control)) {
+        return Err(AppError::General("the reason must be one line of up to 300 characters".into()));
+    }
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let c = Campaign::load(&tx, id)?;
     let address = normalize_email(address);
@@ -730,7 +809,10 @@ pub fn suggest(
     if parts == mail.parts {
         return Err(AppError::General("That is already what the email says.".into()));
     }
-    let extra = difference(&mail.parts, &parts);
+    let mut extra = difference(&mail.parts, &parts);
+    if let Some(reason) = reason {
+        extra["reason"] = reason.into();
+    }
     if r.approved_at.is_none() {
         apply(&tx, &c, &mail, &parts)?;
         tx.execute("DELETE FROM campaign_edits WHERE recipient_id=?1", [rid])?;
@@ -739,12 +821,12 @@ pub fn suggest(
         mail.write(&parts).ok_or_else(changed)?;
         let raw = serde_json::to_string(&parts).map_err(|e| AppError::General(e.to_string()))?;
         tx.execute(
-            "INSERT INTO campaign_edits(recipient_id,parts_json,base_sha256,suggested_by,created_at)
-             VALUES (?1,?2,?3,?4,?5)
+            "INSERT INTO campaign_edits(recipient_id,parts_json,base_sha256,suggested_by,created_at,reason)
+             VALUES (?1,?2,?3,?4,?5,?6)
              ON CONFLICT(recipient_id) DO UPDATE SET parts_json=excluded.parts_json,
                 base_sha256=excluded.base_sha256, suggested_by=excluded.suggested_by,
-                created_at=excluded.created_at",
-            params![rid, raw, mail.words.content_sha256, actor, Utc::now().to_rfc3339()],
+                created_at=excluded.created_at, reason=excluded.reason",
+            params![rid, raw, mail.words.content_sha256, actor, Utc::now().to_rfc3339(), reason],
         )?;
         note(&tx, id, "email_edit_suggested", actor, r, extra)?;
     }
@@ -818,7 +900,7 @@ mod tests {
     }
 
     fn propose(conn: &mut Connection, id: &str, to: &str, changes: &[(&str, &str)]) -> Result<Editor, AppError> {
-        suggest(conn, id, to, &map(changes), "mcp", &none)
+        suggest(conn, id, to, &map(changes), None, "mcp", &none)
     }
 
     fn refused<T: std::fmt::Debug>(r: Result<T, AppError>, why: &str) {
@@ -960,6 +1042,71 @@ mod tests {
             refused(propose(&mut conn, &id, "sam@acme.example", back), "already what the email says");
         }
         assert_eq!(next(&mut conn).unwrap().recipient_email, "kim@beta.example");
+    }
+
+    #[test]
+    fn a_suggestion_can_say_why() {
+        let mut conn = setup_db();
+        let (id, sam, _) = approved(&mut conn);
+        let mut why = |reason: &str| {
+            suggest(&mut conn, &id, "sam@acme.example", &map(&[("company", "Acme Labs")]), Some(reason), "mcp", &none)
+        };
+        let e = why("  Acme changed its name. ").unwrap();
+        assert_eq!(e.suggestion.unwrap().reason.as_deref(), Some("Acme changed its name."));
+        assert_eq!(why("").unwrap().suggestion.unwrap().reason, None, "a new one replaces the reason too");
+        refused(why("two\nlines"), "one line");
+        refused(why(&"x".repeat(301)), "one line");
+        why("Acme changed its name.").unwrap();
+        assert_eq!(detail(&conn, &id).edits[0].reason.as_deref(), Some("Acme changed its name."));
+        // What a person read includes the reason.
+        let seen = see(&conn, &id, sam);
+        conn.execute("UPDATE campaign_edits SET reason='Something else'", []).unwrap();
+        refused(discard(&mut conn, &id, sam, &seen.revision, ME, &none), "fingerprint_mismatch");
+    }
+
+    #[test]
+    fn a_person_can_leave_one_person_out() {
+        let mut conn = setup_db();
+        let (id, sam, kim) = approved(&mut conn);
+        propose(&mut conn, &id, "sam@acme.example", &[("company", "Acme Labs")]).unwrap();
+        let before = detail(&conn, &id);
+        let e = see(&conn, &id, sam);
+        refused(leave_out(&mut conn, &id, sam, &e.revision, "mcp", &none), "only a person");
+        refused(leave_out(&mut conn, &id, sam, &e.content_sha256, ME, &none), "fingerprint_mismatch");
+        let done = leave_out(&mut conn, &id, sam, &e.revision, ME, &none).unwrap();
+        assert!(done.suggestion.is_none() && done.blocked.is_some());
+        let after = detail(&conn, &id);
+        // The approval still covers the others, and the record stays visible.
+        assert_eq!((&after.list_sha256, after.summary.status.as_str()), (&before.list_sha256, "approved"));
+        assert_eq!((after.summary.edits_waiting, after.summary.counts.eligible), (0, 1));
+        assert_eq!(after.recipients[0].exclude_reason.as_deref(), Some("removed"));
+        assert_eq!((after.events[0].event_type.as_str(), &after.events[0].detail["recipient_id"]),
+                   ("recipients_removed", &serde_json::json!(sam)));
+        refused(leave_out(&mut conn, &id, sam, &done.revision, ME, &none), "can’t be left out");
+        assert_eq!(next(&mut conn).unwrap().recipient_email, "kim@beta.example");
+        let e = see(&conn, &id, kim);
+        refused(leave_out(&mut conn, &id, kim, &e.revision, ME, &none), "can’t be left out");
+
+        // In a draft too, and an agent can't add them back.
+        let mut conn = setup_db();
+        let (id, sam, _) = draft(&conn);
+        let e = see(&conn, &id, sam);
+        leave_out(&mut conn, &id, sam, &e.revision, ME, &none).unwrap();
+        add_recipients(&conn, &id, &[rec("sam@acme.example", "Sam", "Acme")], "mcp").unwrap();
+        assert_eq!(detail(&conn, &id).summary.counts.eligible, 1);
+    }
+
+    #[test]
+    fn an_opened_email_shows_how_it_ends() {
+        let mut conn = setup_db();
+        let (id, sam, _) = approved(&mut conn);
+        let ends = |c: &Connection| see(c, &id, sam).ending;
+        let address = get_postal_address(&conn).unwrap().unwrap();
+        assert!(ends(&conn).contains("no thanks") && ends(&conn).ends_with(&address));
+        set_campaign_show_postal_address(&mut conn, &id, false, ME).unwrap();
+        assert!(ends(&conn).contains("no thanks") && !ends(&conn).contains(&address));
+        let last = ends(&conn);
+        assert!(next(&mut conn).unwrap().rendered_body_plain.ends_with(&last), "exactly what is sent");
     }
 
     #[test]
@@ -1193,7 +1340,7 @@ mod tests {
         let e = open(&conn, &id, sam, &yes).unwrap();
         assert!(e.blocked.as_deref().unwrap().starts_with("Newer wording"));
         refused(save(&mut conn, &typed(&e, &[("first_name", "X")]), ME, &yes), "Newer wording");
-        refused(suggest(&mut conn, &id, "sam@acme.example", &map(&[("first_name", "X")]), "mcp", &yes), "Newer wording");
+        refused(suggest(&mut conn, &id, "sam@acme.example", &map(&[("first_name", "X")]), None, "mcp", &yes), "Newer wording");
     }
 
     #[test]

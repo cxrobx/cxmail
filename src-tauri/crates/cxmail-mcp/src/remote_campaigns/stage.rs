@@ -196,15 +196,28 @@ pub fn discard_edit(
     edits::discard(conn, id, rid, revision, surface, &|c| waiting_in(c, &dir, id))
 }
 
+/// They get nothing from this campaign. HUMAN-ONLY.
+pub fn leave_out(
+    conn: &mut rusqlite::Connection,
+    id: &str,
+    rid: i64,
+    revision: &str,
+    surface: &str,
+) -> Result<Editor, AppError> {
+    let dir = directory()?;
+    edits::leave_out(conn, id, rid, revision, surface, &|c| waiting_in(c, &dir, id))
+}
+
 /// An agent's edit: made at once in a draft, a suggestion once a person approved.
 pub fn suggest_edit(
     conn: &mut rusqlite::Connection,
     id: &str,
     address: &str,
     changes: &std::collections::BTreeMap<String, String>,
+    reason: Option<&str>,
 ) -> Result<Editor, AppError> {
     let dir = directory()?;
-    edits::suggest(conn, id, address, changes, "mcp", &|c| waiting_in(c, &dir, id))
+    edits::suggest(conn, id, address, changes, reason, "mcp", &|c| waiting_in(c, &dir, id))
 }
 
 /// Send one held email anyway, from the Mac app or the phone. HUMAN-ONLY.
@@ -574,15 +587,15 @@ with sqlite3.connect(db) as c:
         std::fs::write(&file, "{not json").unwrap();
         let editor = edits::open(&conn, id, 7, &newer).unwrap();
         assert!(editor.blocked.unwrap().starts_with("Newer wording is waiting"));
-        let err = edits::suggest(&mut conn, id, "alex@studio.example", &change("Tea?"), "mcp", &newer);
+        let err = edits::suggest(&mut conn, id, "alex@studio.example", &change("Tea?"), None, "mcp", &newer);
         assert!(err.unwrap_err().to_string().contains("Newer wording is waiting"));
         std::fs::remove_file(&file).unwrap();
-        edits::suggest(&mut conn, id, "alex@studio.example", &change("Tea?"), "mcp", &newer).unwrap();
+        edits::suggest(&mut conn, id, "alex@studio.example", &change("Tea?"), None, "mcp", &newer).unwrap();
         assert_eq!(subjects(), [(false, "Tea?".to_string())], "a draft is edited at once");
 
         // Approved: the check reads the suggestion too, before a person decides.
         conn.execute("UPDATE campaign_recipients SET approved_at=datetime('now')", []).unwrap();
-        edits::suggest(&mut conn, id, "alex@studio.example", &change("Coffee?"), "mcp", &newer).unwrap();
+        edits::suggest(&mut conn, id, "alex@studio.example", &change("Coffee?"), None, "mcp", &newer).unwrap();
         assert_eq!(subjects(), [(false, "Tea?".to_string()), (true, "Coffee?".to_string())]);
         let mail = emails_from(&path, &dir.0, id).unwrap();
         assert_eq!(mail[1].slots.as_ref().unwrap()["line"], "Coffee?");

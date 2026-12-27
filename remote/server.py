@@ -2865,13 +2865,16 @@ class Handler(BaseHTTPRequestHandler):
                 except SendError as e:
                     return self._campaign_error(e)
                 return self._send(200, dict(out, ok=True))
-            if url.path in ("/api/campaigns/edit-email", "/api/campaigns/discard-edit"):
-                # A person changes one email, or drops the change suggested for it. On an
+            if url.path in ("/api/campaigns/edit-email", "/api/campaigns/discard-edit", "/api/campaigns/leave-out"):
+                # A person changes one email, drops the change suggested for it, or leaves that
+                # person out. On an
                 # approved campaign that approves the new words, so both are bound to what
                 # was on screen; the helper refuses when the email changed since.
                 if DEV:
                     return self._err(403, "Campaign changes require authenticated Remote.")
-                edit = url.path.endswith("/edit-email")
+                flag = {"edit-email": "--edit", "discard-edit": "--discard-edit",
+                        "leave-out": "--leave-out"}[url.path.rsplit("/", 1)[1]]
+                edit = flag == "--edit"
                 body = {"campaign_id": self._campaign_id(data.get("campaign_id")),
                         "recipient_id": self._recipient_id(data.get("recipient_id")),
                         "revision": self._sha256_hex(data.get("revision"), "revision")}
@@ -2883,7 +2886,7 @@ class Handler(BaseHTTPRequestHandler):
                         raise ValueError("parts must be the text of one email")
                     body["parts"] = parts
                 try:
-                    out = run_send_bin("campaign-approve", "--edit" if edit else "--discard-edit", payload=body)
+                    out = run_send_bin("campaign-approve", flag, payload=body)
                 except SendError as e:
                     return self._edit_error(e)
                 unread = (out.get("check") or {}).get("state") == "unchecked"
