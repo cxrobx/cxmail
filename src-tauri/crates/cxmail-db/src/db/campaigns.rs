@@ -1399,6 +1399,8 @@ pub fn add_recipients(
 /// Always allowed (safe direction). In `draft`, deletes the rows; in non-draft,
 /// marks eligible rows `excluded` (`exclude_reason = 'removed'`) so already-approved
 /// rows keep the list fingerprint intact for the remaining recipients.
+/// Someone already left out stays on record: deleting that row would let the same
+/// address be added again, after a person was told they get nothing.
 pub fn remove_recipients(
     conn: &Connection,
     campaign_id: &str,
@@ -1423,7 +1425,8 @@ pub fn remove_recipients(
         }
         let changed = if status == "draft" {
             tx.execute(
-                "DELETE FROM campaign_recipients WHERE campaign_id = ?1 AND email = ?2",
+                "DELETE FROM campaign_recipients WHERE campaign_id = ?1 AND email = ?2
+                   AND NOT (status = 'excluded' AND coalesce(exclude_reason, '') = 'removed')",
                 params![campaign_id, norm],
             )?
         } else {
@@ -1431,7 +1434,8 @@ pub fn remove_recipients(
             // if already approved, mark it excluded so the remaining approved list hash stays valid.
             let del_unapproved = tx.execute(
                 "DELETE FROM campaign_recipients
-                 WHERE campaign_id = ?1 AND email = ?2 AND approved_at IS NULL",
+                 WHERE campaign_id = ?1 AND email = ?2 AND approved_at IS NULL
+                   AND NOT (status = 'excluded' AND coalesce(exclude_reason, '') = 'removed')",
                 params![campaign_id, norm],
             )?;
             let mark_approved = tx.execute(
@@ -2726,6 +2730,9 @@ pub fn get_campaign_detail(
     conn: &Connection,
     campaign_id: &str,
 ) -> Result<Option<CampaignDetail>, AppError> {
+    // One snapshot: the fingerprints a screen approves with must belong to the words
+    // and people it lists, even if an agent edits the draft while this reads.
+    let _snapshot = if conn.is_autocommit() { Some(conn.unchecked_transaction()?) } else { None };
     let Some(mut summary) = get_campaign_summary(conn, campaign_id)? else {
         return Ok(None);
     };

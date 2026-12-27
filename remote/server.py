@@ -2839,6 +2839,9 @@ class Handler(BaseHTTPRequestHandler):
                         return self._send(409, changed)
                 return self._err(502, "Outcome unknown. Check Campaigns before proceeding.")
             if url.path in ("/api/campaigns/approve", "/api/campaigns/resume"):
+                if DEV:
+                    # No sign-in here, so nobody can show that a person asked.
+                    return self._err(403, "Campaign changes require authenticated Remote.")
                 cid = self._campaign_id(data.get("campaign_id"))
                 steps_sha = self._sha256_hex(data.get("steps_sha256"), "steps_sha256")
                 list_sha = self._sha256_hex(data.get("list_sha256"), "list_sha256")
@@ -2957,6 +2960,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, dict(out, ok=True))
             if url.path == "/api/campaigns/mailing-address":
                 # Print or hide the postal address line in this campaign's emails.
+                if DEV:
+                    return self._err(403, "Campaign changes require authenticated Remote.")
                 cid = self._campaign_id(data.get("campaign_id"))
                 show = data.get("show")
                 if not isinstance(show, bool):

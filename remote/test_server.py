@@ -2456,6 +2456,12 @@ echo '{"found":true,"timed_out":false,"checked":1,"total":2,"unreachable":[]}'
             logged = f.read()
         self.assertIn("remote campaign-postal-address camp-1 hide", logged)
         self.assertIn("remote campaign-postal-address camp-1 show", logged)
+        # A development server has no sign-in, so it can't do what only a person may.
+        prints = {"campaign_id": "camp-1", "steps_sha256": STEPS_SHA, "list_sha256": LIST_SHA}
+        with patch.object(server, "DEV", True), patch.object(server, "run_send_bin") as helper:
+            for path, sent in ((url, body), ("/api/campaigns/approve", prints), ("/api/campaigns/resume", prints)):
+                self.assertEqual(self.req(path, sent, login=None)[0], 403, path)
+            helper.assert_not_called()
 
     def test_campaign_start_date_sets_clears_and_maps_refusals(self):
         body = {"campaign_id": "camp-1", "start_date": "2026-12-14"}

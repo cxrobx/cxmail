@@ -1094,6 +1094,64 @@ mod tests {
         leave_out(&mut conn, &id, sam, &e.revision, ME, &none).unwrap();
         add_recipients(&conn, &id, &[rec("sam@acme.example", "Sam", "Acme")], "mcp").unwrap();
         assert_eq!(detail(&conn, &id).summary.counts.eligible, 1);
+        // Not by removing the record first, in a draft or in an approved campaign that grew.
+        let sam_again = [rec("sam@acme.example", "Sam", "Acme")];
+        remove_recipients(&conn, &id, &["sam@acme.example".into()], "mcp").unwrap();
+        add_recipients(&conn, &id, &sam_again, "mcp").unwrap();
+        assert_eq!(detail(&conn, &id).summary.counts.eligible, 1);
+
+        let mut conn = setup_db();
+        let (id, ..) = approved(&mut conn);
+        add_recipients(&conn, &id, &[rec("lee@new.example", "Lee", "New")], "mcp").unwrap();
+        let lee = recipient(&conn, &id, "lee@new.example").unwrap();
+        let e = see(&conn, &id, lee);
+        leave_out(&mut conn, &id, lee, &e.revision, ME, &none).unwrap();
+        remove_recipients(&conn, &id, &["lee@new.example".into()], "mcp").unwrap();
+        add_recipients(&conn, &id, &[rec("lee@new.example", "Lee", "New")], "mcp").unwrap();
+        assert_eq!(detail(&conn, &id).summary.counts.eligible, 2);
+    }
+
+    /// Another connection keeps rewriting one email while a screen loads the campaign. The
+    /// fingerprint it approves with must always be the one of the words it lists.
+    #[test]
+    fn a_campaign_loads_as_it_was_at_one_moment() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let dir = std::env::temp_dir().join(format!("cxmail-campaign-read-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("campaigns.db");
+        let seed = setup_db();
+        let (id, sam, _) = draft(&seed);
+        seed.execute("VACUUM INTO ?1", [file.to_str().unwrap()]).unwrap();
+        let conn = Connection::open(&file).unwrap();
+        conn.pragma_update(None, "journal_mode", "WAL").unwrap();
+        let write = |c: &Connection, name: &str| {
+            c.execute("UPDATE campaign_recipients SET slots_json=?2 WHERE id=?1",
+                      rusqlite::params![sam, format!(r#"{{"company":"Acme","first_name":"{name}"}}"#)]).unwrap();
+        };
+        let digests: BTreeMap<String, String> = ["Sam", "Eve"].into_iter().map(|name| {
+            write(&conn, name);
+            (name.to_string(), detail(&conn, &id).list_sha256)
+        }).collect();
+        let stop = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let other = Connection::open(&file).unwrap();
+                other.busy_timeout(std::time::Duration::from_secs(5)).unwrap();
+                while !stop.load(Ordering::Relaxed) {
+                    write(&other, "Eve");
+                    write(&other, "Sam");
+                }
+            });
+            let split = (0..1_500).find(|_| {
+                let d = detail(&conn, &id);
+                digests[&d.recipients[0].slots["first_name"]] != d.list_sha256
+            });
+            stop.store(true, Ordering::Relaxed);
+            assert_eq!(split, None, "words from one moment, fingerprint from another");
+        });
+        assert!(conn.is_autocommit(), "the read is closed again");
+        drop(conn);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
