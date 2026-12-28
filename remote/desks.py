@@ -70,7 +70,7 @@ AUTOMATIC = re.compile(
     r'\s*(?:re:\s*|fwd?:\s*)*(?:automatic reply|auto[- ]?reply|auto:|out of (?:the )?office|invitation:|updated invitation|'
     r'cancell?ed event|cancell?ed:|accepted:|declined:|tentative(?:ly accepted)?:|undeliverable|delivery status notification)'
     r'|.*\bout of office\b', re.I)
-NOTHING = re.compile(r'nothing needed\b', re.I)  # how a turn says that its email asks nothing of the user
+NOTHING = re.compile(r'nothing needed\b(?:\s*:\s*)?', re.I)  # how a turn says that its email asks nothing of the user
 FOR_YOU = re.compile(r'for you\s*:\s*', re.I)  # after first_line() has dropped the markdown
 
 
@@ -463,11 +463,15 @@ class Desks:
             return None
 
     def _run_for_alert(self, job):
-        ready = job['push_kind'] == 'ready'
+        ready, summary = job['push_kind'] == 'ready', job['summary'] or ''
+        nothing = NOTHING.match(summary) if ready and not (job['draft_uid'] or job['draft_id']) else None
+        if nothing and nothing.group().rstrip().endswith(':'):  # the title says it
+            rest = summary[nothing.end():]
+            summary = rest[:1].upper() + rest[1:] or summary
         return {'id': job['id'] if ready else job['id'] + '.asked', 'message_key': job['key'], 'account_id': job['account_id'],
                 'folder_name': job['folder_name'], 'uid': job['uid'], 'msg_id': job['msg_id'], 'from_name': job['from_name'],
                 'from_email': job['from_email'], 'subject': job['subject'], 'status': 'ready' if ready else 'needs_input',
-                'summary': job['summary'], 'question': None if ready else 'A question is waiting for you in the thread.',
+                'nothing_needed': bool(nothing), 'summary': summary, 'question': None if ready else 'A question is waiting for you in the thread.',
                 'session_url': self._link(job['t3_thread_id']),
                 'draft_folder': job['draft_folder'] if ready else None, 'draft_uid': job['draft_uid'] if ready else None,
                 'draft_id': job['draft_id'] if ready else None}

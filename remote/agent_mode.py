@@ -432,7 +432,7 @@ def agent_alert_payload(run):
         body = _preview(run.get('question') or run.get('summary') or 'Open CX Code to reply.', 480)
         category = 'CXMAIL_AGENT_INPUT'
     else:
-        title = _preview('Agent ready \u00b7 ' + sender, 160)
+        title = _preview(('Nothing needed' if run.get('nothing_needed') else 'Agent ready') + ' \u00b7 ' + sender, 160)
         body = _preview(run.get('summary') or 'The agent finished this email.', 480)
         category = 'CXMAIL_AGENT_READY'
     payload = {

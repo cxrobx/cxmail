@@ -531,7 +531,8 @@ class AfterSending(DeskBase):
         self.desks.tick()
         self.t3.finish('th-1', '**Nothing needed:** Dana says thanks.\n\nRecords updated.')
         self.later()
-        self.assertEqual(len(self.outcomes()), 1)
+        alert, = self.outcomes()
+        self.assertEqual((alert['aps']['alert']['title'], alert['aps']['alert']['body']), ('Nothing needed \u00b7 Dana', 'Dana says thanks.'))
         self.assertEqual((self.job()['summary'], self.t3.settled), ('Nothing needed: Dana says thanks.', ['th-1']))
         # The next one in that conversation reopens the thread. It closes again, because nothing was left open in it.
         self.mail(2, subject='Re: Course update')
@@ -559,6 +560,9 @@ class AfterSending(DeskBase):
         self.t3.finish('th-2', 'Dana: nothing needed from the shop, but one choice for you.')
         self.later()
         self.assertEqual((len(self.outcomes()), self.t3.settled), (2, []))
+        self.assertEqual([(p['aps']['alert']['title'], p['aps']['alert']['body']) for p in self.outcomes()], [
+            ('Agent ready \u00b7 Dana', 'Nothing needed: a draft is ready all the same.'),
+            ('Agent ready \u00b7 Dana', 'Dana: nothing needed from the shop, but one choice for you.')])
 
     def test_a_journal_from_before_threads_closed_themselves(self):
         self.finished()
