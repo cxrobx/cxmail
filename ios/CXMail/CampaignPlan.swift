@@ -92,7 +92,7 @@ struct CampaignChange: Decodable {
             p.maxGapSeconds != before.maxGapSeconds || p.approvalTtlDays != before.approvalTtlDays {
             fields.append("timing")
         }
-        if preview?.postalAddress != old.preview?.postalAddress { fields.append("postal footer") }
+        if preview?.postalAddress != old.preview?.postalAddress || preview?.showsAddress != old.preview?.showsAddress { fields.append("postal footer") }
         if fields.isEmpty { fields.append("campaign version") }
         return "Updated " + fields.formatted(.list(type: .and)) + ". Review these changes before approving."
     }

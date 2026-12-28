@@ -194,7 +194,7 @@ final class CampaignTests: XCTestCase {
 
     func testDeleteRoutesMatchTheirCampaign() {
         XCTAssertEqual(CampaignRoute.campaign("a").campaignID, "a")
-        XCTAssertEqual(CampaignRoute.review("a", .approve).campaignID, "a")
+        XCTAssertEqual(CampaignRoute.email("a", 3).campaignID, "a")
         XCTAssertNil(CampaignRoute.settings.campaignID)
     }
 
@@ -260,6 +260,14 @@ final class CampaignTests: XCTestCase {
         XCTAssertNil(p.fingerprints, "Never approve without both full digests")
     }
 
+    /// A mini from before the switch doesn't send it, and always prints the address.
+    func testMailingAddressReadsAsShownUnlessHidden() throws {
+        XCTAssertTrue(try decode(CampaignSummary.self, Self.summaryJSON).showsAddress)
+        let hidden = Self.summaryJSON.replacingOccurrences(of: #""name":"Open house""#, with: #""name":"Open house","show_postal_address":false"#)
+        XCTAssertFalse(try decode(CampaignSummary.self, hidden).showsAddress)
+        XCTAssertEqual(CampaignFormat.event("mailing_address_hidden"), "Mailing address hidden")
+    }
+
     func testSettingsAndMutationResultsDecode() throws {
         let s = try decode(CampaignSettings.self, #"{"postal_address":null,"accounts":[{"id":"a","email":"a@example.com","display_name":null,"campaign_sender":true}]}"#)
         XCTAssertEqual(s.statusLine, "1 sending account · postal address missing")
@@ -273,9 +281,9 @@ final class CampaignTests: XCTestCase {
     func testStandardCampaignDestinations() throws {
         var row = try decode(CampaignSummary.self, Self.summaryJSON)
         func path() throws -> [CampaignRoute] { try CampaignRoute.standardPath(id: row.id, in: [row]) }
-        XCTAssertEqual(try path(), [.campaign(row.id), .review(row.id, .resume)])
+        XCTAssertEqual(try path(), [.campaign(row.id)])
         row.status = "draft"
-        XCTAssertEqual(try path(), [.campaign(row.id), .review(row.id, .approve)])
+        XCTAssertEqual(try path(), [.campaign(row.id)])
         for status in ["approved", "sending", "completed", "stopped"] {
             row.status = status
             XCTAssertEqual(try path(), [.campaign(row.id)])
@@ -292,7 +300,7 @@ final class CampaignTests: XCTestCase {
         for reason in ["approval_expired", "fingerprint_mismatch"] {
             row.pauseReason = reason
             XCTAssertEqual(row.reviewMode, .approve, reason)
-            XCTAssertEqual(try CampaignRoute.standardPath(id: row.id, in: [row]), [.campaign(row.id), .review(row.id, .approve)])
+            XCTAssertEqual(try CampaignRoute.standardPath(id: row.id, in: [row]), [.campaign(row.id)])
         }
         // Paused by hand, and the approval ran out while it waited.
         row.pauseReason = "remote_pause"
@@ -301,6 +309,9 @@ final class CampaignTests: XCTestCase {
         XCTAssertEqual(row.reviewMode, .approve)
         row.status = "sending"
         XCTAssertNil(row.reviewMode, "Only a paused campaign has lapsed")
+        // Paused as a draft: the mini has no approval to resume.
+        row.status = "paused"; row.latestApproval = nil
+        XCTAssertEqual(row.reviewMode, .approve)
     }
 
     func testOnlyATapOnACampaignAlertOpensIt() {
@@ -317,7 +328,7 @@ final class CampaignTests: XCTestCase {
     func testDeepLinksAreStrict() {
         XCTAssertEqual(CampaignRoute.path(from: URL(string: "cxmail://campaigns")!), [])
         XCTAssertEqual(CampaignRoute.path(from: URL(string: "cxmail://campaigns/settings")!), [.settings])
-        XCTAssertEqual(CampaignRoute.path(from: URL(string: "cxmail://campaigns/c-1/approve")!), [.campaign("c-1"), .review("c-1", .approve)])
+        XCTAssertEqual(CampaignRoute.path(from: URL(string: "cxmail://campaigns/c-1/approve")!), [.campaign("c-1")])
         XCTAssertNil(CampaignRoute.path(from: URL(string: "cxmail://campaigns/c-1/launch")!))
         XCTAssertNil(CampaignRoute.path(from: URL(string: "cxmail://campaigns/a%20b")!))
         XCTAssertNil(CampaignRoute.path(from: URL(string: "https://campaigns/c-1")!))
@@ -365,5 +376,174 @@ final class CampaignTests: XCTestCase {
         preview.listSha256 = String(repeating: "0", count: 64)
         do { try await store.review(preview, mode: .approve); XCTFail("Stale fingerprints must be refused") }
         catch MailError.campaignChanged { }
+    }
+
+    // MARK: What the campaign screen says
+
+    private static let now = Date(timeIntervalSince1970: 1_798_300_000) // December 26, 2026
+    private func small(_ status: String, _ rest: String = "", pending: Int = 4, steps: Int = 1, counts: String = "", start: String? = "2027-01-05") throws -> CampaignSummary {
+        let day = start.map { #""start_date":"\#($0)","# } ?? ""
+        return try decode(CampaignSummary.self, """
+        {"id":"c-1","name":"Gallery","status":"\(status)",\(day)\(rest)"daily_cap":30,"window_start_hour":8,"step_count":\(steps),
+         "counts":{"eligible":\(pending),"pending":\(pending)\(counts)}}
+        """)
+    }
+    private func detail(_ summary: CampaignSummary, _ rest: String = "") throws -> CampaignDetail {
+        var made = try decode(CampaignDetail.self, """
+        {"summary":\(Self.summaryJSON),
+         "steps":[{"step_order":1,"subject_template":"For {{company}}","body_template":"Hi"}],
+         "recipients":[
+          {"id":1,"email":"a@one.example","slots":{"company":"Acme"},"status":"pending"},
+          {"id":2,"email":"b@one.example","slots":{"company":"Acme"},"status":"pending"},
+          {"id":3,"email":"c@two.example","slots":{"greeting_name":"there"},"status":"pending"},
+          {"id":4,"email":"d@two.example","slots":{"greeting_name":"Dee"},"status":"pending"},
+          {"id":5,"email":"e@out.example","slots":{"company":"Gone"},"status":"excluded","exclude_reason":"removed"},
+          {"id":6,"email":"f@bad.example","slots":{"company":"Bad"},"status":"excluded","exclude_reason":"suppressed_domain"}]\(rest)}
+        """)
+        made.summary = summary
+        return made
+    }
+
+    func testTheCardSaysWhatGoesOutAndWhen() throws {
+        func card(_ c: CampaignSummary, _ d: CampaignDetail? = nil, needs: Bool = false) -> CampaignHeadline { c.headline(d, needsYou: needs, now: Self.now) }
+        let day = CampaignFormat.longDay(try XCTUnwrap(CampaignFormat.startDay("2027-01-05")))
+        var c = card(try small("approved"))
+        XCTAssertEqual([c.state, c.big, c.note], ["Approved", "4 emails go out \(day)", "Starting at \(CampaignFormat.hour(8)). Nothing needs you."])
+        c = card(try small("approved", pending: 1))
+        XCTAssertEqual(c.big, "1 email goes out \(day)")
+        c = card(try small("approved", pending: 90, steps: 2))
+        XCTAssertEqual(c.big, "Emails to 90 people start \(day)", "More than one day's worth only starts then")
+        c = card(try small("approved", #""edits_waiting":1,"#), needs: true)
+        XCTAssertEqual([c.big, c.note], ["3 emails go out \(day)", "Starting at \(CampaignFormat.hour(8)). 1 more is on hold."])
+        c = card(try small("approved", #""edits_waiting":1,"#, pending: 1), needs: true)
+        XCTAssertEqual([c.big, c.note], ["Nothing can go out yet", "1 email is on hold."])
+        c = card(try small("draft"))
+        XCTAssertEqual([c.state, c.big], ["Waiting for your approval", "4 emails would start \(day)"])
+        XCTAssertEqual(card(try small("draft", start: nil)).big, "4 emails would start as soon as you approve")
+        XCTAssertEqual(card(try small("draft", start: "2026-12-01")).big, "4 emails would start as soon as you approve", "A day already gone holds nothing back")
+        XCTAssertEqual(card(try small("draft", pending: 0)).big, "Not ready to approve")
+        // January 9 is a Saturday, and this one sends on weekdays.
+        let monday = CampaignFormat.longDay(try XCTUnwrap(CampaignFormat.startDay("2027-01-11")))
+        let weekend = try small("approved", #""window_days":"1,2,3,4,5","scheduled":true,"#, start: "2027-01-09")
+        XCTAssertEqual(card(weekend).big, "4 emails go out \(monday)")
+        XCTAssertTrue(weekend.badge.title.hasSuffix("11"), weekend.badge.title)
+        XCTAssertEqual(try small("approved", #""window_days":"6,7","#, start: "2027-01-09").firstSendDay, CampaignFormat.startDay("2027-01-09"))
+        XCTAssertEqual(try small("approved", #""window_days":"","#, start: "2027-01-09").firstSendDay, CampaignFormat.startDay("2027-01-09"))
+        let checked = try detail(small("draft"), #","email_check":{"passed":3,"held":1,"unchecked":0,"allowed":0,"emails":[{"recipient_id":1,"email":"a@one.example","subject":"x","state":"held","content_sha256":"","reasons":[],"can_allow":true}]}"#)
+        XCTAssertEqual(card(checked.summary, checked).note, "3 passed the email check. 1 won’t send yet.")
+    }
+
+    func testTheCardSaysWhyNothingGoesOut() throws {
+        func card(_ status: String, _ rest: String = "", counts: String = "") throws -> CampaignHeadline {
+            try small(status, rest, counts: counts).headline(nil, needsYou: false, now: Self.now)
+        }
+        XCTAssertEqual(try card("paused", #""pause_reason":"approval_expired","#).state, "Your approval ran out")
+        XCTAssertEqual(try card("paused", #""pause_reason":"fingerprint_mismatch","#).big, "It changed after you approved it")
+        XCTAssertEqual(try card("approved", #""needs_reapproval":true,"reapproval_kind":"delta","#).big, "New people were added")
+        let bounced = try card("paused", #""pause_reason":"bounce_threshold","#, counts: #","bounced":3,"sends_sent":22"#)
+        XCTAssertEqual([bounced.big, bounced.note], ["Too many emails bounced", "3 of 22 came back. 4 people still to email."])
+        XCTAssertEqual(try card("paused", #""pause_reason":"remote_pause","#).note, "4 people still to email.")
+        XCTAssertEqual(try card("completed", counts: #","sends_sent":90,"replied":1"#).big, "90 sent, 1 reply")
+        XCTAssertEqual(try card("stopped", counts: #","sends_total":0"#).big, "Stopped before anything went out")
+    }
+
+    func testRowsNameThePersonAndWhoIsLeftOut() throws {
+        let d = try detail(small("draft"))
+        let rows = d.rows()
+        XCTAssertEqual(rows.map(\.name), ["Acme", "Acme", "c@two.example", "Dee", "Gone"], "“there” is nobody's name")
+        XCTAssertEqual(rows.map(\.line).prefix(2), ["a@one.example", "b@one.example"], "Two people at one place show their address")
+        XCTAssertEqual(rows.map(\.leftOut), [false, false, false, false, true])
+        XCTAssertEqual(d.rows(except: [1, 2]).map(\.id), [3, 4, 5])
+        XCTAssertEqual(d.skipped.map(\.reason), ["suppressed_domain"], "Left out by a person is not a skip")
+        var assigned = d; assigned.subjects = ["4": "Written for Dee"]
+        XCTAssertEqual(assigned.rows().first { $0.id == 4 }?.line, "Written for Dee")
+    }
+
+    func testNewPeopleAreMarkedAndComeFirst() throws {
+        var d = try detail(small("approved", #""needs_reapproval":true,"reapproval_kind":"delta","#))
+        for i in 0..<3 { d.recipients?[i].approvedAt = "2026-12-20 10:00:00" }
+        XCTAssertEqual(d.newPeople.map(\.id), [4], "Nobody left out or skipped counts as new")
+        XCTAssertEqual(d.rows().map(\.id), [4, 1, 2, 3, 5])
+        XCTAssertEqual(d.rows().map(\.status), ["New", nil, nil, nil, nil])
+        d.summary.reapprovalKind = "full"
+        XCTAssertTrue(d.newPeople.isEmpty, "Everything needs approving, so nobody stands out")
+    }
+
+    func testOnlyAPreviewOfTheListedEmailsCanBeApproved() throws {
+        let a = String(repeating: "a", count: 64), b = String(repeating: "b", count: 64)
+        var d = try detail(small("draft"))
+        d.stepsSha256 = a; d.listSha256 = b
+        let preview = CampaignPreview(campaignId: "c-1", stepsSha256: a, listSha256: b)
+        XCTAssertTrue(preview.covers(d))
+        XCTAssertFalse(preview.covers(nil))
+        XCTAssertFalse(CampaignPreview(campaignId: "c-2", stepsSha256: a, listSha256: b).covers(d))
+        XCTAssertFalse(CampaignPreview(campaignId: "c-1", stepsSha256: a, listSha256: a).covers(d))
+        d.stepsSha256 = b
+        XCTAssertFalse(preview.covers(d), "The words changed since")
+        d.stepsSha256 = nil; d.listSha256 = nil
+        XCTAssertFalse(CampaignPreview(campaignId: "c-1").covers(d), "Two missing codes are not a match")
+    }
+
+    func testWhatNeedsYouAsksOncePerPerson() throws {
+        let d = try detail(small("approved"), #"""
+        ,"edits":[{"recipient_id":2,"email":"b@one.example","subject":"","created_at":"x","reason":"It was too long.","stale":false,"check":null},
+                  {"recipient_id":3,"email":"c@two.example","subject":"","created_at":"y","stale":true,"check":null}],
+         "email_check":{"passed":2,"held":2,"unchecked":0,"allowed":0,"emails":[
+          {"recipient_id":2,"email":"b@one.example","subject":"","state":"held","content_sha256":"","reasons":["it is long"],"can_allow":true},
+          {"recipient_id":4,"email":"d@two.example","subject":"","state":"held","content_sha256":"","reasons":["it is long"],"can_allow":true}]}
+        """#)
+        let needs = d.needs { _ in false }
+        XCTAssertEqual(needs.map(\.id), [2, 3, 4])
+        XCTAssertEqual(needs.map(\.kind), [.suggestion, .stale, .held])
+        XCTAssertEqual(needs[0].why, "It was too long.")
+        XCTAssertEqual(needs[2].why, "Held by the email check. It is long.")
+        XCTAssertEqual(d.onHold, 3)
+        XCTAssertEqual(d.needs { $0.recipientId == 2 }[0].kind, .turnedDown)
+        var over = d; over.summary.status = "stopped"
+        XCTAssertTrue(over.needs { _ in false }.isEmpty, "Nothing to decide once it is over")
+    }
+
+    func testOnlyNewWordsAreMarked() {
+        let marks = CampaignWords.marked("We open next Thursday.\n\nCome by", since: "We open soon.\n\nCome by")
+        XCTAssertEqual(marks.map(\.text).joined(), "We open next Thursday.\n\nCome by", "Nothing is lost")
+        XCTAssertEqual(marks.filter(\.isNew).map(\.text), ["next Thursday."])
+        XCTAssertTrue(CampaignWords.marked("Same words", since: "Same words").allSatisfy { !$0.isNew })
+        XCTAssertTrue(CampaignWords.marked("", since: "Old").isEmpty)
+    }
+
+    func testThePhoneRemembersWhatWasReadAndTurnedDown() throws {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "campaign-memory-tests"))
+        defaults.removePersistentDomain(forName: "campaign-memory-tests")
+        defer { defaults.removePersistentDomain(forName: "campaign-memory-tests") }
+        let memory = CampaignMemory(defaults: defaults)
+        var row = try XCTUnwrap(try detail(small("draft")).recipients?.first)
+        memory.markRead(CampaignMemory.key("c-1", row))
+        memory.turnDown("c-1", 2, "monday")
+        let later = CampaignMemory(defaults: defaults)
+        XCTAssertTrue(later.read.contains(CampaignMemory.key("c-1", row)))
+        XCTAssertTrue(later.hasTurnedDown("c-1", 2, "monday"))
+        XCTAssertFalse(later.hasTurnedDown("c-1", 2, "tuesday"), "New wording is a new question")
+        row.slots?["company"] = "Acme Two"
+        XCTAssertFalse(later.read.contains(CampaignMemory.key("c-1", row)), "Changed since, so unread again")
+    }
+
+    func testLeavingSomeoneOutIsBoundToWhatWasOnScreen() async throws {
+        let store = CampaignsStore(api: APIClient(baseURL: nil, fixture: true))
+        Fixtures.addSmallCampaigns()
+        Fixtures.suggestedEdit = true
+        defer {
+            Fixtures.suggestedEdit = false; Fixtures.leftOut = ["cmp_gallery": [5]]
+            Fixtures.smallCampaigns.forEach { Fixtures.campaigns[$0] = nil }
+            Fixtures.campaignOrder.removeAll { Fixtures.smallCampaigns.contains($0) }
+        }
+        let shown = try await store.openEmail(.init(campaignID: "cmp_supper", recipientID: 2))
+        XCTAssertEqual(shown.suggestion?.reason, Fixtures.suggestionReason)
+        XCTAssertTrue(shown.ending?.contains("Bluebird") == true)
+        var old = shown; old.revision = String(repeating: "9", count: 64)
+        do { try await store.leaveOut(old); XCTFail("It changed since") } catch MailError.campaignChanged {}
+        XCTAssertNil(Fixtures.leftOut["cmp_supper"])
+        try await store.leaveOut(shown)
+        XCTAssertEqual(Fixtures.leftOut["cmp_supper"], [2])
+        XCTAssertEqual(store.details["cmp_supper"]?.rows().filter(\.leftOut).map(\.id), [2])
     }
 }

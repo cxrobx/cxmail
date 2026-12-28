@@ -89,6 +89,8 @@ struct CampaignSummary: Decodable, Hashable, Identifiable, CampaignLimits {
     var startDate: String?
     /// Approved but waiting for its start date. A label on the status, not a status.
     var scheduled: Bool?
+    /// Whether the emails print the postal address. An older mini doesn't say, and always prints it.
+    var showPostalAddress: Bool?
     /// Emails that wait for a person to decide on a suggested edit.
     var editsWaiting: Int?
 
@@ -101,8 +103,11 @@ struct CampaignSummary: Decodable, Hashable, Identifiable, CampaignLimits {
     /// A person may delete any campaign that never sent anything, unless it is mid-send.
     /// The mini re-checks this inside one transaction; this only decides what to offer.
     var canDelete: Bool { neverSent && status != "sending" }
+    var showsAddress: Bool { showPostalAddress ?? true }
     var isScheduled: Bool { scheduled == true && startDay != nil }
     var startDay: Date? { CampaignFormat.startDay(startDate) }
+    /// The first day anything can go out: the start date, or the next sending day after it.
+    var firstSendDay: Date? { startDay.map { CampaignFormat.sendDay(from: $0, days: windowDays) } }
     /// The date can move until anything is sent; the mini enforces the same rule.
     var canChangeStartDate: Bool { !isFinished && neverSent }
     /// Same rule as the PWA and the desktop sidebar badge.
@@ -123,9 +128,10 @@ struct CampaignSummary: Decodable, Hashable, Identifiable, CampaignLimits {
         return expiry <= .now
     }
     /// Approve when a draft, changed or lapsed; resume when an approved campaign was paused.
+    /// One paused before anybody approved it has nothing to resume.
     var reviewMode: CampaignReviewMode? {
         if status == "draft" || reapproval || approvalLapsed { return .approve }
-        if status == "paused" { return .resume }
+        if status == "paused" { return latestApproval == nil ? .approve : .resume }
         return nil
     }
     var section: CampaignSection {
@@ -140,7 +146,7 @@ struct CampaignSummary: Decodable, Hashable, Identifiable, CampaignLimits {
         if pausedByStopRule { return .init(title: "Paused by a stop rule", symbol: "exclamationmark.octagon.fill", tint: .red) }
         if reapproval { return .init(title: "Needs re-approval", symbol: "exclamationmark.circle.fill", tint: .orange) }
         if needsApproval { return .init(title: "Needs approval", symbol: "exclamationmark.circle.fill", tint: .orange) }
-        if isScheduled, let day = startDay {
+        if isScheduled, let day = firstSendDay {
             return .init(title: "Scheduled · \(day.formatted(.dateTime.month(.abbreviated).day()))", symbol: "calendar.badge.clock", tint: .accentColor)
         }
         switch status {
@@ -198,6 +204,7 @@ struct CampaignRecipient: Decodable, Hashable, Identifiable {
     var slots: [String: String]?
     var status: String?
     var excludeReason: String?
+    var approvedAt: String?
     var stepsSent: Int?
     var lastSentAt: String?
 }
@@ -271,6 +278,8 @@ struct CampaignEmailCheck: Decodable, Hashable {
 
 struct CampaignDetail: Decodable, Hashable {
     var edits: [CampaignSuggestedEdit]?
+    /// First subject by recipient id, when a plan wrote each email.
+    var subjects: [String: String]?
     var emailCheck: CampaignEmailCheck?
     var performance: CampaignPerformance?
     var summary: CampaignSummary
@@ -314,6 +323,7 @@ struct CampaignPreview: Decodable, Hashable, CampaignLimits {
     var senderDisplayName: String?
     var senderIsCampaignAccount: Bool?
     var postalAddress: String?
+    var showPostalAddress: Bool?
     var steps: [CampaignStep]?
     var samples: [RenderedSample]?
     var eligibleCount: Int?
@@ -337,11 +347,17 @@ struct CampaignPreview: Decodable, Hashable, CampaignLimits {
     var reapprovalKind: String?
     var blockers: [String]?
 
+    var showsAddress: Bool { showPostalAddress ?? true }
     /// Only a preview carrying both 64-hex fingerprints can be approved.
     var fingerprints: (steps: String, list: String)? {
         guard let s = stepsSha256, let l = listSha256,
               CampaignFormat.isDigest(s), CampaignFormat.isDigest(l) else { return nil }
         return (s, l)
+    }
+    /// It is about exactly the emails `detail` lists.
+    func covers(_ detail: CampaignDetail?) -> Bool {
+        guard let prints = fingerprints, let detail else { return false }
+        return campaignId == detail.summary.id && prints.steps == detail.stepsSha256 && prints.list == detail.listSha256
     }
     var stepTotal: Int { max(steps?.count ?? 0, samples?.first?.steps?.count ?? 0) }
 }
@@ -380,8 +396,17 @@ struct CampaignPostalAddress: Decodable, Hashable {
 /// stack and the wide split, so a layout change keeps the user's place.
 enum CampaignRoute: Hashable {
     case settings
+    /// The campaign: what goes out, who gets it, and its approval.
     case campaign(String)
-    case review(String, CampaignReviewMode)
+    /// One person's finished email (campaign id, recipient id).
+    case email(String, Int)
+    case people(String)
+    case details(String)
+    case template(String)
+    case activity(String)
+    case skipped(String)
+    /// Prepared wording waiting for approval, or the progress of a tested one.
+    case plan(String)
     /// One step's full message (campaign id, step order).
     case step(String, Int)
 
@@ -389,7 +414,8 @@ enum CampaignRoute: Hashable {
     var campaignID: String? {
         switch self {
         case .settings: nil
-        case .campaign(let id), .review(let id, _), .step(let id, _): id
+        case .campaign(let id), .email(let id, _), .step(let id, _), .people(let id), .details(let id),
+             .template(let id), .activity(let id), .skipped(let id), .plan(let id): id
         }
     }
 
@@ -398,15 +424,11 @@ enum CampaignRoute: Hashable {
             throw MailError.server("This campaign is no longer available.")
         }
         guard summary.pauseReason != "experiment_review" else { throw MailError.noCampaignPlan }
-        var path: [CampaignRoute] = [.campaign(id)]
-        if let mode = summary.reviewMode, !summary.isFinished,
-           mode == .resume || summary.needsApproval || summary.approvalLapsed {
-            path.append(.review(id, mode))
-        }
-        return path
+        return [.campaign(id)]
     }
 
-    /// `cxmail://campaigns[/settings | /<id>[/approve | /resume]]`
+    /// `cxmail://campaigns[/settings | /<id>[/approve | /resume]]`. Approving and
+    /// resuming happen on the campaign's own screen, so those open it too.
     static func path(from url: URL) -> [CampaignRoute]? {
         guard url.scheme == "cxmail", url.host == "campaigns" else { return nil }
         let parts = url.pathComponents.filter { $0 != "/" }
@@ -416,7 +438,7 @@ enum CampaignRoute: Hashable {
         if first == "settings" { return parts.count == 1 ? [.settings] : nil }
         guard first.range(of: #"^[A-Za-z0-9_-]{1,128}$"#, options: .regularExpression) != nil else { return nil }
         if parts.count == 1 { return [.campaign(first)] }
-        if parts.count == 2, let mode = CampaignReviewMode(rawValue: parts[1]) { return [.campaign(first), .review(first, mode)] }
+        if parts.count == 2, CampaignReviewMode(rawValue: parts[1]) != nil { return [.campaign(first)] }
         return nil
     }
 }
@@ -455,6 +477,13 @@ enum CampaignFormat {
         let parts = value.split(separator: "-").compactMap { Int($0) }
         guard parts.count == 3 else { return nil }
         return Calendar.current.date(from: DateComponents(year: parts[0], month: parts[1], day: parts[2]))
+    }
+    /// `day`, or the next one after it that `days` (ISO weekday numbers) sends on.
+    static func sendDay(from day: Date, days: String?) -> Date {
+        let sends = Set((days ?? "").split(separator: ",").compactMap { Int($0.trimmingCharacters(in: .whitespaces)) })
+        return (0..<7).lazy.compactMap { Calendar.current.date(byAdding: .day, value: $0, to: day) }
+            // Calendar counts from Sunday = 1.
+            .first { sends.contains((Calendar.current.component(.weekday, from: $0) + 5) % 7 + 1) } ?? day
     }
     static func startDayString(_ date: Date) -> String {
         let c = Calendar.current.dateComponents([.year, .month, .day], from: date)
@@ -506,6 +535,11 @@ enum CampaignFormat {
         case "campaign_approved": "Approved"
         case "campaign_delta_approved": "New recipients approved"
         case "campaign_resumed": "Resumed"
+        case "recipients_removed": "Left out of this campaign"
+        case "recipients_added": "People added"
+        case "campaign_start_date_changed": "Start date changed"
+        case "mailing_address_shown": "Mailing address shown"
+        case "mailing_address_hidden": "Mailing address hidden"
         case "email_edited": "One email edited"
         case "email_edit_suggested": "Edit suggested to one email"
         case "email_edit_discarded": "Suggested edit discarded"

@@ -3,7 +3,6 @@ import XCTest
 /// Campaigns run against in-process fiction-only fixtures. Nothing reaches a mini.
 final class CampaignsUITests: XCTestCase {
     var app: XCUIApplication!
-    let stepsDigest = String(repeating: "3f", count: 32)
     override func setUpWithError() throws { continueAfterFailure = false; try closeDuo() }
     func launch(_ extra: [String] = []) {
         app = XCUIApplication()
@@ -34,59 +33,85 @@ final class CampaignsUITests: XCTestCase {
         XCTAssertTrue(button.appears(within: 5)); button.tap()
         XCTAssertTrue(app.navigationBars["Campaigns"].appears(within: 5), "Back on the list")
     }
+    func enabled(_ element: XCUIElement, _ why: String = "", file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertTrue(element.appears(within: 10), file: file, line: line)
+        let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true"), object: element)
+        XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 10), .completed, why, file: file, line: line)
+    }
+    func reads(_ identifier: String, _ text: String, file: StaticString = #filePath, line: UInt = #line) {
+        let element = app.staticTexts[identifier].firstMatch
+        _ = element.appears(within: 10)
+        let done = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label CONTAINS %@", text), object: element)
+        XCTAssertEqual(XCTWaiter.wait(for: [done], timeout: 10), .completed, element.exists ? element.label : "missing", file: file, line: line)
+    }
+    func pop() {
+        let button = app.buttons["BackButton"]
+        XCTAssertTrue(button.appears(within: 5)); button.tap()
+    }
     func confirm(_ identifier: String) {
         let button = app.buttons.matching(identifier: identifier).firstMatch
         XCTAssertTrue(button.appears(within: 5)); button.tap()
     }
 
-    func testOpenFromMailboxReviewSamplesAndApprove() {
-        launch()
-        let entry = app.buttons["campaigns"]
-        XCTAssertTrue(entry.appears(within: 10) || app.buttons["showInbox"].exists)
+    func testReadEveryEmailThenApprove() {
+        launch(["--small-campaigns"])
         openCampaigns()
         XCTAssertFalse(app.buttons["openChat"].exists, "Mailbox actions must not leak through the Campaigns sheet")
         XCTAssertFalse(app.buttons["compose"].exists)
         XCTAssertTrue(app.staticTexts["Needs review"].exists)
-        XCTAssertTrue(app.staticTexts["1 sending account · postal address set"].exists)
         capture("Campaigns list")
-        app.buttons["campaign-cmp_open_house"].tap()
-        let review = app.buttons["reviewCampaign"]
-        XCTAssertTrue(review.appears(within: 10))
-        XCTAssertTrue(app.staticTexts["Needs approval"].exists)
-        capture("Campaign detail needing approval")
-        review.tap()
+        app.buttons["campaign-cmp_gallery"].tap()
+        reads("campaignStatus", "Waiting for your approval")
+        reads("campaignHeadline", "4 emails would start")
+        reads("campaignNote", "All 4 passed the email check.")
         let approve = app.buttons["approveCampaign"]
-        XCTAssertTrue(approve.appears(within: 10))
-        let enabled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true"), object: approve)
-        XCTAssertEqual(XCTWaiter.wait(for: [enabled], timeout: 10), .completed, "A blocker-free preview can be approved")
-        XCTAssertFalse(app.staticTexts.matching(identifier: "campaignBlocker").firstMatch.exists)
-        capture("Approval summary")
-        reveal(app.staticTexts["A quick invitation for Northwind Studio"])
-        let recipient = NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", "avery@northwind.example", "avery@northwind.example")
-        XCTAssertGreaterThan(app.descendants(matching: .any).matching(recipient).count, 0, "Samples name their recipient")
-        capture("Rendered sample")
-        let fingerprint = app.staticTexts["fingerprint-steps"]
-        reveal(fingerprint)
-        XCTAssertEqual(fingerprint.label, stepsDigest, "The exact bound digest is shown")
-        reveal(app.staticTexts["fingerprint-list"])
-        capture("Approval fingerprints")
+        enabled(approve, "Nothing stands in the way of approving")
+        XCTAssertEqual(approve.label, "Approve 4 emails")
+        XCTAssertGreaterThanOrEqual(approve.frame.height, 43.99)
+        capture("Draft campaign")
+
+        // Each email, finished, one after the other.
+        reveal(app.buttons["campaignEmail-1"]); app.buttons["campaignEmail-1"].tap()
+        reads("campaignTitle", "Northwind Studio")
+        XCTAssertTrue(app.staticTexts["avery@northwind.example"].exists, "The address it goes to")
+        reads("emailSubject-1", "A quick invitation for Northwind Studio")
+        reads("emailEnding-1", "100 Example Avenue")
+        reads("emailPosition", "Email 1 of 4")
+        capture("Reading one email")
+        for person in 2...4 { app.buttons["nextEmail"].tap(); reads("emailPosition", "Email \(person) of 4") }
+        XCTAssertFalse(app.buttons["nextEmail"].exists)
+        app.buttons["doneReading"].tap()
+        XCTAssertTrue(approve.appears(within: 5), "Done goes back to the campaign, not to the email before")
+        reveal(app.buttons["campaignEmail-4"])
+        XCTAssertTrue(app.buttons["campaignEmail-4"].label.contains("Read"), app.buttons["campaignEmail-4"].label)
+        reveal(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "Left out")).firstMatch)
+        capture("Draft campaign after reading")
+
         approve.tap()
-        XCTAssertTrue(app.staticTexts["Approve and start sending?"].appears(within: 5))
-        capture("Approval confirmation")
-        confirm("confirmApproveCampaign")
-        let status = app.staticTexts["Approved"]
-        XCTAssertTrue(status.appears(within: 10), "Approval returns to the refreshed detail")
-        XCTAssertFalse(app.buttons["reviewCampaign"].exists, "An approved campaign has nothing left to approve")
-        capture("Approved campaign detail")
+        XCTAssertTrue(app.staticTexts["Approve 4 emails?"].appears(within: 5))
+        XCTAssertTrue(app.staticTexts["They go to Northwind Studio, Harbor & Pine, Lumen Works, and Fieldnote."].exists)
+        capture("Approval question")
+        app.buttons["cancelApproveCampaign"].tap()
+        XCTAssertTrue(app.staticTexts["approveQuestion"].waitForNonExistence(timeout: 5))
+        reads("campaignStatus", "Waiting for your approval")
+        approve.tap(); confirm("confirmApproveCampaign")
+        reads("campaignStatus", "Approved")
+        reads("campaignHeadline", "4 emails go out")
+        reads("campaignNote", "Nothing needs you.")
+        XCTAssertTrue(approve.waitForNonExistence(timeout: 5), "Nothing left to approve")
+        capture("Approved campaign")
     }
 
     func testStartDateHoldsAnApprovedCampaignUntilCleared() {
         launch()
         openCampaigns()
         app.buttons["campaign-cmp_open_house"].tap()
+        reads("campaignHeadline", "as soon as you approve")
+        reveal(app.buttons["campaignDetails"]); app.buttons["campaignDetails"].tap()
         let row = app.buttons["campaignStartDate"]
         reveal(row)
         XCTAssertTrue(row.label.contains("As soon as approved"), row.label)
+        capture("Campaign details")
         row.tap()
         XCTAssertTrue(app.datePickers["campaignStartDatePicker"].appears(within: 5))
         capture("Start date picker")
@@ -95,89 +120,202 @@ final class CampaignsUITests: XCTestCase {
         save.tap()
 
         let tomorrow = Calendar.current.date(byAdding: .day, value: 1, to: Calendar.current.startOfDay(for: .now))!
-        let dayText = tomorrow.formatted(.dateTime.weekday(.abbreviated).month(.abbreviated).day())
-        let planned = NSPredicate(format: "label CONTAINS %@", dayText)
+        // The date itself, and the first weekday it can send on.
+        var opens = tomorrow
+        while Calendar.current.isDateInWeekend(opens) { opens = Calendar.current.date(byAdding: .day, value: 1, to: opens)! }
+        let day = tomorrow.formatted(.dateTime.weekday(.wide).month(.wide).day())
+        let sends = opens.formatted(.dateTime.weekday(.wide).month(.wide).day())
+        let planned = NSPredicate(format: "label CONTAINS %@", day)
         XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: planned, object: row)], timeout: 10), .completed,
                        "The row shows the saved day")
-        capture("Draft with a start date")
+        pop()
+        reads("campaignHeadline", sends)
 
         // The list row names the planned day while the draft still needs approval.
         back()
         let listRow = app.buttons["campaign-cmp_open_house"]
-        let listDay = tomorrow.formatted(.dateTime.month(.abbreviated).day())
-        let startsInList = NSPredicate(format: "label CONTAINS %@", "Starts \(listDay)")
+        let shortDay = opens.formatted(.dateTime.month(.abbreviated).day())
+        let startsInList = NSPredicate(format: "label CONTAINS %@", "Starts \(shortDay)")
         XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: startsInList, object: listRow)], timeout: 10), .completed,
                        "The list row shows the start date: \(listRow.label)")
         capture("List row with a start date")
         listRow.tap()
 
-        let review = app.buttons["reviewCampaign"]
-        reveal(review); review.tap()
-        let starts = app.descendants(matching: .any)["reviewStartDate"]
-        XCTAssertTrue(starts.appears(within: 10))
-        XCTAssertTrue(app.staticTexts.containing(planned).firstMatch.exists, "The approval screen names the start date")
         let approve = app.buttons["approveCampaign"]
-        let enabled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true"), object: approve)
-        XCTAssertEqual(XCTWaiter.wait(for: [enabled], timeout: 10), .completed)
-        approve.tap(); confirm("confirmApproveCampaign")
+        enabled(approve)
+        XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "Nothing sends before \(sends)")).firstMatch.exists)
+        approve.tap()
+        XCTAssertTrue(app.staticTexts["approveQuestion"].appears(within: 5))
+        XCTAssertGreaterThan(app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", sends)).count, 0,
+                             "The question names the day it starts")
+        capture("Approval question with follow-ups")
+        confirm("confirmApproveCampaign")
+        reads("campaignStatus", "Approved")
+        reads("campaignHeadline", sends)
 
-        let shortDay = tomorrow.formatted(.dateTime.month(.abbreviated).day())
-        let status = app.staticTexts["Scheduled · \(shortDay)"]
-        XCTAssertTrue(status.appears(within: 10), "Approved with a future start reads as Scheduled")
-        capture("Scheduled campaign")
-
+        reveal(app.buttons["campaignDetails"]); app.buttons["campaignDetails"].tap()
         reveal(row); row.tap()
         confirm("clearCampaignStartDate")
-        XCTAssertTrue(app.staticTexts["Approved"].appears(within: 10), "Clearing lets it send as soon as approved")
+        XCTAssertTrue(app.datePickers["campaignStartDatePicker"].waitForNonExistence(timeout: 10))
+        pop()
+        reads("campaignHeadline", "ready to go")
+    }
+
+    func testHidingTheMailingAddress() {
+        launch()
+        openCampaigns()
+        app.buttons["campaign-cmp_open_house"].tap()
+        reveal(app.buttons["campaignDetails"]); app.buttons["campaignDetails"].tap()
+        let row = app.switches["campaignMailingAddress"]
+        reveal(row)
+        XCTAssertEqual(row.value as? String, "1", "Shown unless someone hides it")
+        capture("Mailing address shown")
+        flip(row, to: "0")
+        XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "Your saved address isn’t deleted")).firstMatch.appears(within: 5))
+        capture("Mailing address hidden")
+
+        // A person's email reads as it will send.
+        pop()
+        reveal(app.buttons["campaignEmail-1"]); app.buttons["campaignEmail-1"].tap()
+        reads("emailEnding-1", "won’t hear from us again")
+        XCTAssertFalse(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "100 Example Avenue")).firstMatch.exists)
+        capture("An email without the address")
+    }
+
+    func testAFailedMailingAddressChangeGoesBack() {
+        launch(["--mailing-address-fails"])
+        openCampaigns()
+        app.buttons["campaign-cmp_open_house"].tap()
+        reveal(app.buttons["campaignDetails"]); app.buttons["campaignDetails"].tap()
+        let row = app.switches["campaignMailingAddress"]
+        reveal(row)
+        toggle(row)
+        XCTAssertTrue(app.descendants(matching: .any)["campaignActionError"].firstMatch.appears(within: 10))
+        reveal(row)
+        XCTAssertEqual(row.value as? String, "1")
+    }
+
+    /// A Form row's switch: tap the control itself, not the middle of the label.
+    private func toggle(_ row: XCUIElement) {
+        let control = row.switches.firstMatch
+        (control.exists ? control : row).tap()
+    }
+    private func flip(_ row: XCUIElement, to value: String) {
+        toggle(row)
+        let done = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", value), object: row)
+        XCTAssertEqual(XCTWaiter.wait(for: [done], timeout: 10), .completed)
     }
 
     func testHeldEmailSendsOnlyAfterConfirmation() {
         launch(["--email-check"])
         openCampaigns()
         app.buttons["campaign-cmp_open_house"].tap()
-        let counts = app.staticTexts["emailCheckCounts"]
-        reveal(counts)
-        XCTAssertEqual(counts.label, "38 passed · 2 held · 4 not checked yet")
-        XCTAssertTrue(app.staticTexts["Held emails don’t send. Emails not checked yet wait for the next check."].exists)
-        capture("Email check on a campaign")
-
-        // The approval screen shows the same thing, and releasing one there keeps you there.
-        let review = app.buttons["reviewCampaign"]
-        if !review.isOnScreen { app.window.swipeDown() }
-        review.tap()
-        XCTAssertTrue(app.buttons["approveCampaign"].appears(within: 10))
-        reveal(counts)
-        let send = app.buttons["sendAnyway-1"]
-        reveal(send)
-        XCTAssertGreaterThanOrEqual(send.frame.height, 43.99, "44 points, give or take rounding")
-        capture("Email check before approval")
+        reads("needWhy-1", "The subject is too long.")
+        capture("Held emails on a campaign")
+        let need = app.buttons["need-1"]
+        reveal(need)
+        XCTAssertGreaterThanOrEqual(need.frame.height, 43.99, "44 points, give or take rounding")
+        need.tap()
+        let choose = app.buttons["chooseForEmail"]
+        XCTAssertTrue(choose.appears(within: 10))
+        choose.tap()
+        let send = app.buttons["sendAnyway"]
+        XCTAssertTrue(send.appears(within: 5))
+        capture("What should happen with a held email")
         send.tap()
         XCTAssertTrue(app.staticTexts["Send this email anyway?"].appears(within: 5))
+        XCTAssertTrue(app.staticTexts["choiceQuestion"].exists, "Nothing is decided before the confirmation")
         capture("Send anyway confirmation")
-        XCTAssertTrue(app.staticTexts["checkedEmailReason-1"].label.hasPrefix("The subject"), "Nothing changes before the confirmation")
         confirm("confirmSendAnyway")
-        let released = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label BEGINSWITH %@", "You chose to send this anyway."),
-                                                 object: app.staticTexts["checkedEmailReason-1"])
-        XCTAssertEqual(XCTWaiter.wait(for: [released], timeout: 10), .completed)
-        XCTAssertFalse(send.exists, "It is already released")
-        XCTAssertEqual(counts.label, "38 passed · 1 held · 4 not checked yet · 1 sending anyway")
-        XCTAssertTrue(app.buttons["approveCampaign"].exists, "The campaign itself still needs approval")
-        capture("Released email")
+        XCTAssertTrue(app.buttons["approveCampaign"].appears(within: 10), "Back on the campaign, which still needs its own approval")
+        XCTAssertTrue(need.waitForNonExistence(timeout: 10), "Decided, so it stops asking")
+        XCTAssertTrue(app.buttons["need-2"].exists, "The other one still waits")
+        reveal(app.buttons["campaignDetails"]); app.buttons["campaignDetails"].tap()
+        let counts = app.staticTexts["emailCheckCounts"]
+        reveal(counts)
+        XCTAssertTrue(counts.label.hasSuffix("38 passed · 1 held · 4 not checked yet · 1 sending anyway"), counts.label)
+        // Released once, so there is nothing left to release.
+        pop()
+        reveal(app.buttons["campaignEmail-1"]); app.buttons["campaignEmail-1"].tap()
+        reads("emailNote", "send this anyway")
+        XCTAssertFalse(app.buttons["chooseForEmail"].exists)
+    }
+
+    /// Backing out of the confirmation leaves the email held.
+    func testKeepHoldingChangesNothing() {
+        launch(["--email-check"])
+        openCampaigns()
+        app.buttons["campaign-cmp_open_house"].tap()
+        reveal(app.buttons["need-1"]); app.buttons["need-1"].tap()
+        XCTAssertTrue(app.buttons["chooseForEmail"].appears(within: 10)); app.buttons["chooseForEmail"].tap()
+        XCTAssertTrue(app.buttons["sendAnyway"].appears(within: 5)); app.buttons["sendAnyway"].tap()
+        let question = app.staticTexts["Send this email anyway?"]
+        XCTAssertTrue(question.appears(within: 5))
+        // As a popover it has no cancel button: a tap beside it closes it.
+        let keep = app.buttons["Keep holding"]
+        if keep.exists { keep.tap() } else { app.window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.96)).tap() }
+        XCTAssertTrue(question.waitForNonExistence(timeout: 5))
+        reveal(app.buttons["decideLater"]); app.buttons["decideLater"].tap()
+        reads("needWhy-1", "Held by the email check.")
+        reveal(app.buttons["campaignDetails"]); app.buttons["campaignDetails"].tap()
+        reveal(app.staticTexts["emailCheckCounts"])
+        XCTAssertTrue(app.staticTexts["emailCheckCounts"].label.hasSuffix("38 passed · 2 held · 4 not checked yet"), app.staticTexts["emailCheckCounts"].label)
+    }
+
+    /// Their first email is out, so a held follow-up can only be sent or left for later.
+    func testAHeldFollowUpCanBeReleased() {
+        launch(["--email-check"])
+        openCampaigns()
+        app.buttons["campaign-cmp_partners"].tap()
+        let need = app.buttons["need-2"]
+        reveal(need); need.tap()
+        XCTAssertTrue(app.buttons["chooseForEmail"].appears(within: 10))
+        XCTAssertFalse(app.buttons["editEmail"].exists)
+        capture("A held follow-up")
+        app.buttons["chooseForEmail"].tap()
+        XCTAssertTrue(app.buttons["sendAnyway"].appears(within: 5))
+        XCTAssertFalse(app.buttons["writeMyOwn"].exists); XCTAssertFalse(app.buttons["leaveOut"].exists)
+        capture("What should happen with a held follow-up")
+        app.buttons["sendAnyway"].tap(); confirm("confirmSendAnyway")
+        XCTAssertTrue(need.waitForNonExistence(timeout: 10))
+        reads("campaignStatus", "Sending")
+    }
+
+    func testNewPeopleAreNamedBeforeApproving() {
+        launch(["--small-campaigns", "--added-people"])
+        openCampaigns()
+        app.buttons["campaign-cmp_supper"].tap()
+        reads("campaignHeadline", "New people were added")
+        let approve = app.buttons["approveCampaign"]
+        enabled(approve)
+        XCTAssertEqual(approve.label, "Approve 2 new people")
+        reveal(app.buttons["campaignEmail-4"])
+        XCTAssertTrue(app.buttons["campaignEmail-4"].label.contains("New"), app.buttons["campaignEmail-4"].label)
+        XCTAssertFalse(app.buttons["campaignEmail-1"].label.contains("New"))
+        capture("New people on an approved campaign")
+        approve.tap()
+        XCTAssertTrue(app.staticTexts["It adds Fieldnote and Quill Press. Everyone you approved before stays approved."].appears(within: 5))
+        capture("Approving new people")
+        confirm("confirmApproveCampaign")
+        reads("campaignStatus", "Approved")
     }
 
     func testEditingOneHeldEmail() {
         launch(["--email-check"])
         openCampaigns()
         app.buttons["campaign-cmp_open_house"].tap()
-        let edit = app.buttons["editEmail-1"]
-        reveal(edit)
-        XCTAssertGreaterThanOrEqual(edit.frame.height, 43.99, "44 points, give or take rounding")
-        edit.tap()
+        let need = app.buttons["need-1"]
+        XCTAssertTrue(need.appears(within: 10))
+        reveal(need); need.tap()
+        XCTAssertTrue(app.buttons["chooseForEmail"].appears(within: 10))
+        app.buttons["chooseForEmail"].tap()
+        XCTAssertTrue(app.buttons["writeMyOwn"].appears(within: 5))
+        app.buttons["writeMyOwn"].tap()
         let subject = app.descendants(matching: .any)["emailPart-company"]
         XCTAssertTrue(subject.appears(within: 10))
         let save = app.buttons["saveCampaignEmail"]
         XCTAssertFalse(save.isEnabled, "Nothing changed yet")
-        capture("Edit one email")
+        capture("Your version")
         subject.enter(" and everyone who works there")
         XCTAssertTrue(save.isEnabled)
         // Leaving with typed text asks first.
@@ -194,66 +332,151 @@ final class CampaignsUITests: XCTestCase {
         XCTAssertTrue(stopped.appears(within: 10), "A held email stays open, with the reason")
         capture("Saved but held")
         app.buttons["closeCampaignEmail"].tap()
-        XCTAssertTrue(edit.appears(within: 10), "Back on the campaign, with nothing left to discard")
+        XCTAssertTrue(app.buttons["chooseForEmail"].appears(within: 10), "Back on their email, with nothing left to discard")
+        reads("emailSubject-1", "everyone who works there")
     }
 
-    func testSuggestedEditWaitsForADecision() {
-        launch(["--suggested-edit"])
+    func openNewWording() {
+        launch(["--small-campaigns", "--suggested-edit"])
         openCampaigns()
-        capture("Campaign with a suggested edit in the list")
-        app.buttons["campaign-cmp_open_house"].tap()
-        let row = app.buttons["suggestedEdit-2"]
-        reveal(row)
-        capture("Suggested edits on a campaign")
-        row.tap()
+        app.buttons["campaign-cmp_supper"].tap()
+        reads("campaignStatus", "Approved")
+        reads("campaignNote", "1 more is on hold.")
+        reads("needWhy-2", "The old opening was too long")
+        capture("Campaign with new wording waiting")
+        let need = app.buttons["need-2"]
+        reveal(need); need.tap()
+        XCTAssertTrue(app.buttons["useSuggestion"].appears(within: 10))
+    }
+    func testNewWordingWaitsForADecision() {
+        openNewWording()
+        reads("emailBody-1", "the letterpress will be running")
+        XCTAssertTrue(app.descendants(matching: .any)["whyItChanged"].firstMatch.exists)
+        capture("New wording for one email")
+        let old = app.buttons["showOldEmail"], bar = app.buttons["useSuggestion"]
+        reveal(old)
+        for _ in 0..<4 where old.frame.maxY > bar.frame.minY { app.window.swipeUp() }
+        XCTAssertLessThanOrEqual(old.frame.maxY, bar.frame.minY, "The last row scrolls clear of the buttons")
+        old.tap()
+        reads("emailBody-1", "an afternoon of short demos")
+        XCTAssertFalse(bar.exists, "Only the words on screen can be accepted")
+        XCTAssertFalse(app.buttons["refuseSuggestion"].exists)
+        capture("The old email")
+        app.buttons["showNewEmail"].tap()
+        reads("emailBody-1", "the letterpress will be running")
+
+        // Refusing it is a question with answers, and changing it starts from the new words.
+        app.buttons["refuseSuggestion"].tap()
+        XCTAssertTrue(app.staticTexts["What should happen with Harbor & Pine?"].appears(within: 5))
+        XCTAssertFalse(app.buttons["keepOldEmail"].exists, "The old one was held, so keeping it would send nothing")
+        capture("What should happen with them")
+        app.buttons["writeMyOwn"].tap()
+        let opening = app.descendants(matching: .any)["emailPart-opening"]
+        XCTAssertTrue(opening.appears(within: 10))
+        XCTAssertTrue((opening.value as? String ?? "").contains("letterpress"), "Starts from the new wording")
+        XCTAssertTrue(app.buttons["saveCampaignEmail"].isEnabled)
+        capture("Your version of new wording")
+        app.buttons["closeCampaignEmail"].tap()
         let use = app.buttons["useSuggestion"]
-        XCTAssertTrue(app.navigationBars["Suggested edit"].appears(within: 10))
-        capture("Suggested edit, now and suggested")
-        reveal(use)
-        XCTAssertTrue(app.buttons["changeSuggestion"].exists && app.buttons["discardSuggestion"].exists)
-        app.buttons["changeSuggestion"].tap()
-        let back = app.buttons["backToSuggestion"]
-        XCTAssertTrue(back.waitForExistence(timeout: 5), "Changing it is never a dead end")
-        capture("Changing a suggested edit")
-        back.tap()
-        XCTAssertTrue(use.waitForExistence(timeout: 5))
-        reveal(use)
+        XCTAssertTrue(use.appears(within: 10))
         use.tap()
-        XCTAssertTrue(app.navigationBars["Suggested edit"].waitForNonExistence(timeout: 10), "Decided, so the sheet closes")
-        XCTAssertTrue(row.waitForNonExistence(timeout: 10), "Nothing waits any more")
+        XCTAssertTrue(use.waitForNonExistence(timeout: 10))
+        reads("campaignHeadline", "5 emails go out")
+        reads("campaignNote", "Nothing needs you.")
+        XCTAssertFalse(app.buttons["need-2"].exists, "Nothing waits any more")
+    }
+    /// The largest regular text size, in the dark: every decision can still be reached.
+    func testDecisionsFitInDarkLargeText() {
+        let look = ["-fixtureAppearance", "dark", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryXXXL"]
+        launch(["--small-campaigns", "--suggested-edit", "--open-url", "cxmail://campaigns/cmp_supper"] + look)
+        reads("campaignStatus", "Approved")
+        capture("Large dark campaign")
+        let need = app.buttons["need-2"]
+        reveal(need); need.tap()
+        XCTAssertTrue(app.buttons["useSuggestion"].appears(within: 10))
+        capture("Large dark new wording")
+        app.buttons["refuseSuggestion"].tap()
+        XCTAssertTrue(app.staticTexts["choiceQuestion"].appears(within: 5))
+        capture("Large dark question")
+        reveal(app.buttons["backToEmail"]); app.buttons["backToEmail"].tap()
+        XCTAssertTrue(app.staticTexts["choiceQuestion"].waitForNonExistence(timeout: 5))
+        app.terminate()
+
+        launch(["--small-campaigns", "--open-url", "cxmail://campaigns/cmp_gallery"] + look)
+        let approve = app.buttons["approveCampaign"]
+        enabled(approve)
+        capture("Large dark draft")
+        reveal(app.buttons["campaignDetails"])
+        capture("Large dark draft, end of the list")
+        app.buttons["campaignDetails"].tap()
+        XCTAssertTrue(app.staticTexts["campaignTitle"].appears(within: 5))
+        capture("Large dark details")
+        pop()
+        approve.tap()
+        XCTAssertTrue(app.staticTexts["approveQuestion"].appears(within: 5))
+        capture("Large dark approval question")
+        reveal(app.buttons["cancelApproveCampaign"]); app.buttons["cancelApproveCampaign"].tap()
+        XCTAssertTrue(app.staticTexts["approveQuestion"].waitForNonExistence(timeout: 5))
+    }
+    func testDecidingLaterThenLeavingOneOut() {
+        openNewWording()
+        app.buttons["refuseSuggestion"].tap()
+        XCTAssertTrue(app.buttons["decideLater"].appears(within: 5))
+        app.buttons["decideLater"].tap()
+        reads("needWhy-2", "You turned down the new wording.")
+        capture("Turned down for now")
+        let need = app.buttons["need-2"]
+        reveal(need); need.tap()
+        XCTAssertTrue(app.buttons["refuseSuggestion"].appears(within: 10))
+        app.buttons["refuseSuggestion"].tap()
+        XCTAssertTrue(app.buttons["leaveOut"].appears(within: 5))
+        app.buttons["leaveOut"].tap()
+        XCTAssertTrue(app.staticTexts["Leave Harbor & Pine out?"].appears(within: 5))
+        capture("Leave out confirmation")
+        confirm("confirmLeaveOut")
+        XCTAssertTrue(need.waitForNonExistence(timeout: 10))
+        reads("campaignHeadline", "4 emails go out")
+        let out = app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "Left out. Gets nothing")).firstMatch
+        reveal(out)
+        capture("Someone left out")
     }
 
     func testCampaignStepOpensItsFullMessage() {
         launch()
         openCampaigns()
         app.buttons["campaign-cmp_open_house"].tap()
-        XCTAssertTrue(app.buttons["reviewCampaign"].appears(within: 10))
+        reveal(app.buttons["campaignDetails"]); app.buttons["campaignDetails"].tap()
+        reveal(app.buttons["campaignTemplate"]); app.buttons["campaignTemplate"].tap()
         let step = app.buttons["campaignStep-1"]
         reveal(step)
         step.tap()
         let body = app.staticTexts["campaignStepBody"]
         XCTAssertTrue(body.appears(within: 5))
-        XCTAssertTrue(body.label.hasSuffix("Would a visit next Thursday work?\n\nMorgan"), "The whole message is shown, not the four-line preview")
+        XCTAssertTrue(body.label.hasSuffix("Would a visit next Thursday work?\n\nMorgan"), "The whole message is shown")
         XCTAssertEqual(app.staticTexts["campaignStepSubject"].label, "A quick invitation for {{company}}")
         capture("Campaign step full message")
-        let backButton = app.buttons["BackButton"]
-        XCTAssertTrue(backButton.appears(within: 5)); backButton.tap()
-        let next = app.buttons["campaignStep-2"]
-        reveal(next)
+        pop()
+        reveal(app.buttons["campaignStep-2"])
+        pop()
+        // Who was skipped and why, and what happened so far.
+        reveal(app.buttons["campaignSkipped"]); app.buttons["campaignSkipped"].tap()
+        XCTAssertTrue(app.staticTexts["frankie@orchard.example"].appears(within: 5))
+        pop()
+        reveal(app.buttons["campaignActivity"]); app.buttons["campaignActivity"].tap()
+        XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "Created")).firstMatch.appears(within: 5))
     }
+
     func testChangedCampaignReloadsInsteadOfResendingStaleFingerprints() {
         launch(["--campaign-changed", "--open-url", "cxmail://campaigns/cmp_open_house/approve"])
         let approve = app.buttons["approveCampaign"]
-        XCTAssertTrue(approve.appears(within: 10))
-        let enabled = NSPredicate(format: "enabled == true")
-        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: enabled, object: approve)], timeout: 10), .completed)
+        enabled(approve)
         approve.tap(); confirm("confirmApproveCampaign")
-        XCTAssertTrue(app.staticTexts["campaignChanged"].appears(within: 10))
+        XCTAssertTrue(app.descendants(matching: .any)["campaignChanged"].firstMatch.appears(within: 10))
+        reads("campaignStatus", "Waiting for your approval")
         capture("Changed after opening")
-        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: enabled, object: approve)], timeout: 10), .completed,
-                       "The new version can be reviewed and approved")
+        enabled(approve, "The new version can be reviewed and approved")
         approve.tap(); confirm("confirmApproveCampaign")
-        XCTAssertTrue(app.staticTexts["Approved"].appears(within: 10))
+        reads("campaignStatus", "Approved")
     }
 
     func testSettingsSwitchesAndPostalAddress() {
@@ -290,15 +513,15 @@ final class CampaignsUITests: XCTestCase {
         launch(["--open-url", "cxmail://campaigns/cmp_partners"])
         let actions = app.buttons["campaignActions"]
         XCTAssertTrue(actions.appears(within: 10))
-        XCTAssertTrue(app.staticTexts["Sending"].appears(within: 10))
+        reads("campaignStatus", "Sending")
         actions.tap()
         let stop = app.buttons["Stop campaign…"]
         XCTAssertTrue(stop.appears(within: 5)); stop.tap()
         XCTAssertTrue(app.staticTexts["Stop this campaign?"].appears(within: 5))
         capture("Stop confirmation")
-        XCTAssertTrue(app.staticTexts["Sending"].exists, "Nothing stops before the destructive confirmation")
+        XCTAssertEqual(app.staticTexts["campaignStatus"].label, "Sending", "Nothing stops before the destructive confirmation")
         confirm("confirmStopCampaign")
-        XCTAssertTrue(app.staticTexts["Stopped"].appears(within: 10))
+        reads("campaignStatus", "Stopped")
     }
 
     /// Stopped and Completed are separate sections; a stop that never sent says so.
@@ -343,7 +566,7 @@ final class CampaignsUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Delete this campaign?"].appears(within: 5))
         XCTAssertTrue(app.staticTexts["It never sent anything, so nothing is lost but the draft."].exists)
         capture("Delete confirmation")
-        XCTAssertTrue(app.buttons["reviewCampaign"].exists, "Nothing is deleted before the confirmation")
+        XCTAssertTrue(app.staticTexts["campaignStatus"].exists, "Nothing is deleted before the confirmation")
         confirm("confirmDeleteCampaign")
         XCTAssertTrue(app.buttons["campaignSettings"].appears(within: 10), "Back on the list")
         let gone = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: draft)
@@ -354,7 +577,7 @@ final class CampaignsUITests: XCTestCase {
         // A completed campaign that sent mail offers no actions at all, so no Delete.
         reveal(app.buttons["campaign-cmp_workshop"])
         app.buttons["campaign-cmp_workshop"].tap()
-        XCTAssertTrue(app.staticTexts["Completed"].appears(within: 10))
+        reads("campaignStatus", "Finished")
         XCTAssertFalse(app.buttons["campaignActions"].exists, "Nothing to stop or delete once mail went out")
     }
 
@@ -366,5 +589,5 @@ final class CampaignsUITests: XCTestCase {
 
     // The open phone shows Campaigns in a sheet, 653pt wide. The Actions menu works there too, but each
     // time it opens or closes XCTest waits a minute for an animation, so the closed tests cover it.
-    func testApproveCampaignOnOpenDuo() throws { try openDuo(.flat); testOpenFromMailboxReviewSamplesAndApprove() }
+    func testApproveCampaignOnOpenDuo() throws { try openDuo(.flat); testReadEveryEmailThenApprove() }
 }

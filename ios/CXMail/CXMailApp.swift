@@ -19,6 +19,7 @@ struct CXMailApp: App {
             UserDefaults.standard.removeObject(forKey: MailStore.accountFolderStorageKey(fixture: true))
             UserDefaults.standard.removeObject(forKey: LightTheme.storageKey)
             UserDefaults.standard.removeObject(forKey: DarkTheme.storageKey)
+            CampaignMemory.forget()
         }
         #endif
         let model = MailStore(api: APIClient(baseURL: url, fixture: fixture), cache: cache)

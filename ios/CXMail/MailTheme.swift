@@ -167,6 +167,10 @@ extension Color {
     static let chatBubble = token(\.bubble)
     /// Cards and grouped rows, one step above the canvas.
     static let mailSurface = token(\.surface)
+    /// "Done" and "needs you" in words. The system's green and orange are too pale to
+    /// read on the light themes, so those go darker there.
+    static let mailGood = Color(uiColor: UIColor { $0.userInterfaceStyle == .dark ? .systemGreen : UIColor(red: 0.13, green: 0.45, blue: 0.22, alpha: 1) })
+    static let mailCaution = Color(uiColor: UIColor { $0.userInterfaceStyle == .dark ? .systemOrange : UIColor(red: 0.54, green: 0.32, blue: 0, alpha: 1) })
 }
 
 // MARK: - Applying it

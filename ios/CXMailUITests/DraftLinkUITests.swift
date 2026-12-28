@@ -154,7 +154,7 @@ final class DraftLinkUITests: XCTestCase {
         XCUIDevice.shared.system.open(try campaignURL("7", universal: true))
         XCTAssertTrue(app.wait(for: .runningForeground, timeout: 20))
         XCTAssertTrue(app.buttons["approveCampaign"].appears(within: 15))
-        XCTAssertTrue(app.navigationBars["Review & approve"].exists)
+        XCTAssertEqual(app.staticTexts["campaignStatus"].label, "Waiting for your approval")
         XCTAssertFalse(app.buttons["confirmApproveCampaign"].exists)
         XCTAssertFalse(app.buttons["approveChanges"].exists)
         XCUIDevice.shared.system.open(try campaignURL("a", universal: true))
@@ -170,17 +170,19 @@ final class DraftLinkUITests: XCTestCase {
         app.start()
         let approve = app.buttons["approveCampaign"]
         XCTAssertTrue(approve.appears(within: 15))
-        XCTAssertTrue(app.navigationBars["Review & approve"].exists)
+        XCTAssertEqual(app.staticTexts["campaignStatus"].label, "Your approval ran out")
         XCTAssertTrue(app.staticTexts["Winter workshop invites"].appears(within: 10))
         let enabled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true"), object: approve)
         XCTAssertEqual(XCTWaiter.wait(for: [enabled], timeout: 10), .completed)
         let shot = XCTAttachment(screenshot: duoScreen.screenshot())
         shot.name = "Expired campaign review"; shot.lifetime = .keepAlways; add(shot)
         XCTAssertFalse(app.buttons["confirmApproveCampaign"].exists, "Opening it approves nothing")
+        XCTAssertEqual(approve.label, "Approve the rest", "Some people already had their email")
         approve.tap()
         let confirm = app.buttons.matching(identifier: "confirmApproveCampaign").firstMatch
         XCTAssertTrue(confirm.appears(within: 5)); confirm.tap()
-        XCTAssertTrue(app.staticTexts["Approved"].firstMatch.appears(within: 10))
+        let status = app.staticTexts["campaignStatus"]
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "Sending"), object: status)], timeout: 10), .completed)
         let done = XCTAttachment(screenshot: duoScreen.screenshot())
         done.name = "Expired campaign approved"; done.lifetime = .keepAlways; add(done)
     }
@@ -288,18 +290,22 @@ final class DraftLinkUITests: XCTestCase {
         XCTAssertFalse(approve.exists)
     }
 
-    /// Review & approve on a draft with a prepared plan shows that plan, not a
-    /// "newer wording is waiting" refusal that sends the person somewhere else.
+    /// A draft with a prepared plan leads to that plan, never to approving the old words
+    /// or a refusal that sends the person somewhere else.
     func testReviewAndApproveOpensThePreparedWording() throws {
         continueAfterFailure = false
         let app = XCUIApplication()
         let id = "cmp_" + String(repeating: "a", count: 32)
         app.launchArguments = ["--uitesting", "--reset", "--open-url", "cxmail://campaigns/\(id)/approve"]
         app.start()
+        let review = app.buttons["reviewCampaign"]
+        XCTAssertTrue(review.appears(within: 12))
+        XCTAssertFalse(app.staticTexts["campaignBlocker"].exists)
+        XCTAssertFalse(app.buttons["approveCampaign"].exists)
+        review.tap()
         let approve = app.buttons["approveChanges"]
         XCTAssertTrue(approve.appears(within: 12))
         XCTAssertTrue(app.staticTexts["Open studio for alex"].exists)
-        XCTAssertFalse(app.staticTexts["campaignBlocker"].exists)
         XCTAssertFalse(app.buttons["approveCampaign"].exists)
         XCTAssertFalse(app.buttons["confirmChanges"].exists, "Opening it approves nothing")
         let shot = XCTAttachment(screenshot: duoScreen.screenshot())

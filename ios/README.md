@@ -141,8 +141,8 @@ sent items and cancelled phone schedules. The phone never takes over delivery.
 
 [Campaign links](../docs/draft-links.md) use the same HTTPS address for every
 campaign. If the mini reports no prepared plan, the phone checks the current
-campaign list by exact ID. It opens approval for drafts with eligible recipients,
-resume for paused campaigns or details for other standard campaigns.
+campaign list by exact ID and opens that campaign, where a draft is approved and a
+paused campaign resumed.
 Experiment links show the proposal, frozen review or applied campaign's progress.
 Opening a link and cancelling a confirmation leave the live campaign alone. Choose any variant and recipient
 to read both messages. Expand **Final delivery** samples to check the sender’s
@@ -159,24 +159,46 @@ send and reply counts, the renewal forecast and results by variant.
 The megaphone left of Settings in the mailbox bar opens Campaigns as a sheet
 (`cxmail://campaigns`, `/settings`, `/<id>`, `/<id>/approve|resume`). Its badge
 counts campaigns needing approval or re-approval and those paused by a stop rule,
-the same rule as the PWA. Closed, the sheet pushes list → detail → review; when
-the sheet is wide enough for two mail columns it becomes list | detail.
+the same rule as the PWA. Closed, the sheet pushes list → campaign → one person's
+email; when the sheet is wide enough for two mail columns it becomes list | campaign.
 Campaign settings switch sending accounts (optimistic, rolled back on failure)
-and edit the CAN-SPAM postal address. Review shows the limits, expiry, every
-blocker, three rendered samples, exclusions and both SHA-256 fingerprints; the
-compact trailing glass Approve/Resume capsule asks for confirmation and posts the
-fingerprints of the preview on screen. A `409 fingerprint_mismatch` reloads the
-new version instead of resending; no campaign mutation retries itself. Pause and
-Stop live in the detail's actions menu; Stop needs a destructive confirmation.
+and edit the CAN-SPAM postal address.
+
+A campaign (`CampaignDetailView.swift`) opens on one card: what goes out, when, and
+whether it needs you. **Needs you** lists the people nothing is sent to until somebody
+decides, each with one button. **Emails** names everyone and opens their finished email,
+and people left out stay at the end of the list. **Details** holds the start date, limits,
+email footer, results, shared template, skipped people and activity. Every sentence on
+these screens comes from `CampaignStory.swift`, which has no views and is unit tested.
+
+A draft is approved from the bar at the bottom, after reading the emails one after the
+other if you like. The button works only when the mini's preview has no blockers and is about
+exactly the emails on screen, and it asks once more before posting both SHA-256
+fingerprints of that preview. A `409 fingerprint_mismatch` reloads the new version
+instead of resending; no campaign mutation retries itself. A draft with prepared wording
+offers Review new wording instead, never approval of the old text. When only added people need
+approving, they are marked New, come first in the list and are named in the question. A start
+date on a day the campaign doesn't send shows the next day it does.
+
+Pause and Stop live in the campaign's actions menu; Stop needs a destructive confirmation.
 Delete is there too, only for a campaign with no send rows that isn't sending
 (approved but not yet sent counts); it asks once, then pops back to the list.
+Show mailing address, in Details, prints or hides the postal address line in its emails.
 The list groups Needs review, Active, Paused, Drafts, Stopped and Completed, and
 a stop that never sent anything reads "Stopped · never sent".
 Agents can draft campaigns but only these human screens approve them.
 
-Edit on a held or waiting person opens their email (`CampaignEmailView.swift`): the parts
-written for them, the whole email as it would be sent, and an agent's suggestion next to the
-current text with Use this and Discard. Closing it with unsaved text asks first.
+One person's email (`CampaignReaderView.swift`) reads as it will arrive, with its signature,
+"no thanks" line and address. New wording an agent suggested opens here with the reason, the
+new words marked, Show the old email, and Use this or Don't use it. While the old email is on
+screen neither is offered, so only words you can see are accepted. Refusing it, or opening a
+held email, asks what should happen: write your own, keep the old email (only when it can still
+be sent), send it anyway, leave the person out (before their first email, and it can't be undone)
+or decide later. Once their first email is out, a held follow-up offers only send it anyway or
+decide later. Your version (`CampaignEmailView.swift`) edits the parts written for that person
+and asks before closing with unsaved text. Which emails you have read and which wording you turned
+down are remembered on this iPhone only (`CampaignMemory`); neither changes what sends.
+A mini too old to send the email's ending shows a note in its place and doesn't offer Leave out.
 
 ## Chat
 

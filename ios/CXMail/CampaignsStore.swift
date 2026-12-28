@@ -30,8 +30,12 @@ final class CampaignsStore {
     var editing: EditedCampaignEmail?
     /// Goes up when an email changed, so a review showing the old words reloads.
     var emailsChanged = 0
+    let memory: CampaignMemory
 
-    init(api: APIClient) { self.api = api }
+    init(api: APIClient, memory: CampaignMemory? = nil) {
+        self.api = api
+        self.memory = memory ?? CampaignMemory()
+    }
 
     var attentionCount: Int { campaigns.filter(\.needsAttention).count }
     var sections: [(CampaignSection, [CampaignSummary])] {
@@ -99,7 +103,7 @@ final class CampaignsStore {
     }
 
     func preview(_ id: String) async throws -> CampaignPreview {
-        try await api.get("/api/campaign-preview", query: [.init(name: "id", value: id), .init(name: "samples", value: "3")])
+        try await api.get("/api/campaign-preview", query: [.init(name: "id", value: id), .init(name: "samples", value: "1")])
     }
 
     func approveChanges(_ change: CampaignChange) async throws {
@@ -147,6 +151,13 @@ final class CampaignsStore {
         await afterMutation(id)
     }
 
+    /// Prints or hides the postal address line in this campaign's emails.
+    func setShowsAddress(_ id: String, _ show: Bool) async throws {
+        mutating = true; defer { mutating = false }
+        _ = try await api.data("/api/campaigns/mailing-address", body: ["campaign_id": id, "show": show])
+        await afterMutation(id)
+    }
+
     /// Releases one email the check held, bound to the words that were on screen.
     /// The campaign still needs its own approval before anything sends.
     func sendAnyway(_ id: String, _ email: CampaignEmailCheck.Email) async throws {
@@ -180,6 +191,16 @@ final class CampaignsStore {
         guard !mutating, CampaignFormat.isDigest(shown.revision) else { throw MailError.unexpected }
         mutating = true; defer { mutating = false }
         _ = try await api.data("/api/campaigns/discard-edit", body: [
+            "campaign_id": shown.campaignId, "recipient_id": shown.recipientId, "revision": shown.revision])
+        await afterMutation(shown.campaignId)
+        emailsChanged += 1
+    }
+
+    /// This person gets nothing from the campaign. Everyone else's emails stay as approved.
+    func leaveOut(_ shown: CampaignEmail) async throws {
+        guard !mutating, CampaignFormat.isDigest(shown.revision) else { throw MailError.unexpected }
+        mutating = true; defer { mutating = false }
+        _ = try await api.data("/api/campaigns/leave-out", body: [
             "campaign_id": shown.campaignId, "recipient_id": shown.recipientId, "revision": shown.revision])
         await afterMutation(shown.campaignId)
         emailsChanged += 1

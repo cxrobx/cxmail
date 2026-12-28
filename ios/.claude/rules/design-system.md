@@ -29,3 +29,8 @@ unsent input and split preference survive docking and popping out.
 Draft review ends with a compact trailing glass send capsule: a 48pt paper plane
 and 44pt options control. No opaque footer or full-width blue CTA. The menu offers
 Send now and Schedule send; scheduling uses native date and confirmation controls.
+Campaign screens: one status card first, then what needs a person, then the emails. A
+decision sits in a bar at the bottom over the content (`CampaignBar`), as a full-width
+capsule, with one plain line on what happens next. Questions are sheets as tall as their
+text (`CampaignQuestion`). `mailGood` and `mailCaution` are the only status colours, and a
+symbol and words always say the same thing. No codes, digests or field names on screen.
