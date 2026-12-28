@@ -34,3 +34,6 @@ decision sits in a bar at the bottom over the content (`CampaignBar`), as a full
 capsule, with one plain line on what happens next. Questions are sheets as tall as their
 text (`CampaignQuestion`). `mailGood` and `mailCaution` are the only status colours, and a
 symbol and words always say the same thing. No codes, digests or field names on screen.
+Holding a campaign email shows it as a page, like Mail: who it's to, the subject, the
+words, the footer, as tall as they need. Too long fades at the bottom and never loses its
+middle. What the words don't say (new wording, on hold, follow-ups) stays under a hairline.

@@ -235,6 +235,157 @@ struct CampaignReaderView: View {
     }
 }
 
+// MARK: - Long press
+
+extension View {
+    /// Hold an email's row to see it without leaving the list.
+    func campaignEmailPreview(_ store: CampaignsStore, _ id: String, _ recipient: Int) -> some View {
+        contextMenu {
+            Button("Open email", systemImage: "envelope.open") { store.path.append(.email(id, recipient)) }
+                .accessibilityIdentifier("openPreviewedEmail")
+        } preview: { CampaignEmailPreview(store: store, id: id, recipient: recipient) }
+    }
+}
+
+/// The email as a page: who it's to, then what they will read, as tall as the words need.
+/// A long one fades out at the bottom, so looking never marks it as read. It writes nothing
+/// to the store, which would redraw the list under it.
+struct CampaignEmailPreview: View {
+    let store: CampaignsStore
+    let id: String
+    let recipient: Int
+    @State private var email: CampaignEmail?
+    @State private var error: String?
+    @State private var wordsHeight: CGFloat = 0
+    @State private var roomHeight: CGFloat = 0
+
+    private var detail: CampaignDetail? { store.details[id] }
+    private var person: CampaignRecipient? { detail?.recipients?.first { $0.id == recipient } }
+    private var cut: Bool { wordsHeight > roomHeight + 1 }
+
+    var body: some View {
+        FittedHeight(width: 360, most: 540) {
+            VStack(alignment: .leading, spacing: 0) {
+                to.padding(.horizontal, 20).padding(.top, 20).padding(.bottom, 16)
+                FittedHeight {
+                    words.padding(.horizontal, 20).padding(.bottom, 24)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { wordsHeight = $0 }
+                }
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { roomHeight = $0 }
+                .mask {
+                    VStack(spacing: 0) {
+                        Color.black
+                        LinearGradient(colors: [.black, .black.opacity(cut ? 0 : 1)], startPoint: .top, endPoint: .bottom).frame(height: 64)
+                    }
+                }
+                if let email { after(email) }
+            }
+        }
+        .background(Color.mailSurface)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("campaignEmailPreview")
+        .task {
+            do { email = try await store.openEmail(.init(campaignID: id, recipientID: recipient)) }
+            catch {
+                if !(error is CancellationError), (error as? URLError)?.code != .cancelled { self.error = store.friendly(error) }
+            }
+        }
+    }
+
+    private var to: some View {
+        let address = email?.email ?? person?.email ?? ""
+        let name = detail?.name(of: recipient) ?? address
+        return HStack(spacing: 12) {
+            SenderInitial(name: name, size: 36)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(verbatim: name).font(.headline)
+                // Somebody without a name already goes by their address.
+                if name != address { Text(verbatim: "To: " + address).font(.subheadline).foregroundStyle(.secondary) }
+            }
+            .lineLimit(1).minimumScaleFactor(0.8).truncationMode(.middle)
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    @ViewBuilder private var words: some View {
+        if let email, let first = email.rendered(suggested(email) ?? email.values).first {
+            page(first.subject, first.body, email.ending)
+        } else if let error {
+            Label(error, systemImage: "exclamationmark.circle").font(.subheadline).foregroundStyle(.secondary)
+        } else {
+            // About as long as the email will be, so the page doesn't jump when it arrives.
+            let body = detail?.steps?.min { $0.stepOrder < $1.stepOrder }?.bodyTemplate
+            page(person.flatMap { detail?.subject(of: $0) } ?? "The subject of an email",
+                 CampaignEmail.fill(body ?? String(repeating: "The words of an email ", count: 12), person?.slots ?? [:]),
+                 String(repeating: "How it ends ", count: 8))
+                .redacted(reason: .placeholder).accessibilityHidden(true)
+        }
+    }
+    private func page(_ subject: String, _ body: String, _ ending: String?) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text(verbatim: subject).font(.title3.weight(.semibold)).padding(.bottom, 12)
+                .accessibilityIdentifier("previewSubject")
+            Text(verbatim: body).lineSpacing(3).accessibilityIdentifier("previewBody")
+            if let ending {
+                Text(verbatim: ending).font(.footnote).foregroundStyle(.secondary).padding(.top, 20)
+                    .accessibilityIdentifier("previewEnding")
+            }
+        }
+    }
+
+    /// What the words alone don't say, always in view under them.
+    @ViewBuilder private func after(_ email: CampaignEmail) -> some View {
+        let later = email.steps.count - 1
+        let new = suggested(email) != nil
+        let held = new || email.blocked != nil ? nil : email.check.flatMap(hold)
+        if new || held != nil || later > 0 {
+            Divider()
+            VStack(alignment: .leading, spacing: 6) {
+                if new { Label("New wording, not used yet", systemImage: "pencil.line").foregroundStyle(Color.mailCaution) }
+                if let held { Label(held, systemImage: "exclamationmark.shield").foregroundStyle(Color.mailCaution) }
+                if later > 0 {
+                    Label("\(later) follow-up\(later == 1 ? "" : "s") if no reply", systemImage: "arrow.turn.down.right")
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .font(.subheadline)
+            .padding(.horizontal, 20).padding(.vertical, 14)
+        }
+    }
+
+    /// Why it won't go out, in a few words. The reader has the whole sentence.
+    private func hold(_ check: CampaignWordsCheck) -> String? {
+        guard check.stops else { return nil }
+        return check.state == "held" && !check.reasons.isEmpty ? "On hold: " + check.reasons.joined(separator: "; ") : "On hold until it’s checked"
+    }
+    /// New wording somebody can still use: the reader opens on it too.
+    private func suggested(_ email: CampaignEmail) -> [String: String]? {
+        guard email.blocked == nil, let suggestion = email.suggestion, !suggestion.stale else { return nil }
+        return suggestion.parts
+    }
+}
+
+/// As tall as its content, up to the room there is. Content that needs more keeps its full
+/// height and runs off the bottom. Squeezed instead, an email would lose its middle and
+/// still end with its footer, as if that were all of it.
+private struct FittedHeight: Layout {
+    /// Set on the page itself, which shares out the room. Unset, the content gets its full height.
+    var width: CGFloat?
+    var most: CGFloat = .infinity
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let content = subviews.first else { return .zero }
+        let wide = width.map { min(proposal.width ?? $0, $0) } ?? proposal.width
+        let size = content.sizeThatFits(.init(width: wide, height: nil))
+        return CGSize(width: wide ?? size.width, height: min(size.height, most, proposal.height ?? .infinity))
+    }
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard let content = subviews.first else { return }
+        content.place(at: bounds.origin, proposal: .init(width: bounds.width, height: width == nil ? nil : bounds.height))
+    }
+}
+
 // MARK: - What should happen with them?
 
 struct CampaignChoiceSheet: View {

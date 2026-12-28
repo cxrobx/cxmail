@@ -636,7 +636,7 @@ extension Fixtures {
             let gone = leftOut[id]?.contains(index + 1) == true
             let waiting = id == "cmp_open_house" || smallCampaigns.contains(id)
             let status = gone ? "excluded" : waiting ? (index == 5 ? "excluded" : "pending") : statuses[index]
-            return ["id": index + 1, "campaign_id": id, "email": person.0, "slots": ["first_name": person.1, "company": person.2],
+            return ["id": index + 1, "campaign_id": id, "email": person.0, "slots": index == 2 && ProcessInfo.processInfo.arguments.contains("--somebody-unnamed") ? ["first_name": "there"] : ["first_name": person.1, "company": person.2],
                     "status": status, "exclude_reason": gone ? "removed" as Any : status == "excluded" ? "suppressed_domain" as Any : NSNull() as Any,
                     "approved_at": campaignSummary(id)["status"] as? String == "draft" || addedSince(id).contains(index + 1) ? NSNull() as Any : "2026-11-24 16:00:00" as Any,
                     "steps_sent": status == "pending" ? 0 : 1, "last_sent_at": NSNull(),

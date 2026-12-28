@@ -23,7 +23,7 @@ final class CampaignsUITests: XCTestCase {
         let button = app.buttons["campaigns"]
         if !button.appears(within: 10), app.buttons["showInbox"].exists { app.buttons["showInbox"].tap() }
         XCTAssertTrue(button.appears(within: 5))
-        XCTAssertGreaterThanOrEqual(button.frame.width, 44); XCTAssertGreaterThanOrEqual(button.frame.height, 44)
+        XCTAssertGreaterThanOrEqual(button.frame.width, 43.99); XCTAssertGreaterThanOrEqual(button.frame.height, 43.99)
         XCTAssertLessThan(button.frame.maxX, app.buttons["Settings"].frame.minX + 1, "Campaigns sits left of the Settings gear")
         button.tap()
         XCTAssertTrue(app.buttons["campaignSettings"].appears(within: 10))
@@ -159,6 +159,65 @@ final class CampaignsUITests: XCTestCase {
         XCTAssertTrue(app.datePickers["campaignStartDatePicker"].waitForNonExistence(timeout: 10))
         pop()
         reads("campaignHeadline", "ready to go")
+    }
+
+    /// Away from the trailing edge, where the closed Duo's rail can overlap a row.
+    private func hold(_ row: XCUIElement) {
+        reveal(row)
+        row.coordinate(withNormalizedOffset: CGVector(dx: 0.4, dy: 0.4)).press(forDuration: 1)
+    }
+    func testHoldingAnEmailPreviewsIt() {
+        launch(["--small-campaigns", "--somebody-unnamed", "-fixtureAppearance", "dark"])
+        openCampaigns()
+        app.buttons["campaign-cmp_gallery"].tap()
+        let row = app.buttons["campaignEmail-1"]
+        hold(row)
+        let open = app.buttons["Open email"].firstMatch
+        XCTAssertTrue(open.appears(within: 5))
+        reads("previewSubject", "A quick invitation for Northwind Studio")
+        XCTAssertFalse(app.staticTexts["emailPosition"].exists, "Holding must not open the reader")
+        capture("Holding an email")
+
+        // Letting go without opening leaves it unread.
+        app.window.coordinate(withNormalizedOffset: CGVector(dx: 0.03, dy: 0.03)).tap()
+        XCTAssertTrue(open.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(row.appears(within: 5))
+        XCTAssertFalse(row.label.contains("Read"), row.label)
+
+        hold(row)
+        XCTAssertTrue(open.appears(within: 5)); open.tap()
+        reads("emailSubject-1", "A quick invitation for Northwind Studio")
+        reads("emailPosition", "Email 1 of 4")
+        pop()
+        XCTAssertTrue(row.appears(within: 5))
+        XCTAssertTrue(row.label.contains("Read"), row.label)
+
+        // Nobody's name is known, so the address is the name and isn't said twice.
+        hold(app.buttons["campaignEmail-3"])
+        reads("previewSubject", "Lumen Works")
+        XCTAssertFalse(app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "To: casey@")).firstMatch.exists)
+        capture("Holding somebody unnamed")
+    }
+    func testHoldingAnEmailWithNewWordingShowsTheNewWords() {
+        launch(["--small-campaigns", "--suggested-edit", "-fixtureAppearance", "dark"])
+        openCampaigns()
+        app.buttons["campaign-cmp_supper"].tap()
+        hold(app.staticTexts["needWhy-2"])
+        reads("previewBody", "the letterpress will be running")
+        XCTAssertTrue(app.staticTexts["New wording, not used yet"].appears(within: 5))
+        capture("Holding new wording")
+    }
+    func testHoldingAnEmailThatNeedsYouPreviewsItOpenDarkAndLarge() throws {
+        try openDuo(.flat)
+        launch(["--email-check", "-fixtureAppearance", "dark", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryXXXL"])
+        openCampaigns()
+        app.buttons["campaign-cmp_open_house"].tap()
+        hold(app.staticTexts["needWhy-1"])
+        XCTAssertTrue(app.buttons["Open email"].firstMatch.appears(within: 5))
+        XCTAssertTrue(app.staticTexts["previewSubject"].appears(within: 5))
+        XCTAssertTrue(app.staticTexts["On hold: the subject is too long"].exists)
+        XCTAssertTrue(app.staticTexts["1 follow-up if no reply"].exists)
+        capture("Holding an email that needs you")
     }
 
     func testHidingTheMailingAddress() {

@@ -136,6 +136,7 @@ private struct CampaignRows: View {
             else {
                 NavigationLink(value: CampaignRoute.email(id, row.id)) { CampaignRowLabel(row: row, read: read) }
                     .accessibilityIdentifier("campaignEmail-\(row.id)")
+                    .campaignEmailPreview(store, id, row.id)
             }
         }
     }
@@ -307,6 +308,8 @@ struct CampaignDetailView: View {
                 .accessibilityIdentifier("need-\(need.id)")
         }
         .padding(.vertical, 6)
+        .contentShape(.rect)
+        .campaignEmailPreview(store, id, need.id)
     }
 
     @ViewBuilder private var blockers: some View {
