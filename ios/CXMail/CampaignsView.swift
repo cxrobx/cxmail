@@ -69,7 +69,9 @@ struct CampaignDestination: View {
 struct CampaignListView: View {
     @Bindable var store: CampaignsStore
     var selection: Binding<CampaignRoute?>?
+    @AppStorage(FoldedCampaignSections.storageKey) private var folded = FoldedCampaignSections()
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         Group {
@@ -127,13 +129,22 @@ struct CampaignListView: View {
             }
         }
         ForEach(store.sections, id: \.0) { section, campaigns in
-            Section(section.title) {
-                ForEach(campaigns) { campaign in
-                    NavigationLink(value: CampaignRoute.campaign(campaign.id)) { CampaignRow(campaign: campaign) }
-                        .accessibilityIdentifier("campaign-\(campaign.id)")
-                        .listRowBackground(background(.campaign(campaign.id)))
+            let open = !folded.contains(section)
+            Section {
+                if open {
+                    ForEach(campaigns) { campaign in
+                        NavigationLink(value: CampaignRoute.campaign(campaign.id)) { CampaignRow(campaign: campaign) }
+                            .accessibilityIdentifier("campaign-\(campaign.id)")
+                            .listRowBackground(background(.campaign(campaign.id)))
+                    }
+                }
+            } header: {
+                CampaignSectionHeader(section: section, count: campaigns.count, open: open) {
+                    withAnimation(reduceMotion ? nil : .snappy) { folded.toggle(section) }
                 }
             }
+            // The 44pt header already spaces the sections; closed ones sit together as a short list.
+            .listSectionSpacing(open ? 8 : 0)
         }
     }
 
@@ -152,6 +163,52 @@ struct CampaignListView: View {
     }
 
     static let placeholder = CampaignSummary(id: "placeholder", name: "A campaign name", senderEmail: "sender@example.com", status: "sending")
+}
+
+/// The sections somebody closed, remembered between visits. Sections start open.
+struct FoldedCampaignSections: RawRepresentable, Equatable {
+    static let storageKey = "foldedCampaignSections"
+    private var sections: Set<CampaignSection> = []
+
+    init() {}
+    init?(rawValue: String) {
+        sections = Set(rawValue.split(separator: ",").compactMap { name in
+            CampaignSection.allCases.first { "\($0)" == name }
+        })
+    }
+    var rawValue: String { sections.map { "\($0)" }.sorted().joined(separator: ",") }
+
+    func contains(_ section: CampaignSection) -> Bool { sections.contains(section) }
+    mutating func toggle(_ section: CampaignSection) {
+        if sections.remove(section) == nil { sections.insert(section) }
+    }
+}
+
+/// The whole header is the button. The count stays put, so a closed section still says what's in it.
+private struct CampaignSectionHeader: View {
+    let section: CampaignSection
+    let count: Int
+    let open: Bool
+    let toggle: () -> Void
+
+    var body: some View {
+        Button(action: toggle) {
+            HStack(spacing: 8) {
+                Text(section.title)
+                Text(count, format: .number).fontWeight(.regular).monospacedDigit()
+                Spacer(minLength: 8)
+                Image(systemName: "chevron.right").imageScale(.small)
+                    .rotationEffect(.degrees(open ? 90 : 0))
+            }
+            .frame(minHeight: 44)
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(section.title), \(count) \(count == 1 ? "campaign" : "campaigns")")
+        .accessibilityValue(open ? "Expanded" : "Collapsed")
+        .accessibilityAddTraits(.isHeader)
+        .accessibilityIdentifier("campaignSection-\(section)")
+    }
 }
 
 private struct CampaignSetupIcon: View {

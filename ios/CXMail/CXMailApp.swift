@@ -19,6 +19,7 @@ struct CXMailApp: App {
             UserDefaults.standard.removeObject(forKey: MailStore.accountFolderStorageKey(fixture: true))
             UserDefaults.standard.removeObject(forKey: LightTheme.storageKey)
             UserDefaults.standard.removeObject(forKey: DarkTheme.storageKey)
+            UserDefaults.standard.removeObject(forKey: FoldedCampaignSections.storageKey)
             CampaignMemory.forget()
         }
         #endif

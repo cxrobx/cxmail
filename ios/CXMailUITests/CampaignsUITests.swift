@@ -58,7 +58,7 @@ final class CampaignsUITests: XCTestCase {
         openCampaigns()
         XCTAssertFalse(app.buttons["openChat"].exists, "Mailbox actions must not leak through the Campaigns sheet")
         XCTAssertFalse(app.buttons["compose"].exists)
-        XCTAssertTrue(app.staticTexts["Needs review"].exists)
+        XCTAssertTrue(app.buttons["campaignSection-review"].exists)
         capture("Campaigns list")
         app.buttons["campaign-cmp_gallery"].tap()
         reads("campaignStatus", "Waiting for your approval")
@@ -592,14 +592,48 @@ final class CampaignsUITests: XCTestCase {
             let retired = app.buttons["campaign-cmp_retired"]
             reveal(retired)
             XCTAssertTrue(retired.label.contains("Stopped · never sent"), retired.label)
-            XCTAssertTrue(app.staticTexts["Stopped"].exists, "A Stopped section")
+            XCTAssertTrue(app.buttons["campaignSection-stopped"].exists, "A Stopped section")
             reveal(app.buttons["campaign-cmp_workshop"])
-            XCTAssertTrue(app.staticTexts["Completed"].exists, "A separate Completed section")
+            XCTAssertTrue(app.buttons["campaignSection-completed"].exists, "A separate Completed section")
             XCTAssertFalse(app.staticTexts["Finished"].exists, "Nothing reads Finished any more")
             capture("Campaign sections \(appearance)")
             app.terminate()
         }
     }
+
+    /// Any section folds from its header, keeps its count, and stays folded next time.
+    func testCampaignSectionsFoldAndStayFolded() {
+        launch()
+        openCampaigns()
+        let review = app.buttons["campaignSection-review"], active = app.buttons["campaignSection-active"]
+        let draft = app.buttons["campaign-cmp_open_house"], partners = app.buttons["campaign-cmp_partners"]
+        XCTAssertTrue(draft.appears(within: 5), "Sections start open")
+        XCTAssertEqual(review.value as? String, "Expanded")
+        XCTAssertGreaterThanOrEqual(review.frame.height, 43.99)
+        let label = review.label
+        capture("Sections open")
+
+        review.tap()
+        XCTAssertTrue(draft.waitForNonExistence(timeout: 5), "The section folds")
+        XCTAssertEqual(review.value as? String, "Collapsed")
+        XCTAssertEqual(review.label, label, "A folded section still says how many it holds")
+        XCTAssertTrue(partners.exists, "Other sections stay open")
+        active.tap()
+        XCTAssertTrue(partners.waitForNonExistence(timeout: 5))
+        capture("Two sections folded")
+
+        app.terminate()
+        app.launchArguments = ["--uitesting"]
+        app.start()
+        openCampaigns()
+        XCTAssertEqual(review.value as? String, "Collapsed", "Remembered after a restart")
+        XCTAssertFalse(draft.exists)
+        review.tap()
+        XCTAssertTrue(draft.appears(within: 5), "And opens again")
+        XCTAssertFalse(partners.exists)
+    }
+
+    func testCampaignSectionsFoldOnOpenDuo() throws { try openDuo(.flat); testCampaignSectionsFoldAndStayFolded() }
 
     func testDeleteNeverSentDraftReturnsToList() {
         launch()
