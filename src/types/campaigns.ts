@@ -175,6 +175,8 @@ export interface SuggestedEdit {
   /** Empty once the email changed under it. */
   subject: string;
   created_at: string;
+  /** Why the agent suggested it. Missing on older suggestions. */
+  reason?: string | null;
   stale: boolean;
   check: WordsCheck | null;
 }
@@ -192,6 +194,8 @@ export interface CampaignEmail {
   parts: { name: string; value: string; single_line: boolean }[];
   /** `subject` null: a reply to the first email. Placeholders name `parts`. */
   steps: { step_order: number; subject: string | null; body: string }[];
+  /** The signature, the "no thanks" line and any postal address. Missing from an older Mac. */
+  ending?: string;
   content_sha256: string;
   /** Everything on this screen, for a save or a discard to give back. */
   revision: string;
@@ -200,6 +204,7 @@ export interface CampaignEmail {
     parts: Record<string, string>;
     suggested_by: string;
     created_at: string;
+    reason?: string | null;
     /** Written for an older version of the email, so it can only be discarded. */
     stale: boolean;
     check: WordsCheck | null;
@@ -217,6 +222,8 @@ export interface CampaignDetail {
   performance?: Performance;
   edits?: SuggestedEdit[];
   email_check?: EmailCheck | null;
+  /** First subject by recipient id, when a plan wrote each email. */
+  subjects?: Record<string, string>;
   summary: CampaignSummary;
   steps: CampaignStep[];
   recipients: CampaignRecipient[];

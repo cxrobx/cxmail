@@ -62,7 +62,7 @@ export function Results({detail: d, reload, readOnly = false}: Props) {
         </tr>)}</tbody>
       </table>
     </div>
-    <p>Interest uses unique contacts as the denominator. {readOnly ? "Replies are in your inbox. Record outcomes on the Mac that runs the campaigns." : "Check suggested reply labels in Recipients. Product matches and meetings can also be recorded there."}</p>
+    <p>Interest uses unique contacts as the denominator. {readOnly ? "Replies are in your inbox. Record outcomes on the Mac that runs the campaigns." : "Check the suggested reply label under a person’s email. Record product matches and meetings there too."}</p>
     <h3 className="font-semibold text-content">Mailbox health</h3>
     <p>{d.summary.counts.sends_failed} failed · {d.summary.counts.sends_unknown} uncertain · {d.summary.counts.bounced} bounced</p>
     <p>{p.health ?? "No authentication check yet. Delivery to the inbox is unconfirmed."}</p>

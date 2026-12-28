@@ -180,8 +180,15 @@ def review(conn, query, *, changes=False):
     # Never rewrite the proposal or relax desktop staging/approval checks.
     removed = arms.keys() - pending
     delivered = {}
-    if removed and stored:
-        return stale
+    if stored:
+        # A person may leave somebody out of an applied plan. Nothing sends to them.
+        left_out = {str(r[0]) for r in conn.execute("""
+            SELECT id FROM campaign_recipients
+            WHERE campaign_id=? AND status='excluded' AND exclude_reason='removed'
+        """, (cid,))} if removed else set()
+        if not removed <= left_out:
+            return stale
+        removed = set()
     if removed:
         delivered = dict(conn.execute("""
             SELECT CAST(r.id AS TEXT), CAST(strftime('%s', s.claimed_at) AS INTEGER)
@@ -205,6 +212,10 @@ def review(conn, query, *, changes=False):
                 """, (cid, prepared)).fetchone()):
             return stale
     if not rows:
+        if changes and stored:
+            # Everyone it was for is out. Follow-ups may still wait, and the
+            # ordinary screen is where those are approved.
+            return missing
         return 409, {"error": "No recipients are waiting for a first email."}
     assignments = []
     for row in rows:

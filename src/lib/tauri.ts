@@ -1058,6 +1058,9 @@ export const api = {
     saveEmail: (input: SaveCampaignEmail) => invoke<CampaignEmail>("save_campaign_email", { input }),
     discardEdit: (campaignId: string, recipientId: number, revision: string) =>
       invoke<CampaignEmail>("discard_campaign_edit", { campaignId, recipientId, revision }),
+    /** This person gets nothing from the campaign, and no agent can add them back. */
+    leaveOut: (campaignId: string, recipientId: number, revision: string) =>
+      invoke<CampaignEmail>("leave_out_campaign_recipient", { campaignId, recipientId, revision }),
     resume: (campaignId: string, stepsSha256: string, listSha256: string) =>
       invoke<CampaignDetail>("resume_campaign", { campaignId, stepsSha256, listSha256 }),
     pause: (campaignId: string, reason?: string | null) =>

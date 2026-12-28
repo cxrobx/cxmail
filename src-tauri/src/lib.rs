@@ -394,6 +394,7 @@ pub fn run() {
             commands::campaigns::open_campaign_email,
             commands::campaigns::save_campaign_email,
             commands::campaigns::discard_campaign_edit,
+            commands::campaigns::leave_out_campaign_recipient,
             commands::campaigns::resume_campaign,
             commands::campaigns::pause_campaign,
             commands::campaigns::stop_campaign,

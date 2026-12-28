@@ -316,6 +316,31 @@ pub async fn discard_campaign_edit(
     Ok(editor)
 }
 
+/// Leave one person out: they get nothing from this campaign. A person's decision,
+/// bound to what was on screen, and no agent can add them back.
+#[tauri::command]
+pub async fn leave_out_campaign_recipient(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    campaign_id: String,
+    recipient_id: i64,
+    revision: String,
+) -> Result<Editor, AppError> {
+    let id = validate_non_empty_id("campaign_id", &campaign_id)?;
+    validate_recipient(recipient_id)?;
+    validate_sha256("revision", &revision)?;
+    if let Some(host) = elsewhere(&state)? {
+        let body = json!({"campaign_id": id, "recipient_id": recipient_id, "revision": revision});
+        return host.change(&app, "/api/campaigns/leave-out", body).await;
+    }
+    let editor = {
+        let mut conn = state.db.safe_lock();
+        crate::mcp_remote_campaigns::leave_out(&mut conn, &id, recipient_id, &revision, "desktop")?
+    };
+    let _ = app.emit("campaigns-changed", ());
+    Ok(editor)
+}
+
 /// Send one email the check held. A person's decision, bound to the exact words
 /// on screen; the campaign's approval and limits still apply.
 #[tauri::command]

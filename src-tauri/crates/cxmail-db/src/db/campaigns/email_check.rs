@@ -89,7 +89,7 @@ pub struct Email {
 
 /// The subject this person really got. A follow-up without its own subject
 /// answers that one, whatever the first step says now.
-fn sent_subject(conn: &Connection, rid: i64) -> Result<Option<String>, AppError> {
+pub(super) fn sent_subject(conn: &Connection, rid: i64) -> Result<Option<String>, AppError> {
     Ok(conn
         .prepare_cached(
             "SELECT coalesce(rendered_subject,'') FROM campaign_sends

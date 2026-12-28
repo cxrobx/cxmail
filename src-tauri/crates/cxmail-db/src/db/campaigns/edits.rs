@@ -493,6 +493,8 @@ pub fn open(conn: &Connection, id: &str, rid: i64, newer: Newer<'_>) -> Result<E
         suggestion,
     };
     if let Some(mail) = mail {
+        // What went out is what follow-ups answer, even if the template changed since.
+        let sent = email_check::sent_subject(conn, rid)?.filter(|s| !s.is_empty());
         editor.parts = mail
             .names
             .iter()
@@ -507,7 +509,7 @@ pub fn open(conn: &Connection, id: &str, rid: i64, newer: Newer<'_>) -> Result<E
             .iter()
             .map(|s| Template {
                 step_order: s.step_order,
-                subject: s.subject_template.clone(),
+                subject: sent.clone().filter(|_| s.step_order == 1).or_else(|| s.subject_template.clone()),
                 body: s.body_template.clone(),
             })
             .collect();
@@ -1367,6 +1369,8 @@ mod tests {
         refused(save(&mut conn, &typed(&e, &[("first_name", "X")]), ME, &none), "already gone out");
         refused(propose(&mut conn, &id, "sam@acme.example", &[("first_name", "X")]), "already gone out");
         // Even when nobody knows whether it arrived.
+        conn.execute("UPDATE campaign_sends SET status='sent', rendered_subject='As it went out'", []).unwrap();
+        assert_eq!(see(&conn, &id, sam).steps[0].subject.as_deref(), Some("As it went out"));
         for status in ["sent", "failed", "unknown"] {
             conn.execute("UPDATE campaign_sends SET status=?1", [status]).unwrap();
             conn.execute("UPDATE campaign_recipients SET status='pending' WHERE id=?1", [sam]).unwrap();

@@ -1998,13 +1998,13 @@ echo '{"found":true,"timed_out":false,"checked":1,"total":2,"unreachable":[]}'
                         start_date, window_days, window_start_hour, window_end_hour,
                         min_gap_seconds, max_gap_seconds, approval_ttl_days, needs_reapproval);
                     CREATE TABLE campaign_steps(campaign_id, step_order, delay_days, delay_seconds_override);
-                    CREATE TABLE campaign_recipients(campaign_id, id, email, status, updated_at);
+                    CREATE TABLE campaign_recipients(campaign_id, id, email, status, updated_at, exclude_reason);
                     CREATE TABLE campaign_sends(campaign_id, recipient_id, status, step_order, claimed_at, sent_at);
                     CREATE TABLE campaign_events(campaign_id, event_type, created_at);
                 """)
                 c.execute("INSERT INTO campaigns VALUES (?, 'a1', 'Studio', 'sending', '2020-01-01', 10, NULL, '1,2', 8, 18, 90, 180, 14, 0)", (cid,))
                 c.executemany("INSERT INTO campaign_steps VALUES (?, ?, ?, NULL)", [(cid, 1, 0), (cid, 2, 4)])
-                c.executemany("INSERT INTO campaign_recipients VALUES (?, ?, ?, ?, '2020-01-01')",
+                c.executemany("INSERT INTO campaign_recipients VALUES (?, ?, ?, ?, '2020-01-01', NULL)",
                               [(cid, 7, "alex@studio.example", "pending"), (cid, 8, "sam@studio.example", "pending"),
                                (cid, 9, "pat@studio.example", "done")])
                 c.commit()
@@ -2191,6 +2191,18 @@ echo '{"found":true,"timed_out":false,"checked":1,"total":2,"unreachable":[]}'
                     self.assertTrue(self.j(change_url)["plan"]["staged"])
                     helper.assert_called_once_with("campaign-preview", cid, 3)
                 self.assertTrue(self.j(url)["staged"])
+                # Somebody a person left out just isn't in it any more. Any other gap is a mismatch.
+                for reason, code in [("removed", 200), ("suppressed_address", 409)]:
+                    c.execute("UPDATE campaign_recipients SET status='excluded',exclude_reason=? WHERE id=8", (reason,))
+                    c.commit()
+                    self.assertEqual(self.req(url)[0], code, reason)
+                    if code == 200:
+                        self.assertEqual([a["id"] for a in self.j(url)["assignments"]], [7])
+                c.execute("UPDATE campaign_recipients SET status='excluded',exclude_reason='removed' WHERE id IN (7,8)")
+                c.commit()
+                self.assertEqual(self.req(change_url)[0], 404, "with nobody left the ordinary screen takes over")
+                c.execute("UPDATE campaign_recipients SET status='pending',exclude_reason=NULL WHERE id IN (7,8)")
+                c.commit()
                 self.assertEqual(self.req(stage, body)[0], 409)
 
                 c.execute("UPDATE campaigns SET status='sending',needs_reapproval=0,pause_reason=NULL")

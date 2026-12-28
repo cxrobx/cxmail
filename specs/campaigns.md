@@ -399,9 +399,9 @@ rendered subject and the Message-ID; re-render from approved templates).
    unsuppression capability.
 4. **Human surfaces:**
    - **Desktop:** `Campaigns` sidebar entry (priority badge: `needs_approval` > stop-rule
-     pause > active sending), master-detail `CampaignsView` with inline approval screen
-     (opaque card, 3 rendered samples, expandable exclusions, verbatim SHA-256 fingerprints,
-     two-click confirm), and `Settings → Campaigns` (`CampaignsSection`) for per-account
+     pause > active sending), `CampaignsView` (campaign list, a headline, the people beside
+     one finished email, and one approve question that holds the exact fingerprints of what
+     is on screen), and `Settings → Campaigns` (`CampaignsSection`) for per-account
      `campaign_sender` toggles (automatically pausing active campaigns if disabled), the
      CAN-SPAM postal address, and global suppression management.
    - **Remote (web):** `GET /api/campaigns`, `GET /api/campaign`, `GET /api/campaign-preview`,
@@ -421,8 +421,9 @@ rendered subject and the Message-ID; re-render from approved templates).
    answers for all of them. Any new way to approve a campaign must call it. Full rule:
    `docs/draft-links.md`.
 7. **Another Mac:** with `campaign-host.json` present, the desktop's list, review, approve,
-   resume, pause, stop, delete and start date go to Remote on the Mac that sends. Everything
-   else refuses there instead of writing to a database no campaign runs from.
+   resume, pause, stop, delete, start date, address switch and one person's email (edit,
+   discard, send anyway, leave out) go to Remote on the Mac that sends. Everything else
+   refuses there instead of writing to a database no campaign runs from.
 
 
 ## Experiments and outcome review (v74)
