@@ -32,7 +32,7 @@ Agent Mode (`specs/agent-mode.md`) answers "may a background session look at thi
 
 | Kind | Starts when | Ends with |
 |---|---|---|
-| `mail` | Mail from one of `senders` passes the checks | One alert: the first line of the agent's last message, with the draft if there is one |
+| `mail` | Mail from one of `senders` passes the checks | One alert: the first line of the agent's last message, with the draft if there is one. The thread is settled too if that line starts with "Nothing needed", unless a draft was saved or the thread was already open: something in it may still wait for the user |
 | `sent` | The user's own message appears in Sent, in a conversation the desk has a thread for (`follow_sent`). Skipped if that thread was archived or deleted | Nothing, and the thread is settled, unless the last message starts with "For you:" |
 | `daily` | `daily.time` on `daily.weekdays`, before 20:00 that day, if `daily.check` prints `{"run": true, "reasons": [...]}` | As above, in one reused thread |
 

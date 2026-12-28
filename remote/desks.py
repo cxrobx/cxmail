@@ -70,6 +70,7 @@ AUTOMATIC = re.compile(
     r'\s*(?:re:\s*|fwd?:\s*)*(?:automatic reply|auto[- ]?reply|auto:|out of (?:the )?office|invitation:|updated invitation|'
     r'cancell?ed event|cancell?ed:|accepted:|declined:|tentative(?:ly accepted)?:|undeliverable|delivery status notification)'
     r'|.*\bout of office\b', re.I)
+NOTHING = re.compile(r'nothing needed\b', re.I)  # how a turn says that its email asks nothing of the user
 FOR_YOU = re.compile(r'for you\s*:\s*', re.I)  # after first_line() has dropped the markdown
 
 
@@ -282,10 +283,13 @@ class Desks:
                     t3_thread_id TEXT, t3_run_id TEXT, reasons TEXT, summary TEXT,
                     draft_folder TEXT, draft_uid INTEGER, draft_id TEXT, guard_ok INTEGER NOT NULL DEFAULT 0,
                     push TEXT NOT NULL DEFAULT 'none' CHECK (push IN ('none','pending','done','failed')),
-                    push_kind TEXT, push_attempts INTEGER NOT NULL DEFAULT 0, push_next REAL, push_since REAL);
+                    push_kind TEXT, push_attempts INTEGER NOT NULL DEFAULT 0, push_next REAL, push_since REAL,
+                    was_open INTEGER NOT NULL DEFAULT 0);
                 CREATE INDEX IF NOT EXISTS idx_desk_jobs_state ON jobs(state, next_at);
                 CREATE INDEX IF NOT EXISTS idx_desk_jobs_msg ON jobs(msg_id);
             ''')
+            if 'was_open' not in {x[1] for x in c.execute('PRAGMA table_info(jobs)')}:  # a journal from 2026-12-28
+                c.execute('ALTER TABLE jobs ADD COLUMN was_open INTEGER NOT NULL DEFAULT 0')
         os.chmod(self.db_path, 0o600)
 
     @contextmanager
@@ -686,7 +690,7 @@ class Desks:
             if job['attempts'] > before:
                 return
 
-    def _claim(self, job, desk, thread_id):
+    def _claim(self, job, desk, thread_id, was_open):
         """Take the start, or not: the limits and the settings may have changed during the slow checks. Written before the
         call: a crash from here on is recovered by looking for the job id in T3. `starts` outlives the job, so running a
         message again by hand doesn't give a start back."""
@@ -697,7 +701,7 @@ class Desks:
                     "SELECT 1 FROM jobs WHERE id=? AND state='waiting'", (job['id'],)).fetchone() is None:
                 return False
             c.execute('INSERT INTO starts VALUES (?,?)', (desk['id'], now))
-            self._write(c, job, state='launching', started=now, attempts=job['attempts'] + 1, next_at=now, error=None,
+            self._write(c, job, state='launching', started=now, attempts=job['attempts'] + 1, next_at=now, error=None, was_open=int(was_open),
                         hold_until=self._hold(job, HOLD_WORK) if job['kind'] == 'mail' else 0, t3_thread_id=thread_id,
                         config=json.dumps(desk))
         return True
@@ -742,7 +746,7 @@ class Desks:
         with self.connect() as c:
             bound = c.execute('SELECT t3_thread_id FROM threads WHERE desk=? AND account_id=? AND thread_key=? AND project=?',
                               (desk['id'], job['account_id'], job['thread_key'], desk['project'])).fetchone()
-        thread_id = bound['t3_thread_id'] if bound else None
+        thread_id, thread = bound['t3_thread_id'] if bound else None, {}
         if thread_id:
             try:
                 thread = self._show(thread_id)['thread']
@@ -776,7 +780,8 @@ class Desks:
                     code = (m.execute('SELECT short_id FROM messages WHERE id=?', (job['msg_id'],)).fetchone() or [None])[0]
         prompt = (mail_prompt(job, desk, code, thread_id is not None, moved) if job['kind'] == 'mail'
                   else sent_prompt(job, desk, code) if job['kind'] == 'sent' else daily_prompt(job, desk, reasons))
-        if not self._claim(job, desk, thread_id):
+        # Something in it may still wait for the user: a draft, a choice. Then this turn must not close it.
+        if not self._claim(job, desk, thread_id, thread_id is not None and not thread.get('settled')):
             return
         # The thread was idle a moment ago, so it can't be holding a question unless the user has written in it and been
         # asked something since. T3 has no send that refuses a waiting thread.
@@ -931,13 +936,20 @@ class Desks:
         if job['kind'] == 'mail':
             with self.mailbox() as m:
                 folder, uid, draft_id = self._draft(m, job)
-            return self._alert(job, 'ready', summary=line or 'Finished. Open the thread to see what it did.',
-                               draft_folder=folder, draft_uid=uid, draft_id=draft_id, **over)
+            self._alert(job, 'ready', summary=line or 'Finished. Open the thread to see what it did.',
+                        draft_folder=folder, draft_uid=uid, draft_id=draft_id, **over)
+            if NOTHING.match(line) and uid is None and draft_id is None and not job['was_open']:
+                self._settle(job)
+            return
         for_you = FOR_YOU.match(line)
         if for_you:
             note = line[for_you.end():] or (lines[1] if len(lines) > 1 else line)
             return self._alert(job, 'tell', summary=note, note=note, **over)
         self._set(job, summary=line, hold_until=0, **over)
+        self._settle(job)
+
+    def _settle(self, job):
+        """Close the thread, unless the user has gone on in it."""
         try:
             thread = self._show(job['t3_thread_id'])['thread']  # again: the user may have written meanwhile
             if self._ours(job, thread) and not (thread.get('activeRunId') or thread.get('status') in BUSY):

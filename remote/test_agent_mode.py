@@ -726,7 +726,7 @@ class CancelAndTimeout(Base):
         self.make_agent()
         with self.db() as c:
             self.assertEqual(c.execute('SELECT status FROM runs').fetchone()[0], 'running')
-        ready = threading.Event()
+        ready, before = threading.Event(), set(threading.enumerate())
         self.agent.start(on_ready=lambda am: ready.set())
         self.assertTrue(ready.wait(5))
         with self.db() as c:
@@ -736,6 +736,8 @@ class CancelAndTimeout(Base):
         while ('interrupt', 't3-x', 'r-x') not in self.calls and time.time() < deadline:
             time.sleep(0.02)
         self.agent._stop.set()
+        for t in set(threading.enumerate()) - before:
+            t.join(5)  # or it may still write to the folder that tearDown deletes
         self.assertIn(('interrupt', 't3-x', 'r-x'), self.calls)
         self.assertTrue(enqueued)
 

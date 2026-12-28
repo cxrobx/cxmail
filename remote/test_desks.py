@@ -84,15 +84,17 @@ class FakeT3:
         if verb == 'send':
             self.t.assertFalse(th['pending'], 'a message was sent into a thread waiting for an answer')
             self.say(thread_id, input)
-            th['status'] = 'running'
+            th.update(status='running', settled=False)
             if fail == 'timeout-after':
                 raise subprocess.TimeoutExpired(argv, timeout)
             return out({'threadId': thread_id})
         if verb == 'settle':
             self.settled.append(thread_id)
+            th['settled'] = True
             return out({'ok': True})
         n = int(args[args.index('--messages') + 1])
         return out({'thread': {'threadId': thread_id, 'status': th['status'], 'pendingRequestCount': th['pending'],
+                               'settled': th.get('settled', False),
                                'latestRunId': th['messages'][-1]['runId'] if th['messages'] else None,
                                'activeRunId': th['messages'][-1]['runId'] if th['status'] == 'running' else None,
                                'archived': th['archived']},
@@ -523,6 +525,47 @@ class AfterSending(DeskBase):
         self.desks.tick()
         self.t3.finish('th-1')
         self.later()
+
+    def test_mail_that_needs_nothing_alerts_once_and_closes_its_thread(self):
+        self.mail(1)
+        self.desks.tick()
+        self.t3.finish('th-1', '**Nothing needed:** Dana says thanks.\n\nRecords updated.')
+        self.later()
+        self.assertEqual(len(self.outcomes()), 1)
+        self.assertEqual((self.job()['summary'], self.t3.settled), ('Nothing needed: Dana says thanks.', ['th-1']))
+        # The next one in that conversation reopens the thread. It closes again, because nothing was left open in it.
+        self.mail(2, subject='Re: Course update')
+        self.later()
+        self.t3.finish('th-1', 'Nothing needed: Dana says thanks again.')
+        self.later()
+        self.assertEqual((len(self.outcomes()), self.t3.settled), (2, ['th-1', 'th-1']))
+
+    def test_a_thread_stays_open_while_anything_in_it_waits_for_the_user(self):
+        self.finished()                                      # a draft or a choice, not dealt with yet
+        self.mail(2, subject='Re: Course update')
+        self.later()
+        self.t3.finish('th-1', 'Nothing needed: Dana says thanks.')
+        self.later()
+        self.assertEqual((len(self.outcomes()), self.t3.settled), (2, []))
+
+    def test_a_draft_or_the_users_own_message_keeps_the_thread_open(self):
+        self.mail(1)
+        self.desks.tick()
+        self.draft(50, '<INBOX-1@k>')
+        self.t3.finish('th-1', 'Nothing needed: a draft is ready all the same.')
+        self.later()
+        self.mail(2, root='<other@k>')
+        self.later()
+        self.t3.finish('th-2', 'Dana: nothing needed from the shop, but one choice for you.')
+        self.later()
+        self.assertEqual((len(self.outcomes()), self.t3.settled), (2, []))
+
+    def test_a_journal_from_before_threads_closed_themselves(self):
+        self.finished()
+        with self.desks.connect() as c:
+            c.execute('ALTER TABLE jobs DROP COLUMN was_open') if sqlite3.sqlite_version_info >= (3, 35) else self.skipTest('old SQLite')
+        self.desks = self.notif.desks = self.make_desks()
+        self.assertEqual(self.job()['was_open'], 0)
 
     def test_a_sent_reply_goes_back_to_its_thread_quietly(self):
         self.finished()
