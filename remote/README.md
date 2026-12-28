@@ -223,9 +223,9 @@ of date afterwards the route returns 503, never the old wording. `install.sh` ke
 the setting when it reinstalls the service.
 
 The final confirmation sends `POST /api/campaigns/approve-changes` with only
-`campaign_id`, `review_sha256`, `steps_sha256` and `list_sha256`. The signed
+`campaign_id`, `review_sha256`, `steps_sha256`, `list_sha256` and `terms_sha256`. The signed
 `remote campaign-approve --changes` helper rechecks the file and snapshot
-under one SQLite writer lock. It stages, checks both fingerprints using the
+under one SQLite writer lock. It checks the terms, stages, checks both fingerprints using the
 ordinary approval rules and reads the file again before committing. A failed
 check rolls back both actions. A missing receipt requires a read of current
 status. An existing frozen review uses the ordinary approval endpoint.
@@ -257,7 +257,7 @@ desktop staging transaction. Both implementations hash the ordered projections
 in [campaign_snapshot.sql](campaign_snapshot.sql) as compact UTF-8 JSON arrays.
 An unstaged version also covers the proposal bytes and modification time. The
 response identifies the paused campaign and its new version. An experiment's
-approval requires that preview version as well as both approval fingerprints.
+approval requires that preview version as well as the approval fingerprints.
 Ship the signed helper before restarting Remote. Check for active companion
 sends and chat first, and keep the schedule database and helper override intact.
 

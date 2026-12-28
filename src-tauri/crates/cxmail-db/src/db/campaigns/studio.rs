@@ -223,7 +223,11 @@ pub fn approve_staged(
     list: &str,
     version: &str,
 ) -> Result<CampaignApproval, AppError> {
-    approve_locked(tx, id, steps, list, "remote", Some(version))
+    // Applying the plan just moved the campaign under this same lock. The caller checked the
+    // terms the person saw before it did.
+    let terms = current_terms(tx, id)?;
+    let seen = Reviewed { steps_sha256: steps, list_sha256: list, terms_sha256: &terms, review_sha256: Some(version) };
+    approve_locked(tx, id, seen, "remote")
 }
 
 fn validate<'a>(

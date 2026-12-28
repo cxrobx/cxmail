@@ -422,8 +422,8 @@ export interface Headline {
   note: string;
 }
 
-/** What goes out, when, and whether it needs you. `detail` is null while it loads:
- * the numbers are already right, the check isn't known yet. */
+/** What goes out, when, and whether it needs you. `detail` is null while it loads, and
+ * stays null if it can't: what the check holds isn't known then, so nothing is promised. */
 export function headline(
   c: CampaignSummary,
   detail: CampaignDetail | null,
@@ -434,7 +434,7 @@ export function headline(
   const t = c.counts;
   const hold = Math.min(detail ? onHold(detail, check) : (c.edits_waiting ?? 0), t.pending);
   const going = t.pending - hold;
-  const held = hold > 0 && `${hold.toLocaleString()} ${going > 0 ? "more " : ""}${hold === 1 ? "is" : "are"} on hold.`;
+  const held = detail !== null && hold > 0 && `${hold.toLocaleString()} ${going > 0 ? "more " : ""}${hold === 1 ? "is" : "are"} on hold.`;
   const day = firstSendDay(c);
   const ahead = day !== null && day > now;
   const left = t.pending > 0 && `${people(t.pending)} still to email.`;
@@ -487,7 +487,11 @@ export function headline(
     return say(
       "Waiting for your approval",
       "warn",
-      `${capital(amount(c, t.pending))} would start ${ahead ? longDay(day) : "as soon as you approve"}`,
+      going <= 0
+        ? "Nothing would go out yet"
+        : detail
+          ? `${capital(amount(c, going))} would start ${ahead ? longDay(day) : "as soon as you approve"}`
+          : `${capital(amount(c, t.pending))} ${t.pending === 1 && c.step_count <= 1 ? "is" : "are"} waiting for you`,
       check && fine + allowed + stopped > 0 &&
         (stopped || allowed
           ? sentence([
@@ -502,15 +506,20 @@ export function headline(
     );
   }
   // Approved, or already sending.
-  const next = parseTime(detail?.performance?.forecast.next ?? c.next_send_at);
+  // The list's own time comes from the schedule alone, so it can name one when nothing may send.
+  const next = parseTime(detail && (detail.performance?.forecast.next ?? detail.summary.next_send_at));
   if (t.sends_sent > 0)
-    return say("Sending", "good", results(c), next && `Next one around ${soon(next, now)}.`, going > 0 && `${people(going)} still to email.`, held);
+    return say("Sending", "good", results(c), next && `Next one around ${soon(next, now)}.`, going > 0 && `${people(detail ? going : t.pending)} still to email.`, held);
   // Handed to the mail server, and the answer isn't recorded yet.
   if (t.sends_total - t.sends_unknown - t.sends_failed > 0) return say("Sending", "good", "The first email is going out now", held);
   if (going <= 0)
     return hold > 0
       ? say("Approved", "good", "Nothing can go out yet", `${capital(amount(c, hold))} ${hold === 1 && c.step_count <= 1 ? "is" : "are"} on hold.`)
       : say("Approved", "good", "Nobody is waiting for a first email");
+  if (!detail)
+    return ahead
+      ? say("Approved", "good", `Set to start ${longDay(day)}`, `Starting at ${hour(c.window_start_hour)}.`)
+      : say("Approved", "good", "Ready to go");
   const calm = hold === 0 && "Nothing needs you.";
   const one = going === 1 && c.step_count <= 1;
   if (ahead) {
@@ -523,47 +532,10 @@ export function headline(
 
 // ── Approving ─────────────────────────────────────────────────────────────────
 
-type Schedule = Pick<
-  CampaignSummary,
-  | "start_date"
-  | "sender_email"
-  | "daily_cap"
-  | "min_gap_seconds"
-  | "max_gap_seconds"
-  | "window_days"
-  | "window_start_hour"
-  | "window_end_hour"
-  | "approval_ttl_days"
->;
-/** When it sends, how much, from where and for how long. No fingerprint covers these. */
-export const scheduleKey = (c: Schedule) =>
-  [
-    c.start_date ?? "",
-    c.sender_email,
-    c.daily_cap,
-    c.min_gap_seconds,
-    c.max_gap_seconds,
-    c.window_days,
-    c.window_start_hour,
-    c.window_end_hour,
-    c.approval_ttl_days,
-  ].join("|");
-/** Where approval stands. Editing one email copies the approval with its time, and
- * approved becomes sending by itself, so neither counts as a change. A paused campaign
- * only moves when somebody or a stop rule moves it, so there any change counts. */
-export const approvalKey = (c: CampaignSummary) =>
-  [
-    isActive(c) ? "active" : c.status,
-    c.needs_reapproval,
-    c.reapproval_kind,
-    c.latest_approval?.created_at,
-    c.status === "paused" && [c.pause_reason, c.updated_at],
-  ].join("|");
-
 /** Only exactly what is on screen can be approved. Wording that isn't applied yet has
  * the fingerprints of the campaign as it will be, so its people are compared instead. */
 export function covers(p: CampaignPreview | null, d: CampaignDetail | null, plan: CampaignPlan | null = null): boolean {
-  if (!p || !d || p.campaign_id !== d.summary.id || scheduleKey(p) !== scheduleKey(d.summary)) return false;
+  if (!p || !d || p.campaign_id !== d.summary.id || p.terms_sha256 !== d.terms_sha256) return false;
   if (!plan || plan.staged) return p.steps_sha256 === d.steps_sha256 && p.list_sha256 === d.list_sha256;
   const pending = new Map(d.recipients.filter((r) => r.status === "pending").map((r) => [r.id, r.email]));
   return plan.assignments.length === pending.size && plan.assignments.every((a) => pending.get(a.id) === a.email);
@@ -641,6 +613,27 @@ export function approveQuestion(
 }
 
 /** The backend names a stale screen for other callers. A person reads the rest. */
+/** The change was sent and its answer never arrived, so it may have gone through. Anything
+ * else is a refusal: nothing was approved, whatever the campaign does now. */
+export function answerLost(err: unknown): boolean {
+  return /may have gone through|outcome unknown|version can’t read/i.test(plainError(err));
+}
+
+/** After a lost answer: it runs on an approval of these words and people, on the schedule
+ * that was on screen. */
+export function runsAsShown(c: CampaignSummary, p: CampaignPreview): boolean {
+  const same = (["start_date", "window_days", "window_start_hour", "window_end_hour", "daily_cap", "min_gap_seconds", "max_gap_seconds", "approval_ttl_days"] as const).every(
+    (key) => (c[key] ?? null) === (p[key] ?? null),
+  );
+  return (
+    same &&
+    isActive(c) &&
+    !c.needs_reapproval &&
+    c.latest_approval?.steps_sha256 === p.steps_sha256 &&
+    c.latest_approval.list_sha256 === p.list_sha256
+  );
+}
+
 export function plainError(err: unknown): string {
   return capital((err instanceof Error ? err.message : String(err)).replace(/^.*fingerprint_mismatch: /, ""));
 }

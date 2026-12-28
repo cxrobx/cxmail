@@ -3,7 +3,7 @@
 //! Enforces the core invariants at the database layer:
 //! - Only accounts with `campaign_sender = 1` may own or send campaigns.
 //! - Approval requires a configured CAN-SPAM postal address and binds both
-//!   `steps_sha256` and `list_sha256` inside an immediate write transaction.
+//!   `steps_sha256`, `list_sha256` and `terms_sha256` inside an immediate write transaction.
 //! - Editing steps/slots/limits or adding recipients after approval pauses the
 //!   campaign with `needs_reapproval = 1`.
 //! - Claim-before-send transitions `pending -> sending` in one `BEGIN IMMEDIATE`
@@ -369,6 +369,9 @@ pub struct CampaignDetail {
     pub events: Vec<CampaignEvent>,
     pub steps_sha256: String,
     pub list_sha256: String,
+    /// See `terms_sha256()`.
+    #[serde(default)]
+    pub terms_sha256: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -514,6 +517,9 @@ pub struct CampaignPreview {
     pub start_date: Option<String>,
     pub steps_sha256: String,
     pub list_sha256: String,
+    /// See `terms_sha256()`.
+    #[serde(default)]
+    pub terms_sha256: String,
     pub needs_reapproval: bool,
     pub reapproval_kind: Option<String>,
     pub blockers: Vec<String>,
@@ -867,6 +873,13 @@ pub fn check_suppressed(
 
 // ─── Campaign CRUD ────────────────────────────────────────────────────────────
 
+/// A change starts here, before it reads anything. What it may do depends on where the
+/// campaign stands, and an approval landing between the read and the write would let the
+/// change through as if the campaign were still a draft.
+fn write_lock(conn: &Connection) -> Result<rusqlite::Transaction<'_>, AppError> {
+    Ok(rusqlite::Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?)
+}
+
 pub fn create_campaign(
     conn: &Connection,
     input: CreateCampaignInput,
@@ -1006,6 +1019,7 @@ pub fn update_campaign(
     input: UpdateCampaignInput,
     actor: &str,
 ) -> Result<CampaignDetail, AppError> {
+    let tx = write_lock(conn)?;
     let existing = get_campaign_detail(conn, campaign_id)?
         .ok_or_else(|| AppError::General(format!("campaign '{campaign_id}' not found")))?;
     let s = &existing.summary;
@@ -1118,7 +1132,6 @@ pub fn update_campaign(
 
     let trigger_reapproval = s.status != "draft" && content_or_limits_changed;
 
-    let tx = conn.unchecked_transaction()?;
     let slots_json =
         serde_json::to_string(&new_slots).map_err(|e| AppError::General(e.to_string()))?;
     if trigger_reapproval {
@@ -1239,6 +1252,7 @@ pub fn add_recipients(
             list_sha256: fp.list_sha256,
         });
     }
+    let tx = write_lock(conn)?;
     let detail = get_campaign_detail(conn, campaign_id)?
         .ok_or_else(|| AppError::General(format!("campaign '{campaign_id}' not found")))?;
     let s = &detail.summary;
@@ -1261,7 +1275,6 @@ pub fn add_recipients(
     // Collect emails previously emailed from this sender account (Sent folders + campaign_sends).
     let previously_emailed = load_previously_emailed_set(conn, &s.account_id)?;
 
-    let tx = conn.unchecked_transaction()?;
     let mut added = 0usize;
     let mut excluded_report = Vec::new();
 
@@ -1407,6 +1420,7 @@ pub fn remove_recipients(
     emails: &[String],
     actor: &str,
 ) -> Result<usize, AppError> {
+    let tx = write_lock(conn)?;
     let status: String = conn
         .query_row(
             "SELECT status FROM campaigns WHERE id = ?1",
@@ -1416,7 +1430,6 @@ pub fn remove_recipients(
         .optional()?
         .ok_or_else(|| AppError::General(format!("campaign '{campaign_id}' not found")))?;
 
-    let tx = conn.unchecked_transaction()?;
     let mut removed = 0usize;
     for raw in emails {
         let norm = normalize_email(raw);
@@ -1728,6 +1741,7 @@ fn render_preview(
         estimated_expiry,
         start_date: s.start_date.clone(),
         steps_sha256: detail.steps_sha256,
+        terms_sha256: detail.terms_sha256,
         list_sha256: detail.list_sha256,
         needs_reapproval: s.needs_reapproval,
         reapproval_kind: s.reapproval_kind.clone(),
@@ -1800,9 +1814,71 @@ fn select_preview_samples<'a>(
 
 // ─── Human-Only Approval / Resume & Pause / Stop ──────────────────────────────
 
-/// Record a human approval bound to the exact `(steps_sha256, list_sha256)` the
-/// person reviewed. Only wired to desktop IPC and `cxmail-mcp remote campaign-approve`
-/// — NEVER exposed as an MCP tool.
+/// What was on screen when a person said yes. Approving or resuming names all of it,
+/// and refuses when any of it is no longer true.
+#[derive(Debug, Clone, Copy)]
+pub struct Reviewed<'a> {
+    pub steps_sha256: &'a str,
+    pub list_sha256: &'a str,
+    pub terms_sha256: &'a str,
+    /// The version of a staged plan, when the campaign has one.
+    pub review_sha256: Option<&'a str>,
+}
+
+/// The rest of what a person agrees to: when it sends and how much, who it is from, the
+/// address it prints, and where the campaign stood. The other two fingerprints cover only
+/// the words and the people.
+///
+/// Sending, and editing one email, happen by themselves under an approval, so neither
+/// changes this: `approved` and `sending` read the same, and the approval counts by when it
+/// was given and when it ends, which an edit copies. A paused campaign also names the pause itself, so resuming
+/// one never ends the next.
+fn terms_sha256(conn: &Connection, s: &CampaignSummary) -> Result<String, AppError> {
+    let (name, signature) = match accounts::get_by_id(conn, &s.account_id)? {
+        Some(account) => load_account_identity(conn, &account)?,
+        None => (None, None),
+    };
+    let status = if s.status == "sending" { "approved" } else { &s.status };
+    let paused = if s.status == "paused" {
+        let pause: Option<i64> = conn.query_row(
+            "SELECT MAX(id) FROM campaign_events WHERE campaign_id=?1 AND event_type='campaign_paused'",
+            [&s.id],
+            |r| r.get(0),
+        )?;
+        Some((&s.pause_reason, pause))
+    } else {
+        None
+    };
+    let terms = serde_json::json!([
+        "terms-v1",
+        [s.start_date, s.window_days],
+        [s.daily_cap, s.min_gap_seconds, s.max_gap_seconds, s.window_start_hour, s.window_end_hour, s.approval_ttl_days],
+        [Some(&s.account_id), Some(&s.sender_email), name.as_ref(), signature.as_ref()],
+        s.sender_is_campaign_account,
+        [s.show_postal_address.then(|| get_postal_address(conn)).transpose()?.flatten()],
+        status,
+        s.needs_reapproval,
+        s.reapproval_kind,
+        s.latest_approval.as_ref().map(|a| [&a.created_at, &a.expires_at]),
+        paused,
+    ]);
+    Ok(cxmail_core::campaigns::sha256_hex(terms.to_string().as_bytes()))
+}
+
+/// Refuse unless the terms are still the ones on screen. Call it inside the transaction
+/// that acts on them.
+pub fn require_terms(conn: &Connection, campaign_id: &str, seen: &str) -> Result<(), AppError> {
+    if current_terms(conn, campaign_id)? != seen.trim().to_ascii_lowercase() {
+        return Err(AppError::General(
+            "fingerprint_mismatch: the schedule, the sender or the campaign’s status changed since you opened this, so nothing was approved".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// Approve on the terms that stand now. For tests: every screen names the terms it showed
+/// (`approve_reviewed_campaign`).
+#[doc(hidden)]
 pub fn approve_campaign(
     conn: &mut Connection,
     campaign_id: &str,
@@ -1810,19 +1886,33 @@ pub fn approve_campaign(
     expected_list_sha256: &str,
     surface: &str,
 ) -> Result<CampaignApproval, AppError> {
-    approve_reviewed_campaign(conn, campaign_id, expected_steps_sha256, expected_list_sha256, surface, None)
+    let terms = current_terms(conn, campaign_id)?;
+    let seen = Reviewed {
+        steps_sha256: expected_steps_sha256,
+        list_sha256: expected_list_sha256,
+        terms_sha256: &terms,
+        review_sha256: None,
+    };
+    approve_reviewed_campaign(conn, campaign_id, seen, surface)
 }
 
+fn current_terms(conn: &Connection, campaign_id: &str) -> Result<String, AppError> {
+    match get_campaign_summary(conn, campaign_id)? {
+        Some(now) => terms_sha256(conn, &now),
+        None => Err(AppError::General(format!("campaign '{campaign_id}' not found"))),
+    }
+}
+
+/// Record a human approval of exactly what the person reviewed. Only wired to desktop IPC
+/// and `cxmail-mcp remote campaign-approve`, NEVER exposed as an MCP tool.
 pub fn approve_reviewed_campaign(
     conn: &mut Connection,
     campaign_id: &str,
-    expected_steps_sha256: &str,
-    expected_list_sha256: &str,
+    seen: Reviewed<'_>,
     surface: &str,
-    version: Option<&str>,
 ) -> Result<CampaignApproval, AppError> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let approval = approve_locked(&tx, campaign_id, expected_steps_sha256, expected_list_sha256, surface, version)?;
+    let approval = approve_locked(&tx, campaign_id, seen, surface)?;
     tx.commit()?;
     Ok(approval)
 }
@@ -1830,11 +1920,10 @@ pub fn approve_reviewed_campaign(
 fn approve_locked(
     tx: &rusqlite::Transaction<'_>,
     campaign_id: &str,
-    expected_steps_sha256: &str,
-    expected_list_sha256: &str,
+    seen: Reviewed<'_>,
     surface: &str,
-    version: Option<&str>,
 ) -> Result<CampaignApproval, AppError> {
+    let version = seen.review_sha256;
     if !matches!(surface, "desktop" | "remote") {
         return Err(AppError::General(format!(
             "approval surface must be 'desktop' or 'remote', got '{surface}'"
@@ -1932,14 +2021,15 @@ fn approve_locked(
         ));
     }
 
-    let exp_steps = expected_steps_sha256.trim().to_ascii_lowercase();
-    let exp_list = expected_list_sha256.trim().to_ascii_lowercase();
+    let exp_steps = seen.steps_sha256.trim().to_ascii_lowercase();
+    let exp_list = seen.list_sha256.trim().to_ascii_lowercase();
     if fp.steps_sha256 != exp_steps || fp.list_sha256 != exp_list {
         return Err(AppError::General(format!(
             "fingerprint_mismatch: campaign changed since preview (expected steps={} list={}, current steps={} list={})",
             exp_steps, exp_list, fp.steps_sha256, fp.list_sha256
         )));
     }
+    require_terms(tx, campaign_id, seen.terms_sha256)?;
 
     let approval_kind = if needs_reapproval != 0 && reapproval_kind.as_deref() == Some("delta") {
         "delta"
@@ -2052,8 +2142,7 @@ fn approve_locked(
 pub fn resume_campaign(
     conn: &mut Connection,
     campaign_id: &str,
-    expected_steps_sha256: &str,
-    expected_list_sha256: &str,
+    seen: Reviewed<'_>,
     surface: &str,
 ) -> Result<CampaignDetail, AppError> {
     if !matches!(surface, "desktop" | "remote") {
@@ -2112,8 +2201,8 @@ pub fn resume_campaign(
     }
 
     let fp = compute_campaign_fingerprints(&tx, campaign_id)?;
-    let exp_steps = expected_steps_sha256.trim().to_ascii_lowercase();
-    let exp_list = expected_list_sha256.trim().to_ascii_lowercase();
+    let exp_steps = seen.steps_sha256.trim().to_ascii_lowercase();
+    let exp_list = seen.list_sha256.trim().to_ascii_lowercase();
     if fp.steps_sha256 != exp_steps
         || fp.list_sha256 != exp_list
         || fp.steps_sha256 != latest.steps_sha256
@@ -2123,6 +2212,7 @@ pub fn resume_campaign(
             "fingerprint_mismatch: campaign changed since approval; re-approve instead".into(),
         ));
     }
+    require_terms(&tx, campaign_id, seen.terms_sha256)?;
 
     let prior_sends: i64 = tx.query_row(
         "SELECT COUNT(*) FROM campaign_sends WHERE campaign_id = ?1 AND status = 'sent'",
@@ -2315,6 +2405,7 @@ pub fn pause_campaign(
     reason: &str,
     actor: &str,
 ) -> Result<CampaignDetail, AppError> {
+    let tx = write_lock(conn)?;
     let status: String = conn
         .query_row(
             "SELECT status FROM campaigns WHERE id = ?1",
@@ -2328,7 +2419,6 @@ pub fn pause_campaign(
             "cannot pause a {status} campaign"
         )));
     }
-    let tx = conn.unchecked_transaction()?;
     tx.execute(
         "UPDATE campaigns SET status = 'paused', pause_reason = ?2, updated_at = datetime('now') WHERE id = ?1",
         params![campaign_id, reason],
@@ -2351,6 +2441,7 @@ pub fn stop_campaign(
     campaign_id: &str,
     actor: &str,
 ) -> Result<CampaignDetail, AppError> {
+    let tx = write_lock(conn)?;
     let status: String = conn
         .query_row(
             "SELECT status FROM campaigns WHERE id = ?1",
@@ -2364,7 +2455,6 @@ pub fn stop_campaign(
             "campaign is already completed".into(),
         ));
     }
-    let tx = conn.unchecked_transaction()?;
     tx.execute(
         "UPDATE campaigns
          SET status = 'stopped', needs_reapproval = 0, updated_at = datetime('now')
@@ -2755,6 +2845,7 @@ pub fn get_campaign_detail(
     {
         summary.next_send_at = None; // nothing left may send
     }
+    let terms_sha256 = terms_sha256(conn, &summary)?;
     Ok(Some(CampaignDetail {
         performance,
         email_check,
@@ -2768,6 +2859,7 @@ pub fn get_campaign_detail(
         events,
         steps_sha256: fp.steps_sha256,
         list_sha256: fp.list_sha256,
+        terms_sha256,
     }))
 }
 
@@ -4575,6 +4667,16 @@ mod tests {
         }
     }
 
+    /// What a screen showing this campaign would send back.
+    pub(super) fn on_screen(d: &CampaignDetail) -> Reviewed<'_> {
+        Reviewed {
+            steps_sha256: &d.steps_sha256,
+            list_sha256: &d.list_sha256,
+            terms_sha256: &d.terms_sha256,
+            review_sha256: None,
+        }
+    }
+
     pub(super) fn approve_now(conn: &mut Connection, id: &str) {
         let fp = compute_campaign_fingerprints(conn, id).unwrap();
         approve_campaign(conn, id, &fp.steps_sha256, &fp.list_sha256, "desktop").unwrap();
@@ -5064,10 +5166,154 @@ mod tests {
         // Resume refuses it and a new approval restarts it, which is what the phone offers.
         conn.execute("UPDATE campaign_approvals SET expires_at = '2026-01-01T00:00:00+00:00'", [])
             .unwrap();
-        assert!(resume_campaign(&mut conn, &id, &fp.steps_sha256, &fp.list_sha256, "remote").is_err());
+        let shown = get_campaign_detail(&conn, &id).unwrap().unwrap();
+        assert!(resume_campaign(&mut conn, &id, on_screen(&shown), "remote").is_err());
         approve_campaign(&mut conn, &id, &fp.steps_sha256, &fp.list_sha256, "remote").unwrap();
         let renewed = get_campaign_summary(&conn, &id).unwrap().unwrap();
         assert_eq!((renewed.status.as_str(), renewed.pause_reason), ("approved", None));
+    }
+
+    #[test]
+    fn approving_is_bound_to_the_schedule_sender_and_standing_on_screen() {
+        let mut conn = setup_db();
+        let id = draft_with_recipients(&conn);
+        let look = |c: &Connection| get_campaign_detail(c, &id).unwrap().unwrap();
+        let stale = |c: &mut Connection, seen: &CampaignDetail, what: &str| {
+            let e = approve_reviewed_campaign(c, &id, on_screen(seen), "desktop").unwrap_err().to_string();
+            assert!(e.contains("fingerprint_mismatch"), "{what}: {e}");
+            assert!(load_latest_approval(c, &id).unwrap().is_none(), "{what}");
+        };
+        for change in [
+            "UPDATE campaigns SET start_date='2027-02-01'",
+            "UPDATE campaigns SET start_date=NULL",
+            "UPDATE campaigns SET daily_cap=daily_cap+1",
+            "UPDATE campaigns SET min_gap_seconds=min_gap_seconds+1",
+            "UPDATE campaigns SET max_gap_seconds=max_gap_seconds+1",
+            "UPDATE campaigns SET window_days='6,7'",
+            "UPDATE campaigns SET window_start_hour=window_start_hour+1",
+            "UPDATE campaigns SET window_end_hour=window_end_hour-1",
+            "UPDATE campaigns SET approval_ttl_days=approval_ttl_days+1",
+            "UPDATE campaigns SET show_postal_address=1-show_postal_address",
+            "UPDATE campaigns SET show_postal_address=1",
+            "UPDATE campaign_settings SET value='2 Other Street' WHERE key='postal_address'",
+            "UPDATE accounts SET display_name='Somebody Else'",
+            "UPDATE accounts SET email='moved@studio.example' WHERE id='acc1'",
+        ] {
+            let seen = look(&conn);
+            // Setting what is already so is not a change.
+            conn.execute(change, []).unwrap();
+            if look(&conn).terms_sha256 == seen.terms_sha256 {
+                panic!("not covered: {change}");
+            }
+            stale(&mut conn, &seen, change);
+        }
+        // What the preview shows is what the detail shows, and it approves.
+        let now = look(&conn);
+        let shown = preview_campaign(&conn, &id, 1, None).unwrap();
+        assert_eq!(shown.terms_sha256, now.terms_sha256);
+        assert!(approve_reviewed_campaign(&mut conn, &id, Reviewed { terms_sha256: "", ..on_screen(&now) }, "remote").is_err());
+        approve_reviewed_campaign(&mut conn, &id, on_screen(&now), "desktop").unwrap();
+        // The same yes, sent twice, counts once.
+        assert!(approve_reviewed_campaign(&mut conn, &id, on_screen(&now), "desktop").is_err());
+    }
+
+    #[test]
+    fn an_old_yes_never_restarts_a_campaign_paused_since() {
+        let mut conn = setup_db();
+        let id = draft_with_recipients(&conn);
+        approve_now(&mut conn, &id);
+        let look = |c: &Connection| get_campaign_detail(c, &id).unwrap().unwrap();
+        let refused = |r: Result<(), AppError>| {
+            let e = r.unwrap_err().to_string();
+            assert!(e.contains("fingerprint_mismatch"), "{e}");
+        };
+
+        // The first send moves it to `sending`, which changes nothing a person agreed to.
+        let before = look(&conn);
+        conn.execute("UPDATE campaigns SET status='sending', updated_at='2026-12-01 09:00:00'", []).unwrap();
+        assert_eq!(look(&conn).terms_sha256, before.terms_sha256);
+
+        // Approving on one device while another pauses it.
+        let open = look(&conn);
+        pause_campaign(&conn, &id, "desktop_pause", "desktop").unwrap();
+        refused(approve_reviewed_campaign(&mut conn, &id, on_screen(&open), "remote").map(drop));
+        assert_eq!(look(&conn).summary.status, "paused");
+
+        // Resuming a pause that has since ended and begun again, all within a second.
+        let open = look(&conn);
+        resume_campaign(&mut conn, &id, on_screen(&open), "desktop").unwrap();
+        pause_campaign(&conn, &id, "desktop_pause", "desktop").unwrap();
+        refused(resume_campaign(&mut conn, &id, on_screen(&open), "remote").map(drop));
+        assert_eq!(look(&conn).summary.status, "paused");
+
+        // Moving the start date behind the question.
+        let open = look(&conn);
+        conn.execute("UPDATE campaigns SET start_date='2027-02-01'", []).unwrap();
+        refused(resume_campaign(&mut conn, &id, on_screen(&open), "remote").map(drop));
+
+        // The approval now lasts longer than the one on screen, and nothing else differs.
+        let open = look(&conn);
+        conn.execute("UPDATE campaign_approvals SET expires_at='2027-12-01T00:00:00+00:00'", []).unwrap();
+        refused(resume_campaign(&mut conn, &id, on_screen(&open), "remote").map(drop));
+        let open = look(&conn);
+        assert_eq!(resume_campaign(&mut conn, &id, on_screen(&open), "remote").unwrap().summary.status, "approved");
+    }
+
+    #[test]
+    fn a_change_waiting_behind_an_approval_needs_its_own() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        static WAITING: AtomicBool = AtomicBool::new(false);
+        let file = std::env::temp_dir().join(format!("cxmail-race-{}.db", uuid::Uuid::new_v4()));
+        setup_db().execute("VACUUM INTO ?1", [file.to_str().unwrap()]).unwrap();
+        let open = || {
+            let c = Connection::open(&file).unwrap();
+            c.busy_timeout(std::time::Duration::from_secs(5)).unwrap();
+            c.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;").unwrap();
+            c
+        };
+        type Change = fn(&Connection, &str);
+        let changes: [(&str, Change); 2] = [
+            ("limit", |c, id| {
+                let input = UpdateCampaignInput { daily_cap: Some(49), ..Default::default() };
+                update_campaign(c, id, input, "mcp").unwrap();
+            }),
+            ("people", |c, id| {
+                add_recipients(c, id, &[rec("late@new.example", "Late", "New")], "mcp").unwrap();
+            }),
+        ];
+        for (what, change) in changes {
+            let mut me = open();
+            let id = draft_with_recipients(&me);
+            let shown = get_campaign_detail(&me, &id).unwrap().unwrap();
+            assert_ne!(shown.summary.daily_cap, 49);
+            let theirs = open();
+            theirs
+                .busy_handler(Some(|tries| {
+                    WAITING.store(true, Ordering::SeqCst);
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                    tries < 2000
+                }))
+                .unwrap();
+            WAITING.store(false, Ordering::SeqCst);
+            std::thread::scope(|scope| {
+                let tx = me.transaction_with_behavior(TransactionBehavior::Immediate).unwrap();
+                let id = &id;
+                let agent = scope.spawn(move || change(&theirs, id));
+                // Approve only once the change is at the lock, having read whatever it reads first.
+                while !WAITING.load(Ordering::SeqCst) {
+                    assert!(!agent.is_finished(), "{what} never waited for the approval");
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                }
+                approve_locked(&tx, id, on_screen(&shown), "desktop").unwrap();
+                tx.commit().unwrap();
+                agent.join().unwrap();
+            });
+            let now = get_campaign_summary(&me, &id).unwrap().unwrap();
+            assert!(now.needs_reapproval, "{what} changed under an approval that never saw it");
+        }
+        for end in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{end}", file.display()));
+        }
     }
 
     #[test]

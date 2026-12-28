@@ -5,10 +5,11 @@ import { api } from "@/lib/tauri";
 import { requestCampaignFocus, takeCampaignFocus } from "@/lib/campaignLink";
 import { useUIStore } from "@/stores/uiStore";
 import { useEmailDrafts } from "@/components/campaigns/emailDrafts";
-import type { CampaignChange, CampaignDetail, CampaignEmail, CampaignPreview, CampaignSummary } from "@/types/campaigns";
+import type { CampaignApproval, CampaignChange, CampaignDetail, CampaignEmail, CampaignPreview, CampaignSummary } from "@/types/campaigns";
 
 const STEPS_SHA = "a".repeat(64);
 const LIST_SHA = "b".repeat(64);
+const TERMS_SHA = "7".repeat(64);
 
 const summaryFixture: CampaignSummary = {
   id: "camp-1",
@@ -122,6 +123,7 @@ const detailFixture: CampaignDetail = {
   ],
   steps_sha256: STEPS_SHA,
   list_sha256: LIST_SHA,
+  terms_sha256: TERMS_SHA,
 };
 
 const previewFixture: CampaignPreview = {
@@ -170,6 +172,7 @@ const previewFixture: CampaignPreview = {
   estimated_expiry: "2026-12-13T10:00:00Z",
   steps_sha256: STEPS_SHA,
   list_sha256: LIST_SHA,
+  terms_sha256: TERMS_SHA,
   needs_reapproval: false,
   reapproval_kind: null,
   blockers: [],
@@ -213,6 +216,12 @@ const changeFixture: CampaignChange = {
     ],
   },
 };
+/** The approval on record once that wording is approved. */
+const approvedNew = {
+  expires_at: "2099-01-01T00:00:00Z",
+  steps_sha256: changeFixture.preview.steps_sha256,
+  list_sha256: changeFixture.preview.list_sha256,
+} as CampaignApproval;
 
 const emailFixture: CampaignEmail = {
   campaign_id: "camp-1",
@@ -291,7 +300,7 @@ describe("CampaignsView", () => {
     expect(approve).not.toHaveBeenCalled();
 
     fireEvent.click((await ask(APPROVE)).getByRole("button", { name: "Approve" }));
-    await waitFor(() => expect(approve).toHaveBeenCalledWith("camp-1", STEPS_SHA, LIST_SHA));
+    await waitFor(() => expect(approve).toHaveBeenCalledWith("camp-1", STEPS_SHA, LIST_SHA, TERMS_SHA));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(approve).toHaveBeenCalledTimes(1);
   });
@@ -304,48 +313,44 @@ describe("CampaignsView", () => {
     expect(button(APPROVE).disabled).toBe(true);
   });
 
-  it("won't approve a start date other than the one it asked about", async () => {
-    const dated: CampaignSummary = { ...summaryFixture, start_date: "2030-01-14" };
-    rows([dated]);
-    vi.mocked(api.campaigns.preview).mockResolvedValue({ ...previewFixture, start_date: "2030-01-14" });
-    const approve = vi.spyOn(api.campaigns, "approve").mockResolvedValue({} as never);
+  it("won't approve a schedule other than the one it asked about", async () => {
+    // The Mac that runs campaigns compares it. Somebody cleared the start date on the phone.
+    const changed = "The schedule, the sender or the campaign’s status changed since you opened this, so nothing was approved.";
+    const approve = vi.spyOn(api.campaigns, "approve").mockRejectedValue(`fingerprint_mismatch: ${changed.replace("The", "the")}`);
     render(<CampaignsView />);
-    const question = await ask(APPROVE);
-    // Somebody clears it on the phone while the question is open.
-    vi.mocked(api.campaigns.list).mockResolvedValue([{ ...dated, start_date: null }]);
-    fireEvent.click(question.getByRole("button", { name: "Approve" }));
-    expect(await screen.findByText("The schedule or sender changed since you opened this, so nothing was approved.")).toBeTruthy();
-    expect(approve).not.toHaveBeenCalled();
+    fireEvent.click((await ask(APPROVE)).getByRole("button", { name: "Approve" }));
+    expect(await screen.findByText(changed)).toBeTruthy();
+    expect(approve).toHaveBeenCalledTimes(1);
     expect(dialog().queryByRole("button", { name: "Approve" })).toBeNull();
   });
 
-  it("won't restart a campaign somebody paused behind the question", async () => {
-    vi.mocked(api.campaigns.change).mockResolvedValue(changeFixture);
-    const approve = vi.spyOn(api.campaigns, "approveChange").mockResolvedValue(undefined);
-    const approved = { created_at: "2026-12-01T00:00:00Z", expires_at: "2099-01-01T00:00:00Z" } as never;
-    const running: CampaignSummary = { ...summaryFixture, status: "approved", latest_approval: approved };
-    rows([running]);
+  it("reads the campaign again when its schedule isn't the one being offered", async () => {
+    vi.mocked(api.campaigns.preview).mockResolvedValue({ ...previewFixture, terms_sha256: "9".repeat(64) });
+    const detail = rows([summaryFixture]);
     render(<CampaignsView />);
-    const question = await ask("Approve new wording");
-    vi.mocked(api.campaigns.list).mockResolvedValue([{ ...running, status: "paused", pause_reason: "remote_pause" }]);
-    fireEvent.click(question.getByRole("button", { name: "Approve" }));
-    expect(await screen.findByText("The campaign changed since you opened this, so nothing was approved.")).toBeTruthy();
-    expect(approve).not.toHaveBeenCalled();
+    await waitFor(() => expect(detail.mock.calls.length).toBeGreaterThan(1));
+    expect(button(APPROVE).disabled).toBe(true);
   });
 
-  it("asks again when another read overtakes its check, and approves nothing it can't check", async () => {
-    const approve = vi.spyOn(api.campaigns, "approve").mockResolvedValue({} as never);
+  const approved: CampaignSummary = {
+    ...summaryFixture,
+    status: "approved",
+    latest_approval: { expires_at: "2099-01-01T00:00:00Z", steps_sha256: STEPS_SHA, list_sha256: LIST_SHA } as CampaignApproval,
+  };
+  const LOST = "No answer from studio. The change may have gone through, so refresh before trying again.";
+  it.each([
+    ["a lost answer that was a yes", LOST, approved, true],
+    ["a lost answer, now on another schedule", LOST, { ...approved, start_date: "2030-03-04" }, false],
+    ["a lost answer, now approved for longer", LOST, { ...approved, approval_ttl_days: 30 }, false],
+    ["a refusal, approved elsewhere", "fingerprint_mismatch: changed", approved, false],
+  ])("calls it done only when its own yes went through: %s", async (_, error, now, done) => {
+    vi.spyOn(api.campaigns, "approve").mockRejectedValue(error);
     render(<CampaignsView />);
     const question = await ask(APPROVE);
-    const list = vi.mocked(api.campaigns.list);
-    let slow!: (rows: CampaignSummary[]) => void;
-    list.mockImplementationOnce(() => new Promise((done) => (slow = done)));
+    vi.mocked(api.campaigns.list).mockResolvedValue([now]);
     fireEvent.click(question.getByRole("button", { name: "Approve" }));
-    list.mockRejectedValue("No answer from studio.");
-    fireEvent.click(screen.getByRole("button", { name: "Refresh campaigns", hidden: true }));
-    slow([summaryFixture]);
-    expect(await screen.findByText("Couldn’t check the campaign, so nothing was approved.")).toBeTruthy();
-    expect(approve).not.toHaveBeenCalled();
+    if (done) await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    else expect(await screen.findByRole("button", { name: "Look at the campaign again" })).toBeTruthy();
   });
 
   it("offers no second approval while the first is still being read back", async () => {
@@ -412,7 +417,7 @@ describe("CampaignsView", () => {
     const resume = vi.spyOn(api.campaigns, "resume").mockResolvedValue(detailFixture);
     render(<CampaignsView />);
     fireEvent.click((await ask("Resume sending")).getByRole("button", { name: "Resume" }));
-    await waitFor(() => expect(resume).toHaveBeenCalledWith("camp-1", STEPS_SHA, LIST_SHA));
+    await waitFor(() => expect(resume).toHaveBeenCalledWith("camp-1", STEPS_SHA, LIST_SHA, TERMS_SHA));
   });
 
   it("pauses at once and stops only after a question", async () => {
@@ -622,7 +627,7 @@ describe("prepared wording", () => {
     expect(question.getByText("Approve the new wording for 1 person?")).toBeTruthy();
     expect(calls.approveChange).not.toHaveBeenCalled();
     fireEvent.click(question.getByRole("button", { name: "Approve" }));
-    await waitFor(() => expect(calls.approveChange).toHaveBeenCalledWith("camp-1", REVIEW_SHA, "d".repeat(64), LIST_SHA));
+    await waitFor(() => expect(calls.approveChange).toHaveBeenCalledWith("camp-1", REVIEW_SHA, "d".repeat(64), LIST_SHA, TERMS_SHA));
     expect(calls.approve).not.toHaveBeenCalled();
     expect(calls.preview).not.toHaveBeenCalled();
   });
@@ -634,7 +639,7 @@ describe("prepared wording", () => {
     rows([summaryFixture], { steps_sha256: "d".repeat(64) });
     render(<CampaignsView />);
     fireEvent.click((await ask(NEW)).getByRole("button", { name: "Approve" }));
-    await waitFor(() => expect(calls.approve).toHaveBeenCalledWith("camp-1", "d".repeat(64), LIST_SHA, REVIEW_SHA));
+    await waitFor(() => expect(calls.approve).toHaveBeenCalledWith("camp-1", "d".repeat(64), LIST_SHA, TERMS_SHA, REVIEW_SHA));
     expect(calls.approveChange).not.toHaveBeenCalled();
   });
 
@@ -687,12 +692,27 @@ describe("prepared wording", () => {
     expect(calls.approveChange).toHaveBeenCalledTimes(1);
   });
 
-  it("closes when a lost answer turns out to have been approved", async () => {
+  it("doesn't call new wording approved when somebody resumed the old", async () => {
     const calls = show();
     vi.mocked(api.campaigns.change).mockResolvedValue(changeFixture);
     calls.approveChange.mockImplementation(async () => {
+      // The wording is older than that resume now, so it is no longer offered either.
       vi.mocked(api.campaigns.change).mockResolvedValue(null);
-      rows([{ ...summaryFixture, status: "approved" }]);
+      rows([{ ...summaryFixture, status: "approved", latest_approval: { ...approvedNew, steps_sha256: "old" } }]);
+      throw Error("Reload and review the proposal again.");
+    });
+    render(<CampaignsView />);
+    fireEvent.click((await ask(NEW)).getByRole("button", { name: "Approve" }));
+    expect(await screen.findByText("Reload and review the proposal again.")).toBeTruthy();
+  });
+
+  it.each(["paused", "sending"] as const)("closes when a lost answer turns out to have been approved (%s)", async (status) => {
+    const calls = show();
+    rows([{ ...summaryFixture, status }]);
+    vi.mocked(api.campaigns.change).mockResolvedValue(changeFixture);
+    calls.approveChange.mockImplementation(async () => {
+      vi.mocked(api.campaigns.change).mockResolvedValue(null);
+      rows([{ ...summaryFixture, status: "approved", latest_approval: approvedNew }]);
       throw Error("No answer from studio. The change may have gone through.");
     });
     render(<CampaignsView />);
@@ -827,7 +847,7 @@ describe("campaign links", () => {
     finish(previewFixture);
     await new Promise((done) => setTimeout(done, 20));
     fireEvent.click((await ask("Approve emails to 7 people")).getByRole("button", { name: "Approve" }));
-    await waitFor(() => expect(approve).toHaveBeenCalledWith("camp-2", STEPS_SHA, LIST_SHA));
+    await waitFor(() => expect(approve).toHaveBeenCalledWith("camp-2", STEPS_SHA, LIST_SHA, TERMS_SHA));
   });
 });
 

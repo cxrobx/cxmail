@@ -156,7 +156,7 @@ struct CampaignDetailView: View {
     // Approving. Only what the mini says about the version on screen can be approved.
     @State private var preview: CampaignPreview?
     @State private var previewError: String?
-    @State private var approving: CampaignPreview?
+    @State private var approving: Approving?
     @State private var approvedTick = 0
     @State private var reloads = 0
     /// It changed between opening and approving.
@@ -205,7 +205,7 @@ struct CampaignDetailView: View {
         }
         .sheet(item: $approving) { shown in
             if let summary {
-                CampaignApproveSheet(store: store, summary: summary, detail: detail, preview: shown) { outcome in
+                CampaignApproveSheet(store: store, summary: summary, detail: detail, preview: shown.preview, mode: shown.mode) { outcome in
                     approving = nil
                     switch outcome {
                     case .done: approvedTick += 1; changed = false
@@ -225,7 +225,7 @@ struct CampaignDetailView: View {
 
     @ViewBuilder private func content(_ summary: CampaignSummary) -> some View {
         CampaignHeader(title: summary.name, line: summary.senderEmail.map { "From \($0)" } ?? "No sending account")
-        if changed {
+        if changed, offered(summary) != nil {
             notice("This campaign changed after you opened it. Look through it again before you approve.", "arrow.triangle.2.circlepath")
                 .accessibilityIdentifier("campaignChanged")
         }
@@ -364,15 +364,22 @@ struct CampaignDetailView: View {
     /// The mini's words for a draft whose prepared text nobody has approved.
     private static let waitingWording = "Newer wording is waiting"
 
+    /// The question on screen. A resume stays a resume: if the approval runs out meanwhile,
+    /// the answer is refused, never turned into a new approval.
+    private struct Approving: Identifiable {
+        var preview: CampaignPreview
+        var mode: CampaignReviewMode
+        var id: String { preview.campaignId }
+    }
     /// What the approval would cover. A new value fetches a fresh preview.
     private struct Reviewed: Equatable {
         var mode: CampaignReviewMode?
-        var steps, list: String?
+        var steps, list, terms: String?
         var setup: CampaignSettings?
         var reloads: Int
     }
     private var reviewed: Reviewed {
-        .init(mode: summary.flatMap(offered), steps: detail?.stepsSha256, list: detail?.listSha256, setup: store.settings, reloads: reloads)
+        .init(mode: summary.flatMap(offered), steps: detail?.stepsSha256, list: detail?.listSha256, terms: detail?.termsSha256, setup: store.settings, reloads: reloads)
     }
     /// What this screen can offer at the bottom.
     private func offered(_ summary: CampaignSummary) -> CampaignReviewMode? {
@@ -400,7 +407,7 @@ struct CampaignDetailView: View {
                     Text(previewError).font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
                     CampaignButton(title: "Try again", secondary: true) { reloads += 1 }.accessibilityIdentifier("reloadCampaignPreview")
                 } else {
-                    CampaignButton(title: action(summary, mode)) { approving = preview }
+                    CampaignButton(title: action(summary, mode)) { approving = preview.map { .init(preview: $0, mode: mode) } }
                         .disabled(!ready)
                         .accessibilityHint("Asks you to confirm first")
                         .accessibilityIdentifier("approveCampaign")
@@ -469,7 +476,6 @@ extension CampaignPreview {
         return summary.amount(eligibleCount ?? summary.tally.pending)
     }
 }
-extension CampaignPreview: Identifiable { var id: String { campaignId } }
 
 // MARK: - Approve
 
@@ -480,11 +486,10 @@ struct CampaignApproveSheet: View {
     let summary: CampaignSummary
     let detail: CampaignDetail?
     let preview: CampaignPreview
+    let mode: CampaignReviewMode
     let finish: (Outcome) -> Void
     @State private var saving = false
     @State private var error: String?
-
-    private var mode: CampaignReviewMode { summary.reviewMode ?? .approve }
 
     var body: some View {
         CampaignQuestion {

@@ -359,7 +359,7 @@ See `specs/scheduled-send-proposals.md`.
 Human-only approval and resume run exclusively through Desktop Tauri IPC or CXMail Remote's
 signed-helper subcommands (`cxmail-mcp remote campaign-list|campaign-detail|campaign-preview|
 campaign-approve|campaign-resume|campaign-pause|campaign-stop|campaign-delete`), requiring the exact
-`(steps_sha256, list_sha256)` pair shown on screen. Direct shell invocation of
+`(steps_sha256, list_sha256, terms_sha256)` shown on screen. Direct shell invocation of
 `campaign-approve`, `campaign-resume`, or `send-draft` is blocked by the Claude Code
 PreToolUse hook (`~/.claude/hooks/deny-secret-exposure.sh`).
 

@@ -140,10 +140,11 @@ extension CampaignDetail {
             .map { ($0.key, $0.value.map(\.email)) }.sorted { $0.reason < $1.reason }
     }
 
-    /// Emails that won't go out as things stand.
+    /// People whose first email won't go out as things stand.
     var onHold: Int {
-        Set((edits ?? []).map(\.recipientId))
-            .union((emailCheck?.emails ?? []).filter { $0.state != "allowed" }.map(\.id)).count
+        let held = Set((edits ?? []).map(\.recipientId))
+            .union((emailCheck?.emails ?? []).filter { $0.state != "allowed" }.map(\.id))
+        return (recipients ?? []).count { $0.status == "pending" && held.contains($0.id) }
     }
 }
 
@@ -156,11 +157,12 @@ extension CampaignSummary {
     func amount(_ n: Int) -> String { oneEmailEach ? Self.emails(n) : "emails to \(Self.people(n))" }
     private static func capitalized(_ text: String) -> String { text.prefix(1).uppercased() + text.dropFirst() }
 
-    /// `detail` is nil while it loads: the numbers are already right, the check isn't known yet.
+    /// `detail` is nil while it loads, and stays nil if it can't: what the check holds isn't
+    /// known then, so nothing is promised.
     func headline(_ detail: CampaignDetail?, needsYou: Bool, now: Date = .now) -> CampaignHeadline {
         let hold = min(detail?.onHold ?? suggestedEdits, tally.pending)
         let going = tally.pending - hold
-        let held = hold == 0 ? nil : "\(hold.formatted()) \(going > 0 ? "more " : "")\(hold == 1 ? "is" : "are") on hold."
+        let held = detail == nil || hold == 0 ? nil : "\(hold.formatted()) \(going > 0 ? "more " : "")\(hold == 1 ? "is" : "are") on hold."
         func join(_ parts: String?...) -> String { parts.compactMap { $0 }.joined(separator: " ") }
         func card(_ state: String, _ symbol: String, _ tint: Color, _ big: String, _ note: String) -> CampaignHeadline {
             .init(state: state, symbol: symbol, tint: tint, big: big, note: note)
@@ -208,21 +210,35 @@ extension CampaignSummary {
                             (stepCount ?? 0) == 0 ? "It has no emails yet." : "It has nobody to send to yet.")
             }
             let finish = (detail?.performance?.forecast.finish)
-                .flatMap { CampaignFormat.startDay(String($0.prefix(10))) }.map { "Should finish by \(CampaignFormat.monthDay($0))." }
+                .flatMap { CampaignFormat.startDay(String($0.prefix(10))) }
+                .flatMap { $0 > firstSendDay ?? now ? $0 : nil }.map { "Should finish by \(CampaignFormat.monthDay($0))." }
             return card("Waiting for your approval", "exclamationmark.circle.fill", .mailCaution,
-                        Self.capitalized(amount(tally.pending)) + " would start " + (ahead ? day! : "as soon as you approve"),
+                        going <= 0 ? "Nothing would go out yet"
+                            : detail == nil ? Self.capitalized(amount(tally.pending)) + (oneEmailEach && tally.pending == 1 ? " is" : " are") + " waiting for you"
+                            : Self.capitalized(amount(going)) + " would start " + (ahead ? day! : "as soon as you approve"),
                         join(checked(detail?.emailCheck), finish))
         }
-        // Approved, or already sending.
+        // Approved, or already sending. The list's own time comes from the schedule alone, so
+        // it can name one when nothing may send.
+        let due = CampaignFormat.date(detail?.summary.nextSendAt)
         if tally.sendsSent > 0 {
-            let next = CampaignFormat.date(nextSendAt).map { "Next one around \(CampaignFormat.soon($0, now: now))." }
+            let next = due.map { "Next one around \(CampaignFormat.soon($0, now: now))." }
             return card("Sending", "paperplane.circle.fill", .mailGood, results,
-                        join(next, going > 0 ? "\(Self.people(going)) still to email." : nil, held))
+                        join(next, going > 0 ? "\(Self.people(detail == nil ? tally.pending : going)) still to email." : nil, held))
+        }
+        // Handed to the mail server, and the answer isn't recorded yet.
+        if (tally.sendsTotal ?? 0) - tally.sendsUnknown - tally.sendsFailed > 0 {
+            return card("Sending", "paperplane.circle.fill", .mailGood, "The first email is going out now", join(held))
         }
         let calm = needsYou || hold > 0 ? nil : "Nothing needs you."
         guard going > 0 else {
+            guard hold > 0 else { return card("Approved", "checkmark.circle.fill", .mailGood, "Nobody is waiting for a first email", "") }
             return card("Approved", "checkmark.circle.fill", .mailGood, "Nothing can go out yet",
-                        hold > 0 ? "\(Self.capitalized(amount(hold))) \(hold == 1 && oneEmailEach ? "is" : "are") on hold." : "")
+                        "\(Self.capitalized(amount(hold))) \(hold == 1 && oneEmailEach ? "is" : "are") on hold.")
+        }
+        guard detail != nil else {
+            return card("Approved", "checkmark.circle.fill", .mailGood, ahead ? "Set to start \(day!)" : "Ready to go",
+                        ahead ? "Starting at \(opensAt)." : "")
         }
         if ahead, let day {
             // More than a day's worth only starts then.
@@ -230,7 +246,7 @@ extension CampaignSummary {
             return card("Approved", "checkmark.circle.fill", .mailGood, Self.capitalized(amount(going)) + " \(verb) \(day)",
                         join("Starting at \(opensAt).", held, calm))
         }
-        let next = CampaignFormat.date(nextSendAt).map { "The first goes around \(CampaignFormat.soon($0, now: now))." }
+        let next = due.map { "The first goes around \(CampaignFormat.soon($0, now: now))." }
         return card("Approved", "checkmark.circle.fill", .mailGood,
                     Self.capitalized(amount(going)) + (oneEmailEach && going == 1 ? " is" : " are") + " ready to go", join(next, held, calm))
     }
@@ -241,9 +257,12 @@ extension CampaignSummary {
     }
     private func checked(_ check: CampaignEmailCheck?) -> String? {
         guard let check, !check.isEmpty else { return nil }
-        let fine = check.passed + check.allowed
-        if check.stopped == 0 { return fine == 1 ? "It passed the email check." : "All \(fine.formatted()) passed the email check." }
-        return "\(fine.formatted()) passed the email check. \(check.stopped.formatted()) won’t send yet."
+        guard check.stopped + check.allowed > 0 else {
+            return check.passed == 1 ? "It passed the email check." : "All \(check.passed.formatted()) passed the email check."
+        }
+        return ["\(check.passed.formatted()) passed the email check.",
+                check.allowed > 0 ? "\(check.allowed.formatted()) \(check.allowed == 1 ? "goes" : "go") out anyway." : nil,
+                check.stopped > 0 ? "\(check.stopped.formatted()) won’t send yet." : nil].compactMap { $0 }.joined(separator: " ")
     }
 }
 

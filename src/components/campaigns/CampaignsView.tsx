@@ -5,7 +5,7 @@ import { AlertTriangle, ArrowLeft, Megaphone, MoreHorizontal, Pause, RefreshCw, 
 import { useCampaignHost } from "@/hooks/useCampaignHost";
 import { CAMPAIGN_FOCUS_EVENT, takeCampaignFocus } from "@/lib/campaignLink";
 import {
-  approvalKey,
+  answerLost,
   approveAmount,
   approveQuestion,
   canDelete,
@@ -19,7 +19,7 @@ import {
   plainError,
   releasable,
   reviewMode,
-  scheduleKey,
+  runsAsShown,
   type Headline,
 } from "@/lib/campaigns";
 import { api } from "@/lib/tauri";
@@ -155,9 +155,7 @@ export default function CampaignsView() {
       selectedId,
       detail.steps_sha256,
       detail.list_sha256,
-      detail.summary.status,
-      detail.summary.needs_reapproval,
-      scheduleKey(detail.summary),
+      detail.terms_sha256,
     ].join("|");
   useEffect(() => {
     if (reviewed && latest.current) void loadReview(latest.current);
@@ -669,40 +667,31 @@ function Approve({
   // Worded once, so an update behind the question can't change what it says.
   const [ask] = useState(() => approveQuestion(campaign, detail, preview, plan));
   const [mode] = useState(() => (plan ? "approve" : reviewMode(campaign)));
-  const [wasActive] = useState(() => isActive(campaign));
-  const [stood] = useState(() => approvalKey(campaign));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   async function submit() {
     if (busy) return;
     setBusy(true);
-    const live = await onCheck();
-    const done = (c: CampaignSummary | null) => c !== null && !wasActive && isActive(c) && !c.needs_reapproval;
-    // Approved on another device meanwhile, or by an answer that got lost.
-    if (done(live)) return onDone();
-    const moved = live && (scheduleKey(live) !== scheduleKey(preview) ? "The schedule or sender" : approvalKey(live) !== stood && "The campaign");
-    if (!live || moved) {
-      setError(moved ? `${moved} changed since you opened this, so nothing was approved.` : "Couldn’t check the campaign, so nothing was approved.");
-      setBusy(false);
-      return;
-    }
+    const terms = preview.terms_sha256 ?? "";
     try {
-      if (mode === "resume") await api.campaigns.resume(id, preview.steps_sha256, preview.list_sha256);
+      if (mode === "resume") await api.campaigns.resume(id, preview.steps_sha256, preview.list_sha256, terms);
       else if (plan && !plan.staged)
-        await api.campaigns.approveChange(id, plan.review_sha256, preview.steps_sha256, preview.list_sha256);
+        await api.campaigns.approveChange(id, plan.review_sha256, preview.steps_sha256, preview.list_sha256, terms);
       else
         await api.campaigns.approve(
           id,
           preview.steps_sha256,
           preview.list_sha256,
+          terms,
           ...(preview.review_sha256 ? [preview.review_sha256] : []),
         );
       onDone();
     } catch (err) {
-      // A lost answer may still have gone through. Never offer to send it twice: what
-      // the campaign says now has to be on screen first.
-      if (done(await onCheck())) return onDone();
+      // An answer that got lost may have been a yes. Never offer to send it twice: what the
+      // campaign says now has to be on screen first.
+      const now = answerLost(err) ? await onCheck() : null;
+      if (now && runsAsShown(now, preview)) return onDone();
       setError(plainError(err));
       setBusy(false);
     }

@@ -117,7 +117,8 @@ final class CampaignsStore {
     /// Sends exactly the fingerprints of the preview the person was shown.
     func review(_ preview: CampaignPreview, mode: CampaignReviewMode, applyingPlan: Bool = false) async throws {
         guard !mutating, let prints = preview.fingerprints else { throw MailError.unexpected }
-        var body: [String: Any] = ["campaign_id": preview.campaignId, "steps_sha256": prints.steps, "list_sha256": prints.list]
+        var body: [String: Any] = ["campaign_id": preview.campaignId, "steps_sha256": prints.steps, "list_sha256": prints.list,
+                                   "terms_sha256": prints.terms]
         if mode == .approve, let version = preview.reviewSha256 {
             guard CampaignFormat.isDigest(version) else { throw MailError.unexpected }
             body["review_sha256"] = version

@@ -249,15 +249,18 @@ final class CampaignTests: XCTestCase {
          "daily_cap":30,"sends_today_account":0,"min_gap_seconds":90,"max_gap_seconds":180,"window_days":"1,2,3,4,5",
          "window_start_hour":8,"window_end_hour":18,"approval_ttl_days":14,"estimated_expiry":"2026-12-13T10:00:00.123+00:00",
          "steps_sha256":"\(String(repeating: "a", count: 64))","list_sha256":"\(String(repeating: "b", count: 64))",
-         "needs_reapproval":false,"reapproval_kind":null,"blockers":[]}
+         "terms_sha256":"\(String(repeating: "c", count: 64))","needs_reapproval":false,"reapproval_kind":null,"blockers":[]}
         """
         var p = try decode(CampaignPreview.self, json)
         XCTAssertEqual(p.samples?.first?.steps?.first?.bodyPlain, "Hello")
         XCTAssertEqual(p.exclusions?.first?.count, 2)
         XCTAssertNotNil(CampaignFormat.date(p.estimatedExpiry), "RFC 3339 with fractional seconds must parse")
         XCTAssertNotNil(p.fingerprints)
+        let whole = p
         p.listSha256 = "short"
-        XCTAssertNil(p.fingerprints, "Never approve without both full digests")
+        XCTAssertNil(p.fingerprints, "Never approve without every full digest")
+        p = whole; p.termsSha256 = nil
+        XCTAssertNil(p.fingerprints, "A mini that can't say which schedule it showed can't be approved")
     }
 
     /// A mini from before the switch doesn't send it, and always prints the address.
@@ -348,7 +351,7 @@ final class CampaignTests: XCTestCase {
         FailingProtocol.calls = 0; FailingProtocol.responseCode = 409
         FailingProtocol.responseBody = #"{"error":"fingerprint_mismatch: campaign changed","code":"fingerprint_mismatch"}"#
         defer { FailingProtocol.responseCode = 502; FailingProtocol.responseBody = #"{"error":"The mini is unavailable"}"# }
-        let preview = CampaignPreview(campaignId: "c-1", stepsSha256: String(repeating: "a", count: 64), listSha256: String(repeating: "b", count: 64))
+        let preview = CampaignPreview(campaignId: "c-1", stepsSha256: String(repeating: "a", count: 64), listSha256: String(repeating: "b", count: 64), termsSha256: String(repeating: "c", count: 64))
         do { try await store.review(preview, mode: .approve); XCTFail("Must fail") }
         catch MailError.campaignChanged { } catch { XCTFail("Expected campaignChanged, got \(error)") }
         XCTAssertEqual(FailingProtocol.calls, 1, "Approval must never retry itself")
@@ -373,9 +376,16 @@ final class CampaignTests: XCTestCase {
         var preview = try await store.preview("cmp_open_house")
         XCTAssertEqual(preview.samples?.count, 3)
         XCTAssertTrue(preview.blockers?.isEmpty ?? false)
+        let shown = preview
         preview.listSha256 = String(repeating: "0", count: 64)
         do { try await store.review(preview, mode: .approve); XCTFail("Stale fingerprints must be refused") }
         catch MailError.campaignChanged { }
+        // Only the schedule, the sender or where it stands moved.
+        preview = shown; preview.termsSha256 = String(repeating: "0", count: 64)
+        for mode in [CampaignReviewMode.approve, .resume] {
+            do { try await store.review(preview, mode: mode); XCTFail("A schedule nobody saw must be refused") }
+            catch MailError.campaignChanged { }
+        }
     }
 
     // MARK: What the campaign screen says
@@ -405,32 +415,67 @@ final class CampaignTests: XCTestCase {
     }
 
     func testTheCardSaysWhatGoesOutAndWhen() throws {
-        func card(_ c: CampaignSummary, _ d: CampaignDetail? = nil, needs: Bool = false) -> CampaignHeadline { c.headline(d, needsYou: needs, now: Self.now) }
+        /// Everybody still pending, the first few with an edit waiting.
+        func known(_ c: CampaignSummary) throws -> CampaignDetail {
+            let people = (0..<c.tally.pending).map { #"{"id":\#($0),"email":"p\#($0)@one.example","status":"pending"}"# }
+            let edits = (0..<c.suggestedEdits).map { #"{"recipient_id":\#($0),"email":"p\#($0)@one.example","subject":"","created_at":"x","stale":false,"check":null}"# }
+            var made = try decode(CampaignDetail.self, """
+            {"summary":\(Self.summaryJSON),"steps":[],"recipients":[\(people.joined(separator: ","))],
+             "edits":[\(edits.joined(separator: ","))]}
+            """)
+            made.summary = c
+            return made
+        }
+        func card(_ c: CampaignSummary, _ d: CampaignDetail? = nil, needs: Bool = false) throws -> CampaignHeadline {
+            try c.headline(d ?? known(c), needsYou: needs, now: Self.now)
+        }
         let day = CampaignFormat.longDay(try XCTUnwrap(CampaignFormat.startDay("2027-01-05")))
-        var c = card(try small("approved"))
+        var c = try card(small("approved"))
         XCTAssertEqual([c.state, c.big, c.note], ["Approved", "4 emails go out \(day)", "Starting at \(CampaignFormat.hour(8)). Nothing needs you."])
-        c = card(try small("approved", pending: 1))
+        c = try card(small("approved", pending: 1))
         XCTAssertEqual(c.big, "1 email goes out \(day)")
-        c = card(try small("approved", pending: 90, steps: 2))
+        c = try card(small("approved", pending: 90, steps: 2))
         XCTAssertEqual(c.big, "Emails to 90 people start \(day)", "More than one day's worth only starts then")
-        c = card(try small("approved", #""edits_waiting":1,"#), needs: true)
+        c = try card(small("approved", #""edits_waiting":1,"#), needs: true)
         XCTAssertEqual([c.big, c.note], ["3 emails go out \(day)", "Starting at \(CampaignFormat.hour(8)). 1 more is on hold."])
-        c = card(try small("approved", #""edits_waiting":1,"#, pending: 1), needs: true)
+        c = try card(small("approved", #""edits_waiting":1,"#, pending: 1), needs: true)
         XCTAssertEqual([c.big, c.note], ["Nothing can go out yet", "1 email is on hold."])
-        c = card(try small("draft"))
+        c = try card(small("draft"))
         XCTAssertEqual([c.state, c.big], ["Waiting for your approval", "4 emails would start \(day)"])
-        XCTAssertEqual(card(try small("draft", start: nil)).big, "4 emails would start as soon as you approve")
-        XCTAssertEqual(card(try small("draft", start: "2026-12-01")).big, "4 emails would start as soon as you approve", "A day already gone holds nothing back")
-        XCTAssertEqual(card(try small("draft", pending: 0)).big, "Not ready to approve")
+        XCTAssertEqual(try card(small("draft", start: nil)).big, "4 emails would start as soon as you approve")
+        XCTAssertEqual(try card(small("draft", start: "2026-12-01")).big, "4 emails would start as soon as you approve", "A day already gone holds nothing back")
+        XCTAssertEqual(try card(small("draft", pending: 0)).big, "Not ready to approve")
         // January 9 is a Saturday, and this one sends on weekdays.
         let monday = CampaignFormat.longDay(try XCTUnwrap(CampaignFormat.startDay("2027-01-11")))
         let weekend = try small("approved", #""window_days":"1,2,3,4,5","scheduled":true,"#, start: "2027-01-09")
-        XCTAssertEqual(card(weekend).big, "4 emails go out \(monday)")
+        XCTAssertEqual(try card(weekend).big, "4 emails go out \(monday)")
         XCTAssertTrue(weekend.badge.title.hasSuffix("11"), weekend.badge.title)
         XCTAssertEqual(try small("approved", #""window_days":"6,7","#, start: "2027-01-09").firstSendDay, CampaignFormat.startDay("2027-01-09"))
         XCTAssertEqual(try small("approved", #""window_days":"","#, start: "2027-01-09").firstSendDay, CampaignFormat.startDay("2027-01-09"))
         let checked = try detail(small("draft"), #","email_check":{"passed":3,"held":1,"unchecked":0,"allowed":0,"emails":[{"recipient_id":1,"email":"a@one.example","subject":"x","state":"held","content_sha256":"","reasons":[],"can_allow":true}]}"#)
-        XCTAssertEqual(card(checked.summary, checked).note, "3 passed the email check. 1 won’t send yet.")
+        XCTAssertEqual(try card(checked.summary, checked).note, "3 passed the email check. 1 won’t send yet.")
+        XCTAssertEqual(try card(checked.summary, checked).big, "3 emails would start \(day)", "The held one would not")
+        XCTAssertEqual(try card(small("draft", #""edits_waiting":1,"#, pending: 1)).big, "Nothing would go out yet")
+        // Somebody chose to send it anyway. That isn't passing.
+        let allowed = try detail(small("draft"), #","email_check":{"passed":3,"held":0,"unchecked":0,"allowed":1,"emails":[{"recipient_id":1,"email":"a@one.example","subject":"x","state":"allowed","content_sha256":"","reasons":[],"can_allow":false}]}"#)
+        XCTAssertEqual(try card(allowed.summary, allowed).note, "3 passed the email check. 1 goes out anyway.")
+        XCTAssertEqual(allowed.onHold, 0)
+        // Their first email is at the mail server, so nobody is stuck and nothing is recorded as sent.
+        c = try card(small("sending", pending: 0, counts: #","sends_total":1"#))
+        XCTAssertEqual([c.state, c.big], ["Sending", "The first email is going out now"])
+        c = try card(small("approved", counts: #","sends_total":2,"sends_failed":1,"sends_unknown":1"#))
+        XCTAssertEqual(c.state, "Approved", "Those are over")
+        XCTAssertEqual(try card(small("approved", pending: 0)).big, "Nobody is waiting for a first email")
+        // The check may hold every one of them, and that isn't known until the rest loads.
+        func early(_ c: CampaignSummary) -> [String] { let h = c.headline(nil, needsYou: false, now: Self.now); return [h.big, h.note] }
+        XCTAssertEqual(early(try small("draft")), ["4 emails are waiting for you", ""])
+        XCTAssertEqual(early(try small("draft", pending: 1)), ["1 email is waiting for you", ""])
+        XCTAssertEqual(early(try small("approved")), ["Set to start \(day)", "Starting at \(CampaignFormat.hour(8))."])
+        let due = #""next_send_at":"2026-12-29T15:00:00Z","#
+        XCTAssertEqual(early(try small("approved", due, start: nil)), ["Ready to go", ""])
+        XCTAssertEqual(early(try small("sending", due, counts: #","sends_sent":2"#)), ["2 sent", "4 people still to email."])
+        XCTAssertEqual(try card(small("sending", due, counts: #","sends_sent":2"#), known(small("sending"))).note, "4 people still to email.")
+        XCTAssertTrue(try card(small("sending", due, counts: #","sends_sent":2"#)).note.hasPrefix("Next one around"))
     }
 
     func testTheCardSaysWhyNothingGoesOut() throws {
@@ -472,16 +517,17 @@ final class CampaignTests: XCTestCase {
     func testOnlyAPreviewOfTheListedEmailsCanBeApproved() throws {
         let a = String(repeating: "a", count: 64), b = String(repeating: "b", count: 64)
         var d = try detail(small("draft"))
-        d.stepsSha256 = a; d.listSha256 = b
-        let preview = CampaignPreview(campaignId: "c-1", stepsSha256: a, listSha256: b)
+        d.stepsSha256 = a; d.listSha256 = b; d.termsSha256 = a
+        let preview = CampaignPreview(campaignId: "c-1", stepsSha256: a, listSha256: b, termsSha256: a)
         XCTAssertTrue(preview.covers(d))
         XCTAssertFalse(preview.covers(nil))
-        XCTAssertFalse(CampaignPreview(campaignId: "c-2", stepsSha256: a, listSha256: b).covers(d))
-        XCTAssertFalse(CampaignPreview(campaignId: "c-1", stepsSha256: a, listSha256: a).covers(d))
+        XCTAssertFalse(CampaignPreview(campaignId: "c-2", stepsSha256: a, listSha256: b, termsSha256: a).covers(d))
+        XCTAssertFalse(CampaignPreview(campaignId: "c-1", stepsSha256: a, listSha256: a, termsSha256: a).covers(d))
+        XCTAssertFalse(CampaignPreview(campaignId: "c-1", stepsSha256: a, listSha256: b, termsSha256: b).covers(d), "Another schedule")
         d.stepsSha256 = b
         XCTAssertFalse(preview.covers(d), "The words changed since")
-        d.stepsSha256 = nil; d.listSha256 = nil
-        XCTAssertFalse(CampaignPreview(campaignId: "c-1").covers(d), "Two missing codes are not a match")
+        d.stepsSha256 = nil; d.listSha256 = nil; d.termsSha256 = nil
+        XCTAssertFalse(CampaignPreview(campaignId: "c-1").covers(d), "Missing codes are not a match")
     }
 
     func testWhatNeedsYouAsksOncePerPerson() throws {

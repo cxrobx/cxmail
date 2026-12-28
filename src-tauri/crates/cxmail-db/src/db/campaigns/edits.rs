@@ -839,7 +839,7 @@ pub fn suggest(
 
 #[cfg(test)]
 mod tests {
-    use super::super::tests::{approve_now, rec, sample_create, setup_db, verdict};
+    use super::super::tests::{approve_now, on_screen, rec, sample_create, setup_db, verdict};
     use super::*;
 
     const ME: &str = "remote";
@@ -935,6 +935,7 @@ mod tests {
         let done = save(&mut conn, &typed(&e, &[("first_name", "  Samira ")]), ME, &none).unwrap();
         assert_eq!(done.parts[1].value, "Samira");
         let after = detail(&conn, &id);
+        assert_eq!(after.terms_sha256, before.terms_sha256, "an open question about the rest still stands");
         let (old, new) = (before.summary.latest_approval.unwrap(), after.summary.latest_approval.clone().unwrap());
         assert_eq!(new.list_sha256, after.list_sha256);
         assert_ne!(new.list_sha256, old.list_sha256);
@@ -1315,7 +1316,7 @@ mod tests {
         assert!(next(&mut conn).is_none());
         // It can still be resumed on the approval it had.
         let d = detail(&conn, &id);
-        resume_campaign(&mut conn, &id, &d.steps_sha256, &d.list_sha256, ME).unwrap();
+        resume_campaign(&mut conn, &id, on_screen(&d), ME).unwrap();
 
         // An expired approval stays expired.
         conn.execute("UPDATE campaign_approvals SET expires_at='2026-11-29T00:00:00+00:00'", []).unwrap();

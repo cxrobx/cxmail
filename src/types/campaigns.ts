@@ -230,6 +230,8 @@ export interface CampaignDetail {
   events: CampaignEvent[];
   steps_sha256: string;
   list_sha256: string;
+  /** The schedule, the sender and where it stands. Missing from an older Mac. */
+  terms_sha256?: string;
 }
 
 export interface CampaignSidebarSummary {
@@ -294,6 +296,8 @@ export interface CampaignPreview {
   start_date?: string | null;
   steps_sha256: string;
   list_sha256: string;
+  /** The schedule, the sender and where it stands. Missing from an older Mac. */
+  terms_sha256?: string;
   needs_reapproval: boolean;
   reapproval_kind: string | null;
   blockers: string[];

@@ -3,7 +3,7 @@
 //! Deliberately NOT MCP tools: `cxmail-mcp remote campaign-*` is invoked by the
 //! authenticated Remote web server (`remote/server.py`) over the signed helper
 //! binary, and every approval/resume requires the exact `(steps_sha256,
-//! list_sha256)` pair shown on screen — the same digest-binding contract as
+//! list_sha256, terms_sha256)` shown on screen — the same digest-binding contract as
 //! `remote_send.rs`.
 
 use crate::db;
@@ -14,7 +14,7 @@ pub use stage::{
     WAITING_WORDING,
 };
 use crate::db::campaigns::{
-    CampaignApproval, CampaignDetail, CampaignPreview, CampaignSummary,
+    CampaignApproval, CampaignDetail, CampaignPreview, CampaignSummary, Reviewed,
 };
 use crate::error::AppError;
 use rusqlite::Connection;
@@ -133,20 +133,11 @@ pub fn refuse_unapplied_wording(conn: &Connection, campaign_id: &str) -> Result<
 pub fn approve(
     db_path: &str,
     campaign_id: &str,
-    steps_sha256: &str,
-    list_sha256: &str,
-    version: Option<&str>,
+    seen: Reviewed<'_>,
 ) -> Result<CampaignApproval, AppError> {
     let mut conn = open_db(db_path)?;
     refuse_unapplied_wording(&conn, campaign_id)?;
-    let approval = db::campaigns::approve_reviewed_campaign(
-        &mut conn,
-        campaign_id,
-        steps_sha256,
-        list_sha256,
-        "remote",
-        version,
-    )?;
+    let approval = db::campaigns::approve_reviewed_campaign(&mut conn, campaign_id, seen, "remote")?;
     notify_approval(&conn, campaign_id);
     Ok(approval)
 }
@@ -256,17 +247,10 @@ pub fn record_checks(db_path: &str, input: impl std::io::Read) -> Result<usize, 
 pub fn resume(
     db_path: &str,
     campaign_id: &str,
-    steps_sha256: &str,
-    list_sha256: &str,
+    seen: Reviewed<'_>,
 ) -> Result<CampaignDetail, AppError> {
     let mut conn = open_db(db_path)?;
-    let detail = db::campaigns::resume_campaign(
-        &mut conn,
-        campaign_id,
-        steps_sha256,
-        list_sha256,
-        "remote",
-    )?;
+    let detail = db::campaigns::resume_campaign(&mut conn, campaign_id, seen, "remote")?;
     let title = "CXMail Campaign Resumed (Remote)";
     let body = format!(
         "{} — resumed sending from {}",

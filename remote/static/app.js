@@ -1146,13 +1146,12 @@ function renderCampaignDetail(d) {
 
   // Bottom action toolbar
   const btns = [];
-  const canApprove = s.status === "draft" || s.needs_reapproval;
+  const mode = campaignMode(s);
   const isActive = s.status === "approved" || s.status === "sending";
-  const isPaused = s.status === "paused";
-  if (canApprove) {
+  if (mode === "approve") {
     btns.push(h("button", { class: "sendbtn", onclick: () => { location.hash = "#/campaign/" + encodeURIComponent(s.id) + "/approve"; } },
-      icon("check"), s.needs_reapproval ? "Review & re-approve" : "Review & approve"));
-  } else if (isPaused) {
+      icon("check"), s.latest_approval ? "Review & re-approve" : "Review & approve"));
+  } else if (mode === "resume") {
     btns.push(h("button", { class: "sendbtn", onclick: () => { location.hash = "#/campaign/" + encodeURIComponent(s.id) + "/resume"; } },
       icon("check"), "Review & resume"));
   }
@@ -1203,19 +1202,35 @@ function renderCampaignDetail(d) {
   box.replaceChildren(...parts.filter(Boolean));
 }
 
-async function openCampaignApproval(id, mode) {
-  document.body.classList.add("reading");
-  const box = $("#reader"), gone = newScreen();
-  const title = mode === "resume" ? "Review & resume" : "Review & approve";
-  box.replaceChildren(navbar(title), h("div", { class: "status" }, "Rendering approval preview…"));
-  window.scrollTo(0, 0);
-  let p;
-  try { p = await api("/api/campaign-preview?id=" + encodeURIComponent(id) + "&samples=3"); }
-  catch (e) { if (!gone()) box.replaceChildren(navbar(title), h("div", { class: "banner" }, e.message)); return; }
-  if (!gone()) renderCampaignApproval(p, mode);
+// Approve a draft, or one that changed or whose approval ran out. Resume one that was
+// paused on an approval that still holds: the mini refuses anything else.
+function campaignMode(s) {
+  if (s.status === "draft" || s.needs_reapproval) return "approve";
+  if (s.status !== "paused") return null;
+  const held = s.latest_approval, reason = s.pause_reason;
+  return held && reason !== "approval_expired" && reason !== "fingerprint_mismatch"
+    && Date.parse(held.expires_at) > Date.now() ? "resume" : "approve";
 }
 
-function renderCampaignApproval(p, mode) {
+async function openCampaignApproval(id) {
+  document.body.classList.add("reading");
+  const box = $("#reader"), gone = newScreen();
+  const title = "Review campaign", fail = (text) => { if (!gone()) box.replaceChildren(navbar(title), h("div", { class: "banner" }, text)); };
+  box.replaceChildren(navbar(title), h("div", { class: "status" }, "Rendering approval preview…"));
+  window.scrollTo(0, 0);
+  let p, d;
+  const q = "?id=" + encodeURIComponent(id);
+  try { [p, d] = await Promise.all([api("/api/campaign-preview" + q + "&samples=3"), api("/api/campaign" + q)]); }
+  catch (e) { return fail(e.message); }
+  // What it asks comes from the campaign as it is now, not from the page that led here.
+  const mode = campaignMode(d.summary);
+  if (["steps_sha256", "list_sha256", "terms_sha256"].some((k) => p[k] !== d[k])) return fail("This campaign is changing. Open it again.");
+  if (!mode) return fail("Nothing to approve. This campaign is " + d.summary.status + ".");
+  if (!gone()) renderCampaignApproval(p, d, mode);
+}
+
+function renderCampaignApproval(p, d, mode) {
+  const s = d.summary;
   const box = $("#reader"), gone = newScreen();
   const isResume = mode === "resume";
   const blocked = (p.blockers || []).length > 0;
@@ -1225,17 +1240,20 @@ function renderCampaignApproval(p, mode) {
       h("h1", {}, p.campaign_name),
       h("div", { class: "meta" }, "From ", h("b", {}, [p.sender_display_name,p.sender_email].filter(Boolean).join(" · ")), " · ", p.eligible_count, " eligible", p.delta_new_count ? " (" + p.delta_new_count + " new)" : ""),
       h("div", { class: "meta" }, "Cap ", p.daily_cap, "/day (today ", p.sends_today_account, ") · gap ", p.min_gap_seconds, "–", p.max_gap_seconds, "s · ", fmtWindow(p)),
-      h("div", { class: "meta" }, "Starts: ", h("b", {}, p.start_date ? fmtStartDate(p.start_date) + ", " + p.window_start_hour + ":00" : "as soon as you approve")),
-      h("div", { class: "meta" }, "Approval valid ", p.approval_ttl_days, " days", p.start_date ? " from the start date" : "", " (expires ", fmtExpiry(p.estimated_expiry), ")"),
+      h("div", { class: "meta" }, "Starts: ", h("b", {}, p.start_date ? fmtStartDate(p.start_date) + ", " + p.window_start_hour + ":00" : "as soon as you " + (isResume ? "resume" : "approve"))),
+      // Resuming keeps the approval it has. It isn't renewed.
+      isResume ? h("div", { class: "meta" }, "Approval expires ", fmtExpiry(s.latest_approval.expires_at))
+        : h("div", { class: "meta" }, "Approval valid ", p.approval_ttl_days, " days", p.start_date ? " from the start date" : "", " (expires ", fmtExpiry(p.estimated_expiry), ")"),
       p.postal_address ? h("div", { class: "meta" }, "Mailing address: ", showsAddress(p) ? p.postal_address : "hidden in this campaign") : null)];
 
+  if (s.status === "paused") parts.push(h("div", { class: "banner warn" }, "Paused: " + (s.pause_reason || "by hand") + ". This starts it again."));
   if (blocked) {
     parts.push(h("div", { class: "banner" },
       h("b", {}, "Cannot " + (isResume ? "resume" : "approve") + " yet:"),
       ...p.blockers.map((b) => h("div", { style: "margin-top:4px" }, "• " + b))));
   }
 
-  parts.push(emailCheckSection(p.email_check, p.campaign_id, () => { if (!gone()) openCampaignApproval(p.campaign_id, mode); }));
+  parts.push(emailCheckSection(p.email_check, p.campaign_id, () => { if (!gone()) openCampaignApproval(p.campaign_id); }));
   if (p.forecast?.remaining) parts.push(forecastLine(p.forecast));
   // Render every variant.
   parts.push(h("div", { class: "csec" },
@@ -1245,6 +1263,21 @@ function renderCampaignApproval(p, mode) {
       ...(sample.steps || []).map((st) => h("div", { style: "margin-top:8px;padding-top:8px;border-top:1px solid var(--line)" },
         h("div", { class: "meta" }, h("b", {}, "Step " + st.step_order + ": "), st.subject),
         h("pre", {}, st.body_plain)))))));
+
+  // Everyone it is about to go to, so a list that changed since the last page is seen here.
+  // One the check holds, or with an edit waiting, is approved with the rest but doesn't send yet.
+  // The check comes from the same read as the counts above.
+  const waiting = (d.recipients || []).filter((r) => r.status === "pending");
+  const held = new Set([...(d.edits || []), ...(p.email_check?.emails || []).filter((e) => e.state !== "allowed")].map((e) => e.recipient_id));
+  const row = (r) => h("div", { class: "crow" }, h("div", { style: "min-width:0;flex:1;overflow:hidden;text-overflow:ellipsis" }, r.email),
+    s.latest_approval && !r.approved_at ? h("span", { class: "cpill" }, "new") : null);
+  for (const [title, to] of [["First email goes to", waiting.filter((r) => !held.has(r.id))], ["On hold, won’t send yet", waiting.filter((r) => held.has(r.id))]])
+    if (to.length) parts.push(h("div", { class: "csec" },
+      h("h2", {}, title + " (" + to.length + ")"),
+      ...to.slice(0, 40).map(row),
+      to.length > 40 ? h("details", {},
+        h("summary", { style: "font-weight:600;cursor:pointer;padding-top:8px" }, "Show " + (to.length - 40) + " more"),
+        ...to.slice(40).map(row)) : null));
 
   // Exclusions
   if (p.excluded_total > 0) {
@@ -1283,6 +1316,7 @@ function renderCampaignApproval(p, mode) {
         campaign_id: p.campaign_id,
         steps_sha256: p.steps_sha256,
         list_sha256: p.list_sha256,
+        terms_sha256: p.terms_sha256,
         review_sha256: p.review_sha256 ?? undefined,
       });
       haptic(); toast(isResume ? "Campaign resumed" : "Campaign approved");
@@ -1435,7 +1469,7 @@ function onRoute() {
   if (location.hash === "#/campaign-settings") return openCampaignSettings();
   if (cm) {
     const id = decodeURIComponent(cm[1]);
-    if (cm[2]) return openCampaignApproval(id, cm[2]);
+    if (cm[2]) return openCampaignApproval(id);
     return openCampaign(id);
   }
   const em = location.hash.match(/^#\/campaign\/([^/]+)\/email\/(\d+)$/);

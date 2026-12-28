@@ -2,7 +2,7 @@ use super::campaign_host::{configured, elsewhere, require_local};
 use crate::db;
 use crate::db::campaigns::{
     AddRecipientsResult, CampaignApproval, CampaignDetail, CampaignPreview,
-    CampaignSidebarSummary, CampaignSummary, CreateCampaignInput, RecipientInput, Suppression,
+    CampaignSidebarSummary, CampaignSummary, CreateCampaignInput, RecipientInput, Reviewed, Suppression,
     UpdateCampaignInput,
 };
 use crate::error::AppError;
@@ -198,16 +198,18 @@ pub async fn approve_campaign(
     campaign_id: String,
     steps_sha256: String,
     list_sha256: String,
+    terms_sha256: String,
     review_sha256: Option<String>,
 ) -> Result<CampaignApproval, AppError> {
     let id = validate_non_empty_id("campaign_id", &campaign_id)?;
     let steps_fp = validate_sha256("steps_sha256", &steps_sha256)?;
     let list_fp = validate_sha256("list_sha256", &list_sha256)?;
+    let terms_fp = validate_sha256("terms_sha256", &terms_sha256)?;
     // A staged plan's approval is also bound to the whole snapshot shown.
     let review = review_sha256.as_deref().map(|r| validate_sha256("review_sha256", r)).transpose()?;
 
     if let Some(host) = elsewhere(&state)? {
-        let mut body = json!({"campaign_id": id, "steps_sha256": steps_fp, "list_sha256": list_fp});
+        let mut body = json!({"campaign_id": id, "steps_sha256": steps_fp, "list_sha256": list_fp, "terms_sha256": terms_fp});
         if let Some(review) = review {
             body["review_sha256"] = review.into();
         }
@@ -217,9 +219,10 @@ pub async fn approve_campaign(
     let (approval, summary) = {
         let mut conn = state.db.safe_lock();
         crate::mcp_remote_campaigns::refuse_unapplied_wording(&conn, &id)?;
-        let approval = db::campaigns::approve_reviewed_campaign(
-            &mut conn, &id, &steps_fp, &list_fp, "desktop", review.as_deref(),
-        )?;
+        let seen = Reviewed {
+            steps_sha256: &steps_fp, list_sha256: &list_fp, terms_sha256: &terms_fp, review_sha256: review.as_deref(),
+        };
+        let approval = db::campaigns::approve_reviewed_campaign(&mut conn, &id, seen, "desktop")?;
         let summary = db::campaigns::get_campaign_summary(&conn, &id)
             .ok()
             .flatten();
@@ -375,18 +378,23 @@ pub async fn resume_campaign(
     campaign_id: String,
     steps_sha256: String,
     list_sha256: String,
+    terms_sha256: String,
 ) -> Result<CampaignDetail, AppError> {
     let id = validate_non_empty_id("campaign_id", &campaign_id)?;
     let steps_fp = validate_sha256("steps_sha256", &steps_sha256)?;
     let list_fp = validate_sha256("list_sha256", &list_sha256)?;
+    let terms_fp = validate_sha256("terms_sha256", &terms_sha256)?;
     if let Some(host) = elsewhere(&state)? {
-        let body = json!({"campaign_id": id, "steps_sha256": steps_fp, "list_sha256": list_fp});
+        let body = json!({"campaign_id": id, "steps_sha256": steps_fp, "list_sha256": list_fp, "terms_sha256": terms_fp});
         return host.change(&app, "/api/campaigns/resume", body).await;
     }
 
     let detail = {
         let mut conn = state.db.safe_lock();
-        db::campaigns::resume_campaign(&mut conn, &id, &steps_fp, &list_fp, "desktop")?
+        let seen = Reviewed {
+            steps_sha256: &steps_fp, list_sha256: &list_fp, terms_sha256: &terms_fp, review_sha256: None,
+        };
+        db::campaigns::resume_campaign(&mut conn, &id, seen, "desktop")?
     };
     let _ = app.emit("campaigns-changed", ());
     crate::mcp_remote_campaigns::post_macos_notification(

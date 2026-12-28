@@ -107,6 +107,9 @@ final class CampaignPlanTests: XCTestCase {
         preview = try XCTUnwrap(change.preview)
         preview.stepsSha256 = nil
         XCTAssertFalse(paired().valid(for: id))
+        preview = try XCTUnwrap(change.preview)
+        preview.termsSha256 = nil
+        XCTAssertFalse(paired().valid(for: id))
     }
 
     func testReviewIsAReadOnlyRequestToConfiguredMini() async throws {

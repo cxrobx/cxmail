@@ -479,6 +479,7 @@ extension Fixtures {
     static var campaignChangedOnce = false
     static var campaignListRevision = 1
     static let stepsDigest = String(repeating: "3f", count: 32)
+    static let termsDigest = String(repeating: "5e", count: 32)
     static var listDigest: String { String(format: "%064lx", 0xa1b2c3 + campaignListRevision) }
     /// Mutable status for each fictional campaign.
     static var campaigns: [String: [String: Any]] = [
@@ -538,7 +539,7 @@ extension Fixtures {
                     : ISO8601DateFormatter().string(from: scheduled
                         ? Calendar.current.date(bySettingHour: 8, minute: 0, second: 0, of: CampaignFormat.startDay(startDate) ?? .now) ?? .now
                         : Date().addingTimeInterval(240)) as Any,
-                "latest_approval": approved ? ["id": 1, "campaign_id": id, "steps_sha256": stepsDigest, "list_sha256": listDigest,
+                "latest_approval": approved ? ["id": 1, "campaign_id": id, "steps_sha256": stepsDigest, "list_sha256": listDigest, "terms_sha256": termsDigest,
                     "account_id": "outreach", "daily_cap": 30, "min_gap_seconds": 90, "max_gap_seconds": 180, "window_days": "1,2,3,4,5",
                     "window_start_hour": 8, "window_end_hour": 18, "expires_at": ISO8601DateFormatter().string(from: Date().addingTimeInterval(c["pause_reason"] as? String == "approval_expired" ? -3_600 : 10 * 86_400)), "approver_surface": "remote",
                     "approval_kind": "full", "recipient_count": counts["eligible"] ?? 0, "created_at": "2026-11-24 16:00:00"] as [String: Any] as Any : NSNull() as Any]
@@ -658,7 +659,7 @@ extension Fixtures {
              "created_at": "2026-12-24T18:00:00Z", "stale": false, "check": NSNull()]]
         return ["summary": campaignSummary(id), "steps": campaignSteps(id), "recipients": recipients, "events": events, "edits": edits,
                 "email_check": emailCheck(campaignPeople.map(\.0), id),
-                "steps_sha256": stepsDigest, "list_sha256": listDigest]
+                "steps_sha256": stepsDigest, "list_sha256": listDigest, "terms_sha256": termsDigest]
     }
 
     /// A draft with prepared wording nobody has approved. Added when its approval link opens.
@@ -700,7 +701,7 @@ extension Fixtures {
                 "window_days": "1,2,3,4,5", "window_start_hour": 8, "window_end_hour": 18, "approval_ttl_days": 14,
                 "estimated_expiry": ISO8601DateFormatter().string(from: Date().addingTimeInterval(14 * 86_400)),
                 "start_date": summary["start_date"] ?? NSNull(),
-                "steps_sha256": stepsDigest, "list_sha256": listDigest, "needs_reapproval": summary["needs_reapproval"] ?? false,
+                "steps_sha256": stepsDigest, "list_sha256": listDigest, "terms_sha256": termsDigest, "needs_reapproval": summary["needs_reapproval"] ?? false,
                 "reapproval_kind": summary["reapproval_kind"] ?? NSNull(), "blockers": blockers]
     }
 
@@ -749,14 +750,14 @@ extension Fixtures {
             let forecast: [String: Any] = ["remaining": 8, "before_expiry": 8, "sharing": 0,
                                          "scheduled": 3, "grouped": 0, "next": "2027-01-05T13:00:00Z"]
             let preview: [String: Any] = ["campaign_id": id, "sender_email": "hello@studio.example", "sender_display_name": "Morgan",
-                "review_sha256": plan["review_sha256"]!, "steps_sha256": stepsDigest, "list_sha256": listDigest,
+                "review_sha256": plan["review_sha256"]!, "steps_sha256": stepsDigest, "list_sha256": listDigest, "terms_sha256": termsDigest,
                 "daily_cap": 10, "status": "paused", "needs_reapproval": true, "samples": samples,
                 "start_date": "2027-01-05", "window_days": "1,2,3,4,5", "window_start_hour": 8, "window_end_hour": 18,
                 "blockers": ProcessInfo.processInfo.arguments.contains("--blocked-change") ? ["Postal address required"] : [],
                 "forecast": forecast, "email_check": emailCheck(["alex@studio.example", "sam@studio.example"])]
             return ["campaign_id": id, "plan": plan, "preview": preview] as [String: Any]
         case "/api/campaigns/approve-changes":
-            guard body?.count == 4, body?["review_sha256"] as? String == proposalVersion,
+            guard body?.count == 5, body?["terms_sha256"] as? String == termsDigest, body?["review_sha256"] as? String == proposalVersion,
                   body?["steps_sha256"] as? String == stepsDigest, body?["list_sha256"] as? String == listDigest,
                   !appliedPlans.contains(id), !ProcessInfo.processInfo.arguments.contains("--stale-plan")
             else { throw MailError.campaignChanged }
@@ -766,7 +767,7 @@ extension Fixtures {
                              "counts": ["total_recipients": 24, "eligible": 24, "pending": 3, "sends_sent": 40, "replied": 1]]
             if !campaignOrder.contains(id) { campaignOrder.insert(id, at: 0) }
             if ProcessInfo.processInfo.arguments.contains("--approval-response-lost") { throw URLError(.timedOut) }
-            return ["campaign_id": id, "steps_sha256": stepsDigest, "list_sha256": listDigest]
+            return ["campaign_id": id, "steps_sha256": stepsDigest, "list_sha256": listDigest, "terms_sha256": termsDigest]
         case "/api/campaigns":
             return ProcessInfo.processInfo.arguments.contains("--no-campaigns") ? [[String: Any]]() : campaignOrder.map(campaignSummary)
         case "/api/campaign":
@@ -828,7 +829,8 @@ extension Fixtures {
                 campaignChangedOnce = true; campaignListRevision += 1
                 throw MailError.campaignChanged
             }
-            guard body?["steps_sha256"] as? String == stepsDigest, body?["list_sha256"] as? String == listDigest
+            guard body?["steps_sha256"] as? String == stepsDigest, body?["list_sha256"] as? String == listDigest,
+                  body?["terms_sha256"] as? String == termsDigest
             else { throw MailError.campaignChanged }
             if stagedPlans.contains(id), body?["review_sha256"] as? String != stagedVersion { throw MailError.campaignChanged }
             let resume = path.hasSuffix("/resume")

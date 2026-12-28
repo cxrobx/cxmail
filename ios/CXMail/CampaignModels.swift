@@ -288,6 +288,8 @@ struct CampaignDetail: Decodable, Hashable {
     var events: [CampaignEvent]?
     var stepsSha256: String?
     var listSha256: String?
+    /// The schedule, the sender and where it stands. Words and people have their own.
+    var termsSha256: String?
 }
 
 struct RenderedSampleStep: Decodable, Hashable {
@@ -343,21 +345,23 @@ struct CampaignPreview: Decodable, Hashable, CampaignLimits {
     var startDate: String?
     var stepsSha256: String?
     var listSha256: String?
+    var termsSha256: String?
     var needsReapproval: Bool?
     var reapprovalKind: String?
     var blockers: [String]?
 
     var showsAddress: Bool { showPostalAddress ?? true }
-    /// Only a preview carrying both 64-hex fingerprints can be approved.
-    var fingerprints: (steps: String, list: String)? {
-        guard let s = stepsSha256, let l = listSha256,
-              CampaignFormat.isDigest(s), CampaignFormat.isDigest(l) else { return nil }
-        return (s, l)
+    /// Only a preview carrying all three 64-hex fingerprints can be approved.
+    var fingerprints: (steps: String, list: String, terms: String)? {
+        guard let s = stepsSha256, let l = listSha256, let t = termsSha256,
+              [s, l, t].allSatisfy(CampaignFormat.isDigest) else { return nil }
+        return (s, l, t)
     }
-    /// It is about exactly the emails `detail` lists.
+    /// It is about exactly the emails `detail` lists, on the schedule and from the sender it shows.
     func covers(_ detail: CampaignDetail?) -> Bool {
         guard let prints = fingerprints, let detail else { return false }
         return campaignId == detail.summary.id && prints.steps == detail.stepsSha256 && prints.list == detail.listSha256
+            && prints.terms == detail.termsSha256
     }
     var stepTotal: Int { max(steps?.count ?? 0, samples?.first?.steps?.count ?? 0) }
 }

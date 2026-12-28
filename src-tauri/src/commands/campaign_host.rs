@@ -235,6 +235,12 @@ pub async fn get_campaign_change(
     }
 }
 
+/// All that Remote answers here. Expecting more would call a finished approval a failure.
+#[derive(serde::Deserialize)]
+struct ApprovedChange {
+    campaign_id: String,
+}
+
 /// Apply and approve prepared wording in one step. The mini re-reads the file
 /// and the campaign under one lock and refuses if either differs from the review.
 #[tauri::command]
@@ -245,6 +251,7 @@ pub async fn approve_campaign_change(
     review_sha256: String,
     steps_sha256: String,
     list_sha256: String,
+    terms_sha256: String,
 ) -> Result<(), AppError> {
     use super::campaigns::{validate_non_empty_id, validate_sha256};
     let body = json!({
@@ -252,10 +259,11 @@ pub async fn approve_campaign_change(
         "review_sha256": validate_sha256("review_sha256", &review_sha256)?,
         "steps_sha256": validate_sha256("steps_sha256", &steps_sha256)?,
         "list_sha256": validate_sha256("list_sha256", &list_sha256)?,
+        "terms_sha256": validate_sha256("terms_sha256", &terms_sha256)?,
     });
     let host = configured(&state)?
         .ok_or_else(|| AppError::General("No Mac is set up to run campaigns.".into()))?;
-    let done: crate::db::campaigns::CampaignApproval =
+    let done: ApprovedChange =
         host.change(&app, "/api/campaigns/approve-changes", body).await?;
     log::info!("approved prepared wording for {}", done.campaign_id);
     Ok(())
@@ -357,6 +365,10 @@ mod tests {
         let (host, _) = serve(400, r#"{"error":"Cannot approve yet."}"#).await;
         let e = host.post::<Value>("/api/campaigns/approve", json!({})).await.unwrap_err();
         assert_eq!(e.to_string(), "Cannot approve yet.");
+        // Exactly what server.py sends once the prepared wording is approved.
+        let (host, _) = serve(200, r#"{"campaign_id":"c","steps_sha256":"s","list_sha256":"l"}"#).await;
+        let done: ApprovedChange = host.post("/api/campaigns/approve-changes", json!({})).await.unwrap();
+        assert_eq!(done.campaign_id, "c");
         let (host, seen) = serve(302, "").await;
         assert!(host.get::<Value>("/api/campaigns", &[]).await.is_err());
         assert_eq!(seen.lock().unwrap().len(), 1);

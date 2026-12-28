@@ -34,6 +34,7 @@ CALLS = os.path.join(TMP, "calls.log")
 DIGEST = "a" * 64
 STEPS_SHA = "b" * 64
 LIST_SHA = "c" * 64
+TERMS_SHA = "d" * 64
 with open(FAKE_BIN, "w") as f:
     f.write("""#!/bin/sh
 echo "$@" >> %s
@@ -44,9 +45,9 @@ case "$2" in
   send-draft) if [ "$6" = "%s" ]; then echo '{"message_id":"<x@cxmail.app>","draft_removed":true,"note":null,"timings_ms":[["imap_connect",5],["smtp_send",7]]}'; else echo '{"error":"The draft changed after you reviewed it."}'; exit 1; fi ;;
   campaign-list) echo '[{"id":"camp-1","name":"Q2 Pilot","account_id":"a1","sender_email":"me@example.com","status":"draft","step_count":2,"daily_cap":20,"counts":{"eligible":3,"sends_sent":0}}]' ;;
   campaign-detail) if [ "$3" = "camp-1" ]; then echo '{"summary":{"id":"camp-1","name":"Q2 Pilot","account_id":"a1","sender_email":"me@example.com","status":"draft","step_count":2,"daily_cap":20,"min_gap_seconds":90,"max_gap_seconds":180,"window_days":"1,2,3,4,5","window_start_hour":8,"window_end_hour":18,"counts":{"eligible":3,"sends_sent":0}},"steps":[],"recipients":[],"events":[],"steps_sha256":"%s","list_sha256":"%s"}'; else echo '{"error":"campaign not found"}'; exit 1; fi ;;
-  campaign-preview) echo '{"campaign_id":"'$3'","campaign_name":"Q2 Pilot","status":"draft","sender_email":"me@example.com","eligible_count":3,"excluded_total":1,"exclusions":[],"samples":[],"steps":[],"daily_cap":20,"sends_today_account":0,"min_gap_seconds":90,"max_gap_seconds":180,"window_days":"1,2,3,4,5","window_start_hour":8,"window_end_hour":18,"approval_ttl_days":14,"estimated_expiry":"2026-12-13","steps_sha256":"%s","list_sha256":"%s","blockers":[]}' ;;
-  campaign-approve) if [ "$4" = "%s" ] && [ "$5" = "%s" ]; then echo '{"id":1,"campaign_id":"'$3'","steps_sha256":"'$4'","list_sha256":"'$5'","approver_surface":"remote"}'; else echo '{"error":"steps fingerprint mismatch: re-preview before approving"}'; exit 1; fi ;;
-  campaign-resume) if [ "$4" = "%s" ] && [ "$5" = "%s" ]; then echo '{"summary":{"id":"'$3'","status":"approved"},"steps":[],"recipients":[],"events":[],"steps_sha256":"'$4'","list_sha256":"'$5'"}'; else echo '{"error":"list fingerprint mismatch: re-preview before resuming"}'; exit 1; fi ;;
+  campaign-preview) echo '{"campaign_id":"'$3'","campaign_name":"Q2 Pilot","status":"draft","sender_email":"me@example.com","eligible_count":3,"excluded_total":1,"exclusions":[],"samples":[],"steps":[],"daily_cap":20,"sends_today_account":0,"min_gap_seconds":90,"max_gap_seconds":180,"window_days":"1,2,3,4,5","window_start_hour":8,"window_end_hour":18,"approval_ttl_days":14,"estimated_expiry":"2026-12-13","steps_sha256":"%s","list_sha256":"%s","terms_sha256":"%s","blockers":[]}' ;;
+  campaign-approve) if [ "$4" = "%s" ] && [ "$5" = "%s" ] && [ "$6" = "%s" ]; then echo '{"id":1,"campaign_id":"'$3'","steps_sha256":"'$4'","list_sha256":"'$5'","approver_surface":"remote"}'; else echo '{"error":"steps fingerprint mismatch: re-preview before approving"}'; exit 1; fi ;;
+  campaign-resume) if [ "$4" = "%s" ] && [ "$5" = "%s" ] && [ "$6" = "%s" ]; then echo '{"summary":{"id":"'$3'","status":"approved"},"steps":[],"recipients":[],"events":[],"steps_sha256":"'$4'","list_sha256":"'$5'"}'; else echo '{"error":"list fingerprint mismatch: re-preview before resuming"}'; exit 1; fi ;;
   campaign-pause) echo '{"summary":{"id":"'$3'","status":"paused","pause_reason":"'${4:-remote_pause}'"},"steps":[],"recipients":[],"events":[],"steps_sha256":"%s","list_sha256":"%s"}' ;;
   campaign-stop) echo '{"summary":{"id":"'$3'","status":"stopped"},"steps":[],"recipients":[],"events":[],"steps_sha256":"%s","list_sha256":"%s"}' ;;
   campaign-delete) case "$3" in camp-1) echo '{"deleted":{"id":"camp-1","name":"Q2 Pilot","status":"draft"}}' ;; camp-sent) echo '{"error":"This campaign has already sent 3 emails; stop it instead so its history is kept."}'; exit 1 ;; camp-live) echo '{"error":"This campaign is sending right now; pause or stop it before deleting it."}'; exit 1 ;; *) echo '{"error":"campaign not found"}'; exit 1 ;; esac ;;
@@ -74,7 +75,7 @@ case "$2" in
     echo '{"event":{"type":"exited","code":0,"stderr_tail":""}}' ;;
   *) echo '{"error":"usage: cxmail-mcp remote ..."}'; exit 1 ;;
 esac
-""" % (CALLS, DIGEST, DIGEST, STEPS_SHA, LIST_SHA, STEPS_SHA, LIST_SHA, STEPS_SHA, LIST_SHA, STEPS_SHA, LIST_SHA, STEPS_SHA, LIST_SHA, STEPS_SHA, LIST_SHA, CALLS))
+""" % (CALLS, DIGEST, DIGEST, STEPS_SHA, LIST_SHA, STEPS_SHA, LIST_SHA, TERMS_SHA, STEPS_SHA, LIST_SHA, TERMS_SHA, STEPS_SHA, LIST_SHA, TERMS_SHA, STEPS_SHA, LIST_SHA, STEPS_SHA, LIST_SHA, CALLS))
 FAKE_T3 = os.path.join(TMP, "fake-t3")
 with open(FAKE_T3, "w") as f:
     f.write("#!/bin/sh\necho \"t3 $@\" >> %s\ncat > %s\necho '{\"threadId\":\"t-1\"}'\n" % (CALLS, os.path.join(TMP, "t3-prompt.txt")))
@@ -2022,12 +2023,13 @@ echo '{"found":true,"timed_out":false,"checked":1,"total":2,"unreachable":[]}'
                 body = dict(campaign_id=cid, review_sha256=result["review_sha256"])
                 change_url = "/api/campaign-change?id=" + cid
                 approve = "/api/campaigns/approve-changes"
-                reviewed = dict(body, steps_sha256=STEPS_SHA, list_sha256=LIST_SHA)
+                reviewed = dict(body, steps_sha256=STEPS_SHA, list_sha256=LIST_SHA, terms_sha256=TERMS_SHA)
                 self.assertEqual(self.req(change_url, login=None)[0], 403)
                 self.assertEqual(self.req(change_url + "&extra=1")[0], 400)
                 self.assertEqual(self.req(approve, reviewed, login=None)[0], 403)
                 self.assertEqual(self.req(approve, reviewed, headers={"X-CXMail-Remote": "0"})[0], 400)
-                for invalid in [body, dict(reviewed, sender="forged"), dict(reviewed, steps_sha256="bad")]:
+                for invalid in [body, dict(reviewed, sender="forged"), dict(reviewed, steps_sha256="bad"),
+                                {k: v for k, v in reviewed.items() if k != "terms_sha256"}]:
                     self.assertEqual(self.req(approve, invalid)[0], 400)
                 with patch.object(server, "DEV", True):
                     self.assertEqual(self.req(approve, reviewed)[0], 403)
@@ -2223,11 +2225,11 @@ echo '{"found":true,"timed_out":false,"checked":1,"total":2,"unreachable":[]}'
         self.assertEqual(self.req("/api/campaigns", login=None)[0], 403)
         self.assertEqual(self.req("/api/campaign?id=camp-1", login=None)[0], 403)
         self.assertEqual(self.req("/api/campaign-preview?id=camp-1", login=None)[0], 403)
-        self.assertEqual(self.req("/api/campaigns/approve", {"campaign_id": "camp-1", "steps_sha256": STEPS_SHA, "list_sha256": LIST_SHA}, login=None)[0], 403)
+        self.assertEqual(self.req("/api/campaigns/approve", {"campaign_id": "camp-1", "steps_sha256": STEPS_SHA, "list_sha256": LIST_SHA, "terms_sha256": TERMS_SHA}, login=None)[0], 403)
 
         # CSRF header enforced on POST
         self.assertEqual(
-            self.req("/api/campaigns/approve", {"campaign_id": "camp-1", "steps_sha256": STEPS_SHA, "list_sha256": LIST_SHA}, headers={"X-CXMail-Remote": "0"})[0],
+            self.req("/api/campaigns/approve", {"campaign_id": "camp-1", "steps_sha256": STEPS_SHA, "list_sha256": LIST_SHA, "terms_sha256": TERMS_SHA}, headers={"X-CXMail-Remote": "0"})[0],
             400,
         )
 
@@ -2236,7 +2238,7 @@ echo '{"found":true,"timed_out":false,"checked":1,"total":2,"unreachable":[]}'
         waiting = "Cannot approve yet. Newer wording is waiting for this draft."
         with patch.object(server, "run_send_bin", side_effect=server.SendError(waiting)):
             status, _, body = self.req("/api/campaigns/approve",
-                {"campaign_id": "camp-1", "steps_sha256": STEPS_SHA, "list_sha256": LIST_SHA})
+                {"campaign_id": "camp-1", "steps_sha256": STEPS_SHA, "list_sha256": LIST_SHA, "terms_sha256": TERMS_SHA})
         self.assertEqual((status, json.loads(body)["error"]), (400, waiting))
 
         # GET list / detail / preview
@@ -2254,36 +2256,47 @@ echo '{"found":true,"timed_out":false,"checked":1,"total":2,"unreachable":[]}'
         prev = self.j("/api/campaign-preview?id=camp-1&samples=3")
         self.assertEqual(prev["steps_sha256"], STEPS_SHA)
         self.assertEqual(prev["list_sha256"], LIST_SHA)
+        self.assertEqual(prev["terms_sha256"], TERMS_SHA)
         self.assertEqual(self.req("/api/campaign-preview?id=camp-1&samples=99")[0], 400)
 
         # Approve requires valid 64-hex digests and exact match
-        self.assertEqual(self.req("/api/campaigns/approve", {"campaign_id": "camp-1", "steps_sha256": "short", "list_sha256": LIST_SHA})[0], 400)
-        code, _, raw = self.req("/api/campaigns/approve", {"campaign_id": "camp-1", "steps_sha256": "0" * 64, "list_sha256": LIST_SHA})
+        self.assertEqual(self.req("/api/campaigns/approve", {"campaign_id": "camp-1", "steps_sha256": "short", "list_sha256": LIST_SHA, "terms_sha256": TERMS_SHA})[0], 400)
+        code, _, raw = self.req("/api/campaigns/approve", {"campaign_id": "camp-1", "steps_sha256": "0" * 64, "list_sha256": LIST_SHA, "terms_sha256": TERMS_SHA})
         self.assertEqual(code, 409)
         self.assertEqual(json.loads(raw)["code"], "fingerprint_mismatch")
 
-        code, _, raw = self.req("/api/campaigns/approve", {"campaign_id": "camp-1", "steps_sha256": STEPS_SHA.upper(), "list_sha256": LIST_SHA})
+        code, _, raw = self.req("/api/campaigns/approve", {"campaign_id": "camp-1", "steps_sha256": STEPS_SHA.upper(), "list_sha256": LIST_SHA, "terms_sha256": TERMS_SHA})
         self.assertEqual(code, 200)
         approved = json.loads(raw)
         self.assertTrue(approved["ok"])
         self.assertEqual(approved["approver_surface"], "remote")
 
-        reviewed = dict(campaign_id="camp-1", steps_sha256=STEPS_SHA, list_sha256=LIST_SHA, review_sha256=DIGEST)
+        reviewed = dict(campaign_id="camp-1", steps_sha256=STEPS_SHA, list_sha256=LIST_SHA, terms_sha256=TERMS_SHA, review_sha256=DIGEST)
         with patch.object(server, "run_send_bin", return_value={}) as helper:
             self.assertEqual(self.req("/api/campaigns/approve", dict(reviewed, review_sha256="short"))[0], 400)
             self.assertEqual(self.req("/api/campaigns/approve", reviewed)[0], 200)
-            helper.assert_called_once_with("campaign-approve", "camp-1", STEPS_SHA, LIST_SHA, DIGEST)
+            helper.assert_called_once_with("campaign-approve", "camp-1", STEPS_SHA, LIST_SHA, TERMS_SHA, DIGEST)
+
+        # An older app doesn't say which schedule it showed, so it can't approve or resume.
+        for path in ("/api/campaigns/approve", "/api/campaigns/resume"):
+            old = {"campaign_id": "camp-1", "steps_sha256": STEPS_SHA, "list_sha256": LIST_SHA}
+            with patch.object(server, "run_send_bin") as helper:
+                code, _, raw = self.req(path, old)
+                self.assertEqual((code, "out of date" in json.loads(raw)["error"]), (400, True))
+                self.assertEqual(self.req(path, dict(old, terms_sha256="short"))[0], 400)
+                helper.assert_not_called()
+            self.assertEqual(self.req(path, dict(old, terms_sha256="0" * 64))[0], 409, "the helper compares it")
 
         # Pause, resume (with fingerprint mismatch 409 then match 200), and stop
         code, _, raw = self.req("/api/campaigns/pause", {"campaign_id": "camp-1", "reason": "checking"})
         self.assertEqual(code, 200)
         self.assertEqual(json.loads(raw)["summary"]["status"], "paused")
 
-        code, _, raw = self.req("/api/campaigns/resume", {"campaign_id": "camp-1", "steps_sha256": STEPS_SHA, "list_sha256": "0" * 64})
+        code, _, raw = self.req("/api/campaigns/resume", {"campaign_id": "camp-1", "steps_sha256": STEPS_SHA, "list_sha256": "0" * 64, "terms_sha256": TERMS_SHA})
         self.assertEqual(code, 409)
         self.assertEqual(json.loads(raw)["code"], "fingerprint_mismatch")
 
-        code, _, raw = self.req("/api/campaigns/resume", {"campaign_id": "camp-1", "steps_sha256": STEPS_SHA, "list_sha256": LIST_SHA})
+        code, _, raw = self.req("/api/campaigns/resume", {"campaign_id": "camp-1", "steps_sha256": STEPS_SHA, "list_sha256": LIST_SHA, "terms_sha256": TERMS_SHA})
         self.assertEqual(code, 200)
         self.assertEqual(json.loads(raw)["summary"]["status"], "approved")
 
@@ -2294,8 +2307,8 @@ echo '{"found":true,"timed_out":false,"checked":1,"total":2,"unreachable":[]}'
         # Verify signed helper invocations were logged with exact lowercased digests
         with open(CALLS) as f:
             logged = f.read()
-        self.assertIn("remote campaign-approve camp-1 {} {}".format(STEPS_SHA, LIST_SHA), logged)
-        self.assertIn("remote campaign-resume camp-1 {} {}".format(STEPS_SHA, LIST_SHA), logged)
+        self.assertIn("remote campaign-approve camp-1 {} {} {}".format(STEPS_SHA, LIST_SHA, TERMS_SHA), logged)
+        self.assertIn("remote campaign-resume camp-1 {} {} {}".format(STEPS_SHA, LIST_SHA, TERMS_SHA), logged)
         self.assertIn("remote campaign-pause camp-1 checking", logged)
         self.assertIn("remote campaign-stop camp-1", logged)
 
@@ -2469,7 +2482,7 @@ echo '{"found":true,"timed_out":false,"checked":1,"total":2,"unreachable":[]}'
         self.assertIn("remote campaign-postal-address camp-1 hide", logged)
         self.assertIn("remote campaign-postal-address camp-1 show", logged)
         # A development server has no sign-in, so it can't do what only a person may.
-        prints = {"campaign_id": "camp-1", "steps_sha256": STEPS_SHA, "list_sha256": LIST_SHA}
+        prints = {"campaign_id": "camp-1", "steps_sha256": STEPS_SHA, "list_sha256": LIST_SHA, "terms_sha256": TERMS_SHA}
         with patch.object(server, "DEV", True), patch.object(server, "run_send_bin") as helper:
             for path, sent in ((url, body), ("/api/campaigns/approve", prints), ("/api/campaigns/resume", prints)):
                 self.assertEqual(self.req(path, sent, login=None)[0], 403, path)

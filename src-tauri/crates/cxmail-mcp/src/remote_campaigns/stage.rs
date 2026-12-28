@@ -251,6 +251,7 @@ struct Approval {
     review_sha256: String,
     steps_sha256: String,
     list_sha256: String,
+    terms_sha256: String,
 }
 
 fn checked_plan(
@@ -306,10 +307,10 @@ pub fn approve_proposal(db_path: &str, input: impl Read) -> Result<Value, AppErr
 fn approve_from(db_path: &str, dir: &Path, input: impl Read) -> Result<Value, AppError> {
     let a: Approval = serde_json::from_reader(input.take(1024)).map_err(|_| conflict())?;
     let request = Stage {
-        campaign_id: a.campaign_id,
-        review_sha256: a.review_sha256,
+        campaign_id: a.campaign_id.clone(),
+        review_sha256: a.review_sha256.clone(),
     };
-    apply(db_path, dir, request, Some((a.steps_sha256, a.list_sha256)))
+    apply(db_path, dir, request, Some(a))
 }
 
 // The pending roster and the proposal are checked again under the same writer
@@ -318,15 +319,18 @@ fn apply(
     db_path: &str,
     dir: &Path,
     request: Stage,
-    approval: Option<(String, String)>,
+    approval: Option<Approval>,
 ) -> Result<Value, AppError> {
     let id = &request.campaign_id;
     let mut conn = open_db(db_path)?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let (plan, bytes, modified) = checked_plan(&tx, dir, &request)?;
+    if let Some(a) = &approval {
+        crate::db::campaigns::require_terms(&tx, id, &a.terms_sha256)?;
+    }
     let staged = studio::stage_reviewed(&tx, plan, (modified / 1_000_000_000) as i64)?;
-    let result = if let Some((steps, list)) = &approval {
-        json!(studio::approve_staged(&tx, id, steps, list, &staged)?)
+    let result = if let Some(a) = &approval {
+        json!(studio::approve_staged(&tx, id, &a.steps_sha256, &a.list_sha256, &staged)?)
     } else {
         json!({"campaign_id": id, "staged": true, "review_sha256": staged})
     };
@@ -448,7 +452,7 @@ with sqlite3.connect(db) as c:
         let proposal = preview();
         let body = json!({
             "campaign_id":id, "review_sha256":proposal["review_sha256"],
-            "steps_sha256":proposal["steps_sha256"], "list_sha256":proposal["list_sha256"]
+            "steps_sha256":proposal["steps_sha256"], "list_sha256":proposal["list_sha256"], "terms_sha256":proposal["terms_sha256"]
         });
         assert_eq!(proposal["samples"][0]["steps"][0]["subject"], "Open day");
         assert_eq!(proposal["samples"].as_array().unwrap().len(), 2);
@@ -474,7 +478,7 @@ with sqlite3.connect(db) as c:
             }
         };
         untouched();
-        for key in ["steps_sha256", "list_sha256", "review_sha256"] {
+        for key in ["steps_sha256", "list_sha256", "terms_sha256", "review_sha256"] {
             let mut wrong = body.clone();
             wrong[key] = json!("0".repeat(64));
             assert!(submit(&wrong).is_err());
@@ -496,6 +500,9 @@ with sqlite3.connect(db) as c:
         assert!(submit(&current).is_err()); // old rendered step digest
         untouched();
         current["steps_sha256"] = reviewed["steps_sha256"].clone();
+        assert!(submit(&current).is_err()); // the daily limit on the old screen
+        untouched();
+        current["terms_sha256"] = reviewed["terms_sha256"].clone();
         let results = std::thread::scope(|s| {
             let first = s.spawn(|| submit(&current));
             let second = submit(&current);
@@ -695,24 +702,22 @@ with sqlite3.connect(db) as c:
                 .unwrap(),
             0
         );
-        let approve_on = |c: &mut rusqlite::Connection, surface: &str, v: Option<&str>| {
-            campaigns::approve_reviewed_campaign(
-                c,
-                id,
-                &preview.steps_sha256,
-                &preview.list_sha256,
-                surface,
-                v,
-            )
+        let approve_on = |c: &mut rusqlite::Connection, surface: &str, p: &campaigns::CampaignPreview, v: Option<&str>| {
+            let seen = campaigns::Reviewed {
+                steps_sha256: &p.steps_sha256,
+                list_sha256: &p.list_sha256,
+                terms_sha256: &p.terms_sha256,
+                review_sha256: v,
+            };
+            campaigns::approve_reviewed_campaign(c, id, seen, surface)
         };
-        let approve = |c: &mut rusqlite::Connection, v: Option<&str>| approve_on(c, "remote", v);
-        assert!(approve(&mut conn, None).is_err());
+        assert!(approve_on(&mut conn, "remote", &preview, None).is_err());
         conn.execute_batch("UPDATE campaigns SET window_start_hour=10")
             .unwrap();
-        assert!(approve(&mut conn, preview.review_sha256.as_deref()).is_err());
-        assert!(approve_on(&mut conn, "desktop", preview.review_sha256.as_deref()).is_err());
+        assert!(approve_on(&mut conn, "remote", &preview, preview.review_sha256.as_deref()).is_err());
+        assert!(approve_on(&mut conn, "desktop", &preview, preview.review_sha256.as_deref()).is_err());
         let fresh = super::super::preview(&path, id, 3).unwrap();
-        approve(&mut conn, fresh.review_sha256.as_deref()).unwrap();
-        assert!(approve(&mut conn, fresh.review_sha256.as_deref()).is_err());
+        approve_on(&mut conn, "remote", &fresh, fresh.review_sha256.as_deref()).unwrap();
+        assert!(approve_on(&mut conn, "remote", &fresh, fresh.review_sha256.as_deref()).is_err());
     }
 }

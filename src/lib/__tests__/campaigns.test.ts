@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import {
-  approvalKey,
   approveAmount,
   approveQuestion,
   checkCounts,
@@ -132,6 +131,15 @@ describe("the headline", () => {
     expect(say(campaign({ status: "sending" }, { pending: 0, sends_total: 1 }))).toMatch(/^Sending \| The first email is going out now/);
     expect(say(campaign({}, { pending: 0, sends_total: 1, sends_unknown: 1 }))).toMatch(/Nobody is waiting for a first email/);
   });
+  it("promises nothing before it knows what the check holds", () => {
+    expect(say(campaign({ status: "draft" }), null)).toBe("Waiting for your approval | 4 emails are waiting for you | ");
+    expect(say(campaign(), null)).toBe("Approved | Set to start Monday, January 4 | Starting at 9 AM.");
+    const next_send_at = "2026-12-29T15:00:00Z";
+    expect(say(campaign({ start_date: null, next_send_at }), null)).toBe("Approved | Ready to go | ");
+    expect(say(campaign({ edits_waiting: 1, next_send_at }, { sends_sent: 2 }), null)).toBe("Sending | 2 sent | 4 people still to email.");
+    // The rest has loaded and nothing is due, whatever the list still says.
+    expect(say(campaign({ next_send_at }, { sends_sent: 2 }), detail(campaign()))).toBe("Sending | 2 sent | 4 people still to email.");
+  });
   it("counts what is on hold once, and never as going out", () => {
     const d = detail(campaign({ edits_waiting: 1 }), {
       edits: [{ recipient_id: 1 }],
@@ -229,27 +237,10 @@ describe("approving", () => {
       { steps_sha256: "x" },
       { list_sha256: "x" },
       { campaign_id: "x" },
-      { start_date: null },
-      { window_start_hour: 6 },
-      { min_gap_seconds: 1 },
-      { max_gap_seconds: 999 },
-      { approval_ttl_days: 60 },
-      { sender_email: "other@harbor.example" },
+      { terms_sha256: "x" },
     ])
       expect(covers(preview(other), detail())).toBe(false);
     expect(covers(preview(), null)).toBe(false);
-  });
-  it("knows a pause or a new approval from what happens by itself", () => {
-    const at = (created_at: string, over = {}) =>
-      approvalKey(campaign({ latest_approval: { ...(approval as object), created_at } as never, ...over }));
-    const was = at("2026-12-20");
-    expect(at("2026-12-20", { status: "sending" }), "sending starts by itself").toBe(was);
-    expect(at("2026-12-20", { latest_approval: { id: "copy", created_at: "2026-12-20" } }), "an edit copies it").toBe(was);
-    const paused = (over = {}) => at("2026-12-20", { status: "paused", pause_reason: "desktop_pause", updated_at: "1", ...over });
-    expect(paused({ updated_at: "2" }), "resumed and paused again").not.toBe(paused());
-    expect(paused({ pause_reason: "bounce_threshold" })).not.toBe(paused());
-    for (const other of [at("2026-12-21"), at("2026-12-20", { status: "paused" }), at("2026-12-20", { needs_reapproval: true })])
-      expect(other).not.toBe(was);
   });
   it("asks one plain question", () => {
     const q = approveQuestion(campaign({ status: "draft" }), detail(), preview(), null, now);

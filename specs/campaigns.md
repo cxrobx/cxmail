@@ -122,7 +122,22 @@ An approval row records:
 
 - `steps_sha256`: SHA-256 over the canonical JSON of every step (subject, body, delay, order).
 - `list_sha256`: SHA-256 over the sorted, canonical recipient rows (email lowercased + slot values).
-- the sender account, limits (`daily_cap`, `min_gap_seconds`, window), `expires_at`, the approver surface (`desktop` | `remote`), and the timestamp.
+- what the runner checks: the sender account, limits (`daily_cap`, `min_gap_seconds`, window), `expires_at`, the approver surface (`desktop` | `remote`), and the timestamp.
+
+A yes also names `terms_sha256`, the third fingerprint a screen gets with a campaign and
+its preview. It covers what the other two don't: the start date, days, hours, daily limit,
+gaps and expiry; the sending account, its address, name and signature; the postal address
+line; and where the campaign stands (status, what needs approving, when the latest approval was given
+and ends, and which pause it is in).
+Approving, resuming and approving prepared wording all compare it inside the write
+transaction and refuse with `fingerprint_mismatch`, so a start date moved on another device,
+or a campaign paused behind the question, is never approved by an old yes. Remote answers
+400 to an app too old to send it. What happens by itself changes nothing here: `approved` and
+`sending` read the same, and editing one email copies the approval with its time. It isn't
+stored and the runner doesn't use it.
+
+Every change to a campaign takes the write lock before it reads (`write_lock`), so a limit
+or a person added while an approval lands always asks for a new one.
 
 Before **every** send, the runner recomputes both fingerprints from the current rows and
 refuses (pausing the campaign with reason `fingerprint_mismatch`) if they differ from the
@@ -143,7 +158,7 @@ start"), not a toggle.
   auth. The Remote server calls a signed-helper subcommand.
 
 Approval and resume must not be reachable from the MCP, in-process or HTTP. The signed
-helper's approve/resume subcommands require the approval payload to carry the two
+helper's approve/resume subcommands require the approval payload to carry the three
 fingerprints the person was **shown** (as Remote's `send-draft` takes the reviewed digest),
 so an approval can't be for content nobody saw.
 
@@ -407,7 +422,7 @@ rendered subject and the Message-ID; re-render from approved templates).
    - **Remote (web):** `GET /api/campaigns`, `GET /api/campaign`, `GET /api/campaign-preview`,
      and CSRF-guarded `POST /api/campaigns/{approve,resume,pause,stop,delete}` backed by
      `cxmail-mcp remote campaign-*` signed-helper subcommands requiring matching 64-hex
-     `(steps_sha256, list_sha256)` digests. Added 2026-11-30: `GET /api/campaign-settings`
+     `(steps_sha256, list_sha256, terms_sha256)` digests. Added 2026-11-30: `GET /api/campaign-settings`
      and CSRF-guarded `POST /api/campaign-settings/{sender,postal-address}`, backed by
      `campaign-settings`, `campaign-sender <account> on|off` and `campaign-postal-address`
      (JSON on stdin). Turning a sender on posts a macOS notification; turning one off pauses

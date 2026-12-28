@@ -2803,7 +2803,7 @@ class Handler(BaseHTTPRequestHandler):
                     return self._err(403, "Campaign changes require authenticated Remote.")
                 fields = {"campaign_id", "review_sha256"}
                 if approve:
-                    for key in ("steps_sha256", "list_sha256"):
+                    for key in ("steps_sha256", "list_sha256", "terms_sha256"):
                         self._sha256_hex(data.get(key), key)
                         fields.add(key)
                 cid = self._campaign_id(data.get("campaign_id"))
@@ -2845,12 +2845,17 @@ class Handler(BaseHTTPRequestHandler):
                 cid = self._campaign_id(data.get("campaign_id"))
                 steps_sha = self._sha256_hex(data.get("steps_sha256"), "steps_sha256")
                 list_sha = self._sha256_hex(data.get("list_sha256"), "list_sha256")
+                # The schedule, the sender and where it stood on screen. A page or app from
+                # before this can't say, so it can't approve.
+                if "terms_sha256" not in data:
+                    return self._err(400, "This screen is out of date. Update or reload CXMail, then approve.")
+                terms_sha = self._sha256_hex(data["terms_sha256"], "terms_sha256")
                 subcmd = "campaign-approve" if url.path.endswith("/approve") else "campaign-resume"
                 try:
                     extra = []
                     if subcmd == "campaign-approve" and "review_sha256" in data:
                         extra.append(self._sha256_hex(data["review_sha256"], "review_sha256"))
-                    out = run_send_bin(subcmd, cid, steps_sha, list_sha, *extra)
+                    out = run_send_bin(subcmd, cid, steps_sha, list_sha, terms_sha, *extra)
                 except SendError as e:
                     return self._campaign_error(e)
                 return self._send(200, dict(out, ok=True))
