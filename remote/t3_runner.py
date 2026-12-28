@@ -59,7 +59,8 @@ import urllib.request
 import uuid
 
 PROTOCOL_VERSION = "2025-06-18"
-SAFE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9:._-]{0,199}$")
+# `%`: T3 percent-encodes a thread id inside a run id ("run:thread:mcp%3A…:ordinal:1").
+SAFE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9:._%-]{0,199}$")
 THREAD_LINK = re.compile(r"^https://app\.t3\.codes/threads/([A-Za-z0-9][A-Za-z0-9:._-]{0,199})/([A-Za-z0-9][A-Za-z0-9:._-]{0,199})$")
 LOOPBACK_ORIGIN = re.compile(r"http://(127\.0\.0\.1|localhost|\[::1\]):\d{1,5}")
 TOKEN_LABEL = "cxmail-agent-mode"

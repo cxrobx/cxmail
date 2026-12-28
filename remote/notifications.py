@@ -113,6 +113,7 @@ class Notifications:
         self.sender = sender or self.send
         self.classifier = classifier
         self.agent_mode = agent_mode
+        self.desks = None
         self.lock = threading.RLock()
         os.makedirs(os.path.dirname(self.path), mode=0o700, exist_ok=True)
         with self.connect() as c:
@@ -701,10 +702,9 @@ class Notifications:
                                  (device_id, key)).fetchone() is not None
             if 'failed' in states:
                 return False
-            agent = self.agent_mode
-            if agent is None:
-                return False
-            return bool(agent.should_suppress_push(row, key))
+            # A desk (desks.py) owns its people's mail, so it is asked first.
+            return any(owner.should_suppress_push(row, key)
+                       for owner in (self.desks, self.agent_mode) if owner is not None)
         except Exception:
             # Fail open, per message, and skip Agent Mode for the rest of the
             # pass: an Agent Mode fault never costs an ordinary push, aborts

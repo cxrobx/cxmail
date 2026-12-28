@@ -254,6 +254,7 @@ def agent_mode():
                 session_url=lambda tid, env: t3_thread_url({"threadId": tid, "environmentId": env}),
                 environment=runner.environment_id,
             )
+            AGENT_MODE.desk_handles = desk_handles
             # Not attached to Notifications here: start_agent_mode() attaches
             # it once recovery has succeeded (fail open until then).
     return AGENT_MODE
@@ -276,6 +277,47 @@ def start_agent_mode():
                 sys.stderr.write("CXMail Agent Mode unavailable; ordinary notifications continue\n")
                 time.sleep(60)
     threading.Thread(target=run, daemon=True).start()
+
+DESKS = None
+
+
+def desk_handles(row):
+    """Whether a desk has this mail. Before desks are up (or if they never come up), its settings and journal decide."""
+    if DESKS is not None:
+        return DESKS.handles(row)
+    try:
+        from desks import owned
+        return owned(os.path.join(PROD_APP_DIR, "desks.json"), db, row)
+    except Exception:
+        return False
+
+
+def start_desks():
+    """Production only, on their own thread like Agent Mode: a desk that cannot
+    start or breaks leaves ordinary notifications and HTTP exactly as they were.
+    Its settings and storage are this Mac's real ones, so any other mailbox (a
+    test's, say) gets no desks: it would start real threads."""
+    if os.path.realpath(DB_PATH) != os.path.realpath(os.path.join(PROD_APP_DIR, "cxmail.db")):
+        return
+
+    def attach(desks):
+        global DESKS
+        DESKS = desks
+        notifications().desks = desks
+
+    def run():
+        while True:
+            try:
+                from desks import Desks
+                Desks(db, config_path=os.path.join(PROD_APP_DIR, "desks.json"), notifier=notifications(),
+                      sender_auth=lambda a, f, u: message_image_policy((a, f, u)), risk_check=agent_mode_risk_check,
+                      cli=t3_cli, session_url=lambda tid: t3_thread_url({"threadId": tid})).start(on_ready=attach)
+                return
+            except Exception as e:
+                sys.stderr.write("CXMail desks unavailable ({}); ordinary notifications continue\n".format(type(e).__name__))
+                time.sleep(60)
+    threading.Thread(target=run, daemon=True).start()
+
 
 def notification_verdict(row):
     try:
@@ -3124,6 +3166,7 @@ def main():
         # its own thread and attaches only once its storage has recovered.
         notifications().start()
         start_agent_mode()
+        start_desks()
         threading.Thread(target=index_search_loop, daemon=True).start()
     sys.stderr.write("cxmail-remote on 127.0.0.1:{}{}\n".format(PORT, " (DEV: no login check)" if DEV else ""))
     srv.serve_forever()

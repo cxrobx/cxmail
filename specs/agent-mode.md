@@ -36,6 +36,8 @@ While the background session runs, the initial "new email" APNs push is held bac
 
 13. **Agent Mode never stops Remote.** `agent_mode` and `t3_runner` are imported only inside the protected init path; a module that fails to import makes Agent Mode unavailable (503), never a Remote that cannot start. Remote starts ordinary notifications and serves HTTP first. Agent Mode is built, recovered and started on its own thread; a failure there is logged and retried every minute. Recovery after a restart only fails live runs in storage; T3 cleanup (pending interrupts, leftover credentials) runs later on the worker's own pass, so a slow or hanging `t3` CLI delays nothing else. Agent Mode is attached to notifications only after recovery succeeds. Each Agent Mode route answers 503 while its storage is unavailable.
 
+14. **A desk's mail is the desk's.** A message a desk will handle (`specs/desks.md`) never starts an automatic Agent Mode run. A manual run still can.
+
 ## Configuration (`agent-mode.json`)
 
 | Field | Type | Default | Description |

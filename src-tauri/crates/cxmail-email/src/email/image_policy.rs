@@ -130,7 +130,9 @@ fn headers(raw: &str) -> Option<Vec<(String, String)>> {
             fields.last_mut()?.1.push_str(&format!(" {}", line.trim()));
         } else {
             let (name, value) = line.split_once(':')?;
-            if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+            // RFC 5322 field names are any printable ASCII except the colon. Outlook
+            // adds `msip_labels:`; refusing it left every such message unverified.
+            if name.is_empty() || !name.bytes().all(|b| b.is_ascii_graphic()) {
                 return None;
             }
             fields.push((name.to_ascii_lowercase(), value.trim().to_string()));
@@ -529,6 +531,23 @@ mod tests {
             assert_eq!(
                 auth(&raw(&format!("dmarc={v} header.from=example.org"))).status,
                 AuthStatus::Unknown
+            );
+        }
+    }
+    #[test]
+    fn an_unusual_but_valid_header_name_does_not_hide_the_verdict() {
+        let r = raw("dmarc=pass header.from=example.org");
+        // Outlook's sensitivity-label header has an underscore in its name.
+        assert_eq!(
+            auth(&format!("msip_labels:\r\n{r}")).status,
+            AuthStatus::Passed
+        );
+        // A name with a space or a control character is still not a header.
+        for bad in ["msip labels: x", "msip\u{1}: x", ": x"] {
+            assert_eq!(
+                auth(&format!("{bad}\r\n{r}")).status,
+                AuthStatus::Unknown,
+                "{bad:?}"
             );
         }
     }

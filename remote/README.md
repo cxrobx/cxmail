@@ -511,3 +511,10 @@ Background T3 Code / CX Code sessions for allowlisted senders/domains
 - Tests: `/usr/bin/python3 remote/test_agent_mode.py` (a fake T3 runner, plus the real
   `T3Runner`/`T3Client` against a local HTTP server and a stub `t3` CLI; no real T3
   server, APNs or mailbox).
+
+## Desks
+
+An always-on agent for one client: named people's mail starts a T3 Code thread in a folder with its
+own job description and guard. `desks.py` runs it on its own thread, with its own settings
+(`desks.json`, no API) and storage (`com.cxmail.remote/desks.sqlite`). Off unless `desks.json` exists.
+Full contract: `../specs/desks.md`. Tests: `/usr/bin/python3 remote/test_desks.py`.

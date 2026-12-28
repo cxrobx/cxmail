@@ -2768,6 +2768,43 @@ class AgentModeStartup(unittest.TestCase):
         self.assertIn("notifications", events)
         self.assertIsNone(notif.agent_mode)
 
+    def test_desks_run_only_on_the_real_mailbox_and_attach_once_ready(self):
+        # This suite once opened the real desk storage: main() ran with a fixture mailbox and the real desk settings.
+        import desks
+        made = []
+
+        class Fake:
+            def __init__(self, mailbox, **kw):
+                made.append(kw["config_path"])
+
+            def start(self, on_ready):
+                on_ready(self)
+        with patch.object(desks, "Desks", Fake), patch.object(server, "DESKS", None):
+            _, notif, _, _ = self.run_main(lambda: None)
+            time.sleep(0.05)
+            self.assertEqual(made, [])
+            with patch.object(server, "DB_PATH", os.path.join(server.PROD_APP_DIR, "cxmail.db")), \
+                    patch.object(server, "notifications", return_value=notif):
+                server.start_desks()
+                end = time.monotonic() + 3
+                while not getattr(notif, "desks", None) and time.monotonic() < end:
+                    time.sleep(0.01)
+            self.assertEqual(made, [os.path.join(server.PROD_APP_DIR, "desks.json")])
+            self.assertIsInstance(notif.desks, Fake)
+
+    def test_agent_mode_asks_the_settings_until_desks_are_up(self):
+        with tempfile.TemporaryDirectory() as d, patch.object(server, "PROD_APP_DIR", d), patch.object(server, "DESKS", None):
+            row = {"account_id": "a1", "from_email": "Dana@Kestrel.Example", "id": 1, "message_id": "<none@kestrel.example>"}
+            self.assertFalse(server.desk_handles(row))
+            desk = {"id": "k", "enabled": True, "account": "a1", "senders": ["dana@kestrel.example"], "project": "/p",
+                    "guard": ["/g"], "guard_seen": ["/s"], "notify": ["/n"]}
+            path = os.path.join(d, "desks.json")
+            with open(path, "w") as f:
+                json.dump({"version": 1, "desks": [desk]}, f)
+            os.chmod(path, 0o600)
+            self.assertTrue(server.desk_handles(row))
+            self.assertFalse(server.desk_handles(dict(row, from_email="x@kestrel.example")))
+
     def test_corrupt_agent_mode_db_leaves_notifications_unattached(self):
         def corrupt():
             raise sqlite3.DatabaseError("file is not a database")

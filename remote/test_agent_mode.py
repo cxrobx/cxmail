@@ -1676,6 +1676,11 @@ class Runner(unittest.TestCase):
                          {'id': 1, 'result': {}})
         self.assertEqual(t3_runner.parse_rpc_response('{"id":2,"result":{}}', 2), {'id': 2, 'result': {}})
 
+    def test_t3_run_ids_carry_a_percent_encoded_thread(self):
+        self.assertTrue(t3_runner._safe_id('run:thread:mcp%3Ac84cd036-156f:ordinal:1'))
+        for bad in ('', '-x', '%3A', 'a b', 'a/b', 'a?b', 'a\nb', 'a' * 201, None):
+            self.assertFalse(t3_runner._safe_id(bad), bad)
+
     def test_reply_must_match_the_request_id_and_multiline_events_parse(self):
         # H8: notifications and replies to other requests are ignored; a
         # multi-line data field is one event.

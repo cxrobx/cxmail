@@ -24,6 +24,7 @@ macOS-first email client. Rust (Tauri 2) backend, React 19 + TypeScript frontend
 | Mail Intelligence | specs/mail-intelligence.md | proactive drafts, suggestions, embeddings, meaning search, attachment text, cited answers, needs you, action queue, waiting, deadlines |
 | Campaigns | specs/campaigns.md | campaign, outreach, cold email, sequence, follow-up, template, approval, fingerprint, suppression, unsubscribe, bounce, daily cap, runner |
 | Agent Mode | specs/agent-mode.md | agent mode, background session, allowlist, replied threads, t3, cx code, t3 mcp runner, runtime mode, sender authentication, risk gate, outcome notification, needs input, suppression |
+| Desks | specs/desks.md | desk, always-on agent, client desk, desks.json, guard, job description, follow-through, daily check, t3 thread |
 
 ## Conventions
 

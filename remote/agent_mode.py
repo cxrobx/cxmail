@@ -536,6 +536,8 @@ class AgentMode:
         self.session_url = session_url or (lambda thread_id, env_id: None)
         # This Mac's T3 environment id, for session bindings. None: no reuse.
         self.environment = environment or (lambda: None)
+        # Desks (desks.py) own their people's mail; set by Remote once desks run.
+        self.desk_handles = None
         self.lock = threading.RLock()
         self._stop = threading.Event()
         self._started = False
@@ -954,6 +956,8 @@ class AgentMode:
         excluded = security_exclusion(row, own)
         if excluded:
             return excluded
+        if self.desk_handles is not None and self.desk_handles(row):
+            return 'handled by a desk'
         ov = c.execute('SELECT mode FROM thread_overrides WHERE account_id=? AND thread_key=?',
                        (row['account_id'], row['thread_key'])).fetchone()
         if ov and ov['mode'] == 'mute':
