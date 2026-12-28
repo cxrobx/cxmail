@@ -1,14 +1,17 @@
 use crate::error::AppError;
+use regex::Regex;
 use rusqlite::Connection;
 use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
+use std::sync::OnceLock;
 
 pub const MAX_PROMPT_CHARS: usize = 50_000;
 pub const MIN_SAMPLES_REQUIRED: usize = 3;
 
 pub const MAX_SAMPLES: usize = 50;
 pub const MAX_CHARS_PER_SAMPLE: usize = 2000;
-pub const MIN_CHARS_AFTER_STRIP: usize = 500;
+// Short replies are part of the voice. A higher floor teaches long mail only.
+pub const MIN_CHARS_AFTER_STRIP: usize = 200;
 pub const RECIPIENT_SAMPLES: usize = 3;
 pub const MAX_RECIPIENT_SAMPLE_CHARS: usize = 700;
 pub const RECIPIENT_EXTRACT_SAMPLES: usize = 16;
@@ -1428,12 +1431,30 @@ fn find_attribution_line(body: &str) -> Option<usize> {
         let trimmed = line.trim();
         let has_suffix = suffixes.iter().any(|s| trimmed.ends_with(s));
         let has_prefix = prefixes.iter().any(|p| trimmed.starts_with(p));
-        if has_suffix && has_prefix {
+        if (has_suffix && has_prefix) || is_cxmail_attribution(trimmed) {
             return Some(offset);
         }
         offset += line.len() + 1; // +1 for the '\n' we split on
     }
     None
+}
+
+/// CXMail's own quote header, "<name> wrote on <date>:" (`buildQuotedEmailHtml`
+/// in `src/lib/utils.ts` and the MCP's draft quoting). The quoted text below it
+/// has no '>' prefix, so missing this line hands the other person's writing to
+/// the voice builder as the user's own. Some sent copies run the quoted text on
+/// straight after the colon, so this matches the full date and time, not the
+/// end of the line.
+fn is_cxmail_attribution(line: &str) -> bool {
+    static HEADER: OnceLock<Regex> = OnceLock::new();
+    HEADER
+        .get_or_init(|| {
+            Regex::new(
+                r"^.{1,200}? wrote on (?:unknown date|\d{1,4}[/.-]\d{1,2}[/.-]\d{1,4}(?:T|,?\s)\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:\s?[AaPp][Mm]|Z|[+-]\d{2}:\d{2})?):",
+            )
+            .unwrap()
+        })
+        .is_match(line)
 }
 
 fn collapse_blank_lines(s: &str) -> String {
@@ -1537,6 +1558,65 @@ mod tests {
         assert!(out.contains("Thanks for the update"));
         assert!(!out.contains("move the meeting"));
         assert!(!out.contains("wrote:"));
+    }
+
+    #[test]
+    fn strips_cxmail_reply_attribution() {
+        for when in [
+            "12/28/2026, 3:11 PM",
+            "12/28/2026, 3:11:50\u{202f}PM",
+            "28/12/2026, 15:11:50",
+            "2026-12-28T20:11:47+00:00",
+            "unknown date",
+        ] {
+            // Some sent copies have no break between the header and the quote.
+            for gap in ["\n", ""] {
+                let input = format!(
+                    "Hi Dana,\n\nNo concerns, let's keep it live.\n\nDana Reader wrote on {when}:{gap}Hi all,\n\nHere are the call notes.\n"
+                );
+                assert_eq!(
+                    strip_email_noise(&input),
+                    "Hi Dana,\n\nNo concerns, let's keep it live.",
+                    "{when} {gap:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn keeps_a_sentence_that_says_someone_wrote_on_something() {
+        for input in [
+            "Here is what Dana wrote on the ticket:\nThe numbers look strong.",
+            "Dana wrote on 12/28 that the numbers look strong. I agree.",
+            "Dana wrote on 12/28/2026: the numbers look strong.",
+        ] {
+            assert_eq!(strip_email_noise(input), input);
+        }
+    }
+
+    #[test]
+    fn account_samples_keep_short_replies_and_leave_out_the_quoted_message() {
+        let conn = recipient_test_db();
+        let own = "Thanks for sending the notes. No concerns, let's keep it live. ".repeat(4);
+        let quoted = "These words belong to the other person. ".repeat(40);
+        insert_recipient_sample(
+            &conn,
+            1,
+            "2026-01-02",
+            r#"[{"email":"dana@example.org"}]"#,
+            &format!("{own}\n\nDana Reader wrote on 1/1/2026, 3:11 PM:\n{quoted}"),
+        );
+        insert_recipient_sample(
+            &conn,
+            2,
+            "2026-01-03",
+            r#"[{"email":"dana@example.org"}]"#,
+            &format!("Sounds good.\n\nDana Reader wrote on 1/1/2026, 3:11 PM:\n{quoted}"),
+        );
+        assert_eq!(
+            collect_sent_samples(&conn, "acct").unwrap(),
+            vec![own.trim().to_string()]
+        );
     }
 
     #[test]

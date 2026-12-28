@@ -38,6 +38,7 @@ All notable changes to CXMail are documented here.
 - **Paper-toned light mode on iPhone.** The inbox, reader, chat and composer use a warm paper canvas (#F4F1EC) with lighter cards (#FAF8F4) instead of a near-white.
 
 ### Fixed
+- **Your writing voice is learned from your words only.** Replies written in CXMail quote the other person under "Name wrote on …", which the voice profile didn't recognise, so it studied their writing as yours. It now stops at that line. Short emails count too: anything under 500 characters used to be skipped, now the floor is 200. Rebuild a profile to pick this up.
 - **Verified Outlook mail is recognised.** Mail from some companies' Outlook carries a header with an underscore in its name, which made CXMail read the sender check as "unknown". Pictures stayed blocked and Agent Mode never started for those senders. The check now reads them.
 - **Agent Mode follows a thread it started.** T3 Code's run names can contain a percent sign, which CXMail refused, so it lost track of the run.
 - **Sidebar numbers match what they open.** An account folder counted the same email again in All Mail, plus Drafts and Spam; it now counts inboxes only. Needs You no longer counts items you dismissed or put off.
