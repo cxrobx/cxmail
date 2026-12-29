@@ -2,6 +2,7 @@ import SwiftUI
 
 struct MailAccountTabs: View {
     let accounts: [MailAccount]
+    let addressGroups: [AddressGroup]
     let selected: String
     let customNames: [String: String]
     /// Folder names the user has opened. Every other folder shows as one closed tab.
@@ -14,6 +15,9 @@ struct MailAccountTabs: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 16) {
                     accountTab("All", id: "", accessibilityLabel: "All accounts")
+                    ForEach(addressGroups) { group in
+                        accountTab(group.name, id: group.scope, accessibilityLabel: "Mail to \(group.name)", dot: group.tint)
+                    }
                     ForEach(Self.entries(accounts)) { entry in
                         switch entry {
                         case .account(let account):
@@ -103,15 +107,18 @@ struct MailAccountTabs: View {
         .accessibilityIdentifier("accountFolder-\(name)")
     }
 
-    private func accountTab(_ title: String, id: String, accessibilityLabel: String) -> some View {
+    private func accountTab(_ title: String, id: String, accessibilityLabel: String, dot: Color? = nil) -> some View {
         let isSelected = selected == id
         return Button {
             if !isSelected { select(id) }
         } label: {
-            Text(title)
+            HStack(spacing: 6) {
+                if let dot { Circle().fill(dot).frame(width: 6, height: 6) }
+                Text(title)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
                 .font(.subheadline.weight(isSelected ? .semibold : .medium))
-                .lineLimit(1)
-                .truncationMode(.middle)
                 .frame(minWidth: 44, maxWidth: 220, minHeight: 44)
                 .contentShape(Rectangle())
                 .overlay(alignment: .bottom) {
@@ -124,5 +131,13 @@ struct MailAccountTabs: View {
         .accessibilityValue(id.isEmpty || title == accessibilityLabel ? "" : title)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
         .accessibilityIdentifier(id.isEmpty ? "accountTab-all" : "accountTab-\(id)")
+    }
+}
+
+extension AddressGroup {
+    /// The colour picked on the Mac, used only for the dot that ties a row to its tab.
+    var tint: Color {
+        guard let color, color.count == 7, color.hasPrefix("#"), let rgb = Int(color.dropFirst(), radix: 16) else { return .secondary }
+        return Color(red: Double(rgb >> 16 & 255) / 255, green: Double(rgb >> 8 & 255) / 255, blue: Double(rgb & 255) / 255)
     }
 }

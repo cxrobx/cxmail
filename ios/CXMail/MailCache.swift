@@ -2,6 +2,7 @@ import Foundation
 
 struct MailSnapshot: Codable {
     var accounts: [MailAccount] = []
+    var addressGroups: [AddressGroup]?
     var lists: [String: [MailMessage]] = [:]
     var messages: [String: MailMessage] = [:]
     var html: [String: String] = [:]

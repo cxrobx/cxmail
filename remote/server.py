@@ -36,6 +36,7 @@ import urllib.parse
 import urllib.request
 from collections import OrderedDict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import address_groups
 import campaign_plan
 from scheduled import ScheduledQueue, ScheduleConflict
 from notifications import Notifications, thread_key
@@ -426,6 +427,35 @@ def with_notify(rows):
     return rows
 
 
+def with_address_groups(conn, rows):
+    """Mark mail that came to one of your other addresses, or that you sent or
+    are drafting from one (address_groups.py)."""
+    groups = address_groups.load(conn)
+    for r in rows if groups else ():
+        found = conn.execute(
+            "SELECT m.to_list, m.cc_list, m.from_email, f.folder_type IN ('sent', 'drafts') AS mine FROM messages m "
+            "LEFT JOIN folders f ON f.account_id=m.account_id AND f.name=m.folder_name "
+            "WHERE m.account_id=? AND m.folder_name=? AND m.uid=?", (r["account"], r["folder"], r["uid"])).fetchone()
+        group = found and address_groups.matching(
+            conn, groups, *([found["from_email"]] if found["mine"] else [found["to_list"], found["cc_list"]]))
+        if group:
+            r["address_group"] = group["id"]
+    return rows
+
+
+RECEIVED, SENT = ("m.to_list", "m.cc_list"), ("m.from_email",)
+
+
+def address_scope(conn, group_id, columns=RECEIVED + SENT):
+    """WHERE clause and arguments for one address tab; None when no tab was asked for."""
+    if not group_id:
+        return None
+    group = next((g for g in address_groups.load(conn) if str(g["id"]) == group_id), None)
+    if group is None:
+        raise ValueError("That address isn’t a tab any more. Pull to refresh.")
+    return address_groups.condition(group, *columns)
+
+
 SUMMARY_COLS = (
     "m.account_id, m.folder_name, m.uid, m.subject, m.from_name, m.from_email, "
     "m.date, m.snippet, m.is_read, m.is_flagged, m.has_attachments, m.category, m.to_list, "
@@ -455,7 +485,7 @@ def valid_needs_feedback(data):
                     and isinstance(m["folder_name"], str) and m["folder_name"] for m in members))
 
 
-def needs_you_rows(conn, queue, account):
+def needs_you_rows(conn, queue, account, scope=None):
     # Needs You is an aggregate queue and uses the desktop's hidden-account rule.
     visible = {a["id"] for a in accounts(conn) if not a["hidden"]}
     rows = []
@@ -465,8 +495,9 @@ def needs_you_rows(conn, queue, account):
             continue
         record = conn.execute(
             "SELECT " + SUMMARY_COLS + " FROM messages m "
-            "WHERE m.account_id = ? AND m.folder_name = ? AND m.uid = ?",
-            (aid, item["folder_name"], item["uid"]),
+            "WHERE m.account_id = ? AND m.folder_name = ? AND m.uid = ?"
+            + (" AND " + scope[0] if scope else ""),
+            [aid, item["folder_name"], item["uid"]] + (scope[1] if scope else []),
         ).fetchone()
         if not record:
             continue
@@ -482,7 +513,7 @@ def needs_you_rows(conn, queue, account):
     return rows
 
 
-def list_messages(conn, view, account, before):
+def list_messages(conn, view, account, before, scope=None):
     accts = accounts(conn)
     if account:
         ids = [a["id"] for a in accts if a["id"] == account]
@@ -514,6 +545,9 @@ def list_messages(conn, view, account, before):
         where.append("m.is_flagged = 1")
     # "all": no extra filter
     where.append("COALESCE(m.category, '') <> 'junk'")
+    if scope:
+        where.append(scope[0])
+        args += scope[1]
     if before:
         where.append("m.date < ?")
         args.append(before)
@@ -684,7 +718,7 @@ def recent_search_results(hits):
     return sorted(hits,key=day,reverse=True)
 
 
-def hybrid_search(conn, query, account=None, cursor=None, keyword=False, client=None, generation=0):
+def hybrid_search(conn, query, account=None, cursor=None, keyword=False, client=None, generation=0, group=None):
     if not query.strip() or len(query) > 2000:
         raise ValueError("Enter a query of 1–2,000 characters")
     now = time.monotonic()
@@ -693,7 +727,7 @@ def hybrid_search(conn, query, account=None, cursor=None, keyword=False, client=
         offset = int(offset)
         with SEARCH_LOCK:
             cached = SEARCH_CACHE.get(token)
-        if not cached or now - cached[0] > SEARCH_TTL or cached[1:3] != (query, account):
+        if not cached or now - cached[0] > SEARCH_TTL or cached[1:3] != (query, (account, group)):
             raise SearchExpired("Search expired. Search again to refresh the results.")
         if offset < 0 or offset % PAGE:
             raise ValueError("Invalid search cursor")
@@ -704,13 +738,19 @@ def hybrid_search(conn, query, account=None, cursor=None, keyword=False, client=
         if data.get("newest") is not True:
             hits = recent_search_results(hits)
         status = data.get("semantic_status", "unavailable")
+        scope = address_scope(conn, group)
+        if scope:
+            # Before the snapshot is stored, so every page of results is full.
+            inside = {tuple(r) for r in conn.execute(
+                "SELECT m.account_id, m.folder_name, m.uid FROM messages m WHERE " + scope[0], scope[1])}
+            hits = [h for h in hits if (h["account_id"], h["folder_name"], h["uid"]) in inside]
         token = secrets.token_urlsafe(18)
         offset = 0
         with SEARCH_LOCK:
             for key in list(SEARCH_CACHE):
                 if now - SEARCH_CACHE[key][0] > SEARCH_TTL:
                     del SEARCH_CACHE[key]
-            SEARCH_CACHE[token] = (now, query, account, hits, status)
+            SEARCH_CACHE[token] = (now, query, (account, group), hits, status)
             while len(SEARCH_CACHE) > 20:
                 SEARCH_CACHE.popitem(last=False)
     # Hydrate through this request's read-only connection; don't trust stale
@@ -741,7 +781,7 @@ def hybrid_search(conn, query, account=None, cursor=None, keyword=False, client=
                 summary["snippet"] = " ".join((row["preview_body"] or "").split())[:240]
             summary["semantic_match"] = bool(hit.get("semantic_match"))
             rows.append(summary)
-    return {"results": with_notify(PENDING.apply(rows)), "semantic_status": status,
+    return {"results": with_notify(PENDING.apply(with_address_groups(conn, rows))), "semantic_status": status,
             "next_cursor": "{}:{}".format(token, offset + PAGE) if len(hits) > offset + PAGE else None}
 
 
@@ -936,7 +976,7 @@ def draft_cache_token(conn, ref):
     return hashlib.sha256(json.dumps(tuple(row)).encode()).hexdigest() if row else None
 
 
-def list_drafts(conn, account):
+def list_drafts(conn, account, scope=None):
     active = "AND m.id NOT IN (SELECT id FROM superseded_drafts)" if has_draft_cleanup(conn) else ""
     accts = accounts(conn)
     ids = [a["id"] for a in accts if (a["id"] == account if account else not a["hidden"])]
@@ -949,8 +989,9 @@ def list_drafts(conn, account):
             row_summary(r)
             for r in conn.execute(
                 "SELECT {} FROM messages m WHERE m.account_id = ? AND m.folder_name = ? "
-                "{} ORDER BY m.date DESC LIMIT {}".format(SUMMARY_COLS, active, PAGE + MISSING_DRAFTS.count(aid, name)),
-                (aid, name),
+                "{} {} ORDER BY m.date DESC LIMIT {}".format(
+                    SUMMARY_COLS, active, "AND " + scope[0] if scope else "", PAGE + MISSING_DRAFTS.count(aid, name)),
+                [aid, name] + (scope[1] if scope else []),
             ).fetchall()
         ]
     rows.sort(key=lambda r: r["date"], reverse=True)
@@ -2169,6 +2210,9 @@ class Handler(BaseHTTPRequestHandler):
             if url.path == "/api/accounts":
                 with db() as c:
                     return self._send(200, accounts(c))
+            if url.path == "/api/address-groups":
+                with db() as c:
+                    return self._send(200, [address_groups.public(g) for g in address_groups.load(c)])
             if url.path == "/api/compose-context":
                 account = q.get("account", "")
                 folder = q.get("folder", "")
@@ -2188,7 +2232,7 @@ class Handler(BaseHTTPRequestHandler):
             if url.path == "/api/search":
                 with db() as c:
                     try:
-                        return self._send(200, hybrid_search(c, q.get("q", ""), q.get("account") or None, q.get("cursor"), q.get("mode") == "keyword", q.get("client"), int(q.get("generation", "0"))))
+                        return self._send(200, hybrid_search(c, q.get("q", ""), q.get("account") or None, q.get("cursor"), q.get("mode") == "keyword", q.get("client"), int(q.get("generation", "0")), q.get("group")))
                     except SearchExpired as e:
                         return self._send(410,{"error":str(e),"code":"search_expired"})
                     except SearchSuperseded as e:
@@ -2211,18 +2255,21 @@ class Handler(BaseHTTPRequestHandler):
                 if not isinstance(queue, list):
                     return self._err(502, "The mini returned an unexpected Needs You response.")
                 with db() as c:
-                    return self._send(200, with_notify(PENDING.apply(needs_you_rows(c, queue, q.get("account")))))
+                    return self._send(200, with_notify(PENDING.apply(with_address_groups(
+                        c, needs_you_rows(c, queue, q.get("account"), address_scope(c, q.get("group")))))))
             if url.path == "/api/messages":
                 with db() as c:
                     if q.get("q"):
                         rows = search(c, q["q"], q.get("account"), q.get("before"))
                     else:
-                        rows = list_messages(c, q.get("view", "primary"), q.get("account"), q.get("before"))
-                    return self._send(200, with_notify(PENDING.apply(rows)))
+                        rows = list_messages(c, q.get("view", "primary"), q.get("account"), q.get("before"),
+                                             address_scope(c, q.get("group"), SENT if q.get("view") == "sent" else RECEIVED))
+                    return self._send(200, with_notify(PENDING.apply(with_address_groups(c, rows))))
             if url.path == "/api/message":
                 ref = self._ref(q)
                 with db() as c:
                     msg = get_message(c, *ref)
+                    with_address_groups(c, [msg] if msg else [])
                 applied = PENDING.apply([msg]) if msg else []
                 if not applied:
                     return self._err(404, "message not found (archived or moved since?)")
@@ -2331,7 +2378,7 @@ class Handler(BaseHTTPRequestHandler):
             if url.path == "/api/drafts":
                 with db() as c:
                     c.execute("BEGIN")
-                    rows = PENDING.apply(list_drafts(c, q.get("account")))
+                    rows = PENDING.apply(with_address_groups(c, list_drafts(c, q.get("account"), address_scope(c, q.get("group"), SENT))))
                     if q.get("include_superseded") == "1":
                         rows = dict(drafts=rows, superseded=superseded_refs(c, q.get("account")))
                 return self._send(200, rows)

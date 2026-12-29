@@ -417,6 +417,15 @@ The runner checks expiry on every 30-second tick, before the sending window, so
 the alert follows the expiry by about a minute at any hour, on any day. The mini
 must be awake; CXMail's window needn't be open.
 
+**Mail to your other addresses.** An address forwarded into a mailbox gets its name
+at the front of the alert ("Shop · Question about pricing"). The addresses are the
+desktop's inbox groups whose every rule reads `to_list` (`address_groups.py`), with no
+second list. That mail skips the importance filter and inference: it alerts when a
+person wrote it and never when software did, urgent or not, unless you trust the
+sender or watch the thread. `from_a_person` judges by the sender and the headers that
+only sending software adds. It waits up to five minutes for the headers and the
+phishing check, then decides without them.
+
 Trusted addresses notify without inference. Other mail reuses current Luna
 Decisions `v2` verdicts or invokes `remote notification-verdict` on the signed
 helper for a cached plain-text body. It uses the existing Rust triage gate

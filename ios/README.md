@@ -99,6 +99,12 @@ floating action capsules; earlier systems use a material fallback. The list is
 dense and unboxed. The icon uses the actual desktop CXMail artwork, adapted to
 the opaque iOS mask by `scripts/icon.swift`.
 
+Tabs with a coloured dot are your other addresses, which forward into one of these
+accounts. The mini serves them from the desktop's inbox groups (`/api/address-groups`),
+and `MailStore.scope` holds the choice: a tab can be an account or an address. Received
+mail matches on To and Cc, Sent and Drafts on From. A row elsewhere names the address
+in place of the account. New messages still start from the account, not the address.
+
 The account strip switches between All and individual accounts across mail
 tabs and search. Inbox filters include Unread and Starred. All-account rows
 identify their receiving account.

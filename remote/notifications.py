@@ -15,6 +15,8 @@ import time
 import uuid
 from contextlib import contextmanager
 
+import address_groups
+
 STATE = os.path.expanduser('~/Library/Application Support/com.cxmail.remote')
 # Agent Mode outcome pushes: bounded per device, then the ordinary push.
 AGENT_ATTEMPTS = 5
@@ -30,6 +32,9 @@ APNS_COLLAPSE_MAX = 64
 # The runner paused a campaign that only a person can restart. Keep trying to
 # deliver for a day: one missed alert leaves the rest of the campaign unsent.
 CAMPAIGN_ALERT_TTL = 86400
+# How long mail to one of your other addresses waits for its headers and its
+# phishing check, which land seconds to minutes after the message row does.
+ADDRESS_HOLD = 300
 CAMPAIGN_PAUSE_ALERTS = {
     'approval_expired': ('Campaign approval expired',
                          '\u201c{}\u201d is paused. Tap to approve it again.'),
@@ -68,7 +73,7 @@ def hard_excluded(row):
                 or (row['p_phishing'] or 0) >= .5 or (row['p_impersonation'] or 0) >= .5)
 
 
-def alert_text(row, campaign_name=None):
+def alert_text(row, campaign_name=None, address=None):
     def preview(value, limit):
         # Single-line plain text, with a byte budget for APNs and Unicode intact.
         line = ' '.join((value or '').split())
@@ -79,6 +84,9 @@ def alert_text(row, campaign_name=None):
         name = ' '.join(campaign_name.split())
         prefix = 'Campaign reply \u00b7 {}: '.format(name) if name else 'Campaign reply: '
         subtitle = preview(prefix + subject, 320)
+    elif address:
+        # Which of your addresses they wrote to comes first, so it survives truncation.
+        subtitle = preview('{} \u00b7 {}'.format(address, subject), 320)
     else:
         subtitle = subject
     return {
@@ -220,6 +228,19 @@ class Notifications:
         account = conn.execute('SELECT start_id FROM notification_accounts WHERE account_id=?',
                                (row['account_id'],)).fetchone()
         return account is not None and row['id'] > account['start_id']
+
+    def addressed_by_a_person(self, m, row, now=None):
+        """For mail to one of your other addresses: True when a person wrote it,
+        False when software did, None while that can't be told yet."""
+        found = m.execute('SELECT raw_headers FROM message_headers WHERE account_id=? AND folder_name=? AND uid=?',
+                          (row['account_id'], row['folder_name'], row['uid'])).fetchone()
+        if not address_groups.from_a_person(row, found[0] if found else None):
+            return False
+        if found and row['risk_checked']:
+            return True
+        age = m.execute("SELECT (julianday(coalesce(?,'now'))-julianday(?))*86400", (now, row['created_at'])).fetchone()[0]
+        # Late or missing checks delay a person's mail; they never lose it.
+        return True if age is None or age >= ADDRESS_HOLD else None
 
     def watch(self, data):
         """Notify Me: every later reply in this conversation alerts, like iOS Mail."""
@@ -492,13 +513,14 @@ class Notifications:
             # A reply to your own campaign still alerts; nothing else there does.
             campaign = [r[0] + '\x1f' + r[1] for r in c.execute('SELECT account_id, thread FROM campaign_threads')]
             campaign_placeholders = ','.join('?' for _ in campaign)
+            groups = address_groups.load(m)
             for d in devices:
                 # Never backfill pre-registration mail, old sync imports, hidden accounts,
                 # read mail, or non-inbox folders. Pending triage is reconsidered next tick.
                 rows = m.execute('''SELECT m.*, ''' + THREAD_KEY + ''' AS thread_key, a.email AS account_email,
                         v.needs_response, v.needs_action,
                         v.category AS triage_category, v.urgency, v.model, v.prompt_version, v.withheld_reason,
-                        risk.p_phishing, risk.p_impersonation,
+                        risk.p_phishing, risk.p_impersonation, risk.message_key IS NOT NULL AS risk_checked,
                         EXISTS(SELECT 1 FROM message_bodies b WHERE b.account_id=m.account_id
                             AND b.folder_name=m.folder_name AND b.uid=m.uid
                             AND trim(coalesce(b.plain_text,''))<>'') AS body_available
@@ -535,7 +557,15 @@ class Notifications:
                     if (r['category'] == 'junk' or '$junk' in (r['flags'] or '').lower()
                             or (r['p_phishing'] or 0) >= .5 or (r['p_impersonation'] or 0) >= .5):
                         continue
-                    if (not watching and r['withheld_reason']
+                    # Mail to one of your other addresses alerts when a person wrote
+                    # it, and only then: no importance filter and no inference.
+                    group = address_groups.matching(m, groups, r.get('to_list'), r.get('cc_list'))
+                    person = False
+                    if group and not watching and (r['from_email'] or '').strip().lower() not in trusted:
+                        person = self.addressed_by_a_person(m, r)
+                        if not person:
+                            continue
+                    if (not watching and not person and r['withheld_reason']
                             and (r['from_email'] or '').strip().lower() not in trusted):
                         continue
                     # Message-ID dedupes copies and moves; mailbox generation guards UID reuse.
@@ -550,7 +580,7 @@ class Notifications:
                     if self.agent_owns(c, d['id'], r, key):
                         continue
                     # A watched thread skips the importance filter and its inference.
-                    if (not watching and not important(r, trusted) and self.classifier
+                    if (not watching and not person and not important(r, trusted) and self.classifier
                             and (r['model'] != 'decisions:gpt-6-luna' or r['prompt_version'] != 'v2')):
                         if not r['body_available']:
                             continue
@@ -581,7 +611,7 @@ class Notifications:
                         for field in ('needs_response','needs_action','category','urgency','model'):
                             r[field] = verdict.get(field)
                         r['prompt_version'] = 'v2'
-                    if not watching and not important(r, trusted):
+                    if not watching and not person and not important(r, trusted):
                         continue
                     old = c.execute('SELECT * FROM deliveries WHERE device=? AND message=?', (d['id'], key)).fetchone()
                     if old and (old['state'] != 'retry' or old['retry_at'] > time.time() or old['attempts'] >= 5):
@@ -604,7 +634,7 @@ class Notifications:
                             continue
                         # Recheck trust revocation after slow inference.
                         fresh_trust = {t[0] for t in c.execute('SELECT email FROM trusted')}
-                        if hard_excluded(r) or (not watching and not important(r, fresh_trust)):
+                        if hard_excluded(r) or (not watching and not person and not important(r, fresh_trust)):
                             continue
                         if self.agent_owns(c, d['id'], r, key):
                             continue
@@ -616,7 +646,8 @@ class Notifications:
                         c.execute('INSERT OR REPLACE INTO deliveries VALUES (?,?,?,?,?,?)',
                                   (d['id'], key, 'uncertain', attempts, 0, time.time()))
                         c.commit()
-                        payload = {'aps': {'alert': alert_text(r, camp['campaign_name'] if camp else None),
+                        payload = {'aps': {'alert': alert_text(r, camp['campaign_name'] if camp else None,
+                                                               group['name'] if group else None),
                                            'sound': 'default', 'thread-id': 'cxmail'},
                                    'account': r['account_id'], 'folder': r['folder_name'], 'uid': r['uid']}
                         try:

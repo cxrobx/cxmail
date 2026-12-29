@@ -237,7 +237,7 @@ struct RootView: View {
         store.chatPresented = false
         if !campaigns.mutating { campaigns.presented = false }
         if !proposals.mutating { proposals.presented = false }
-        store.account = ""
+        store.scope = ""
         store.needsLane = .needsResponse
         switch route {
         case .message(let ref):
@@ -540,7 +540,7 @@ struct MailboxView: View {
                                 store.unavailableDraft = nil
                                 if tab == .drafts && !split { store.review = message.ref }
                                 else { store.selected = message.ref }
-                            } label: { MessageRow(message: message, sent: tab == .sent, accountLabel: accountLabel(for: message)) }
+                            } label: { MessageRow(message: message, sent: tab == .sent, accountLabel: accountLabel(for: message), address: store.addressLabel(for: message)) }
                             .buttonStyle(.plain)
                             .accessibilityIdentifier("message-\(message.uid)")
                             .contextMenu { MailActions(store: store, message: message) } preview: { MessagePreview(store: store, message: message) }
@@ -623,9 +623,9 @@ struct MailboxView: View {
     private var mailboxControls: some View {
         VStack(spacing: 0) {
             HStack(spacing: 0) {
-                MailAccountTabs(accounts: store.snapshot.accounts, selected: store.account, customNames: store.accountTabNames,
-                                expandedFolders: store.expandedAccountFolders, toggleFolder: store.toggleAccountFolder) { account in
-                    store.account = account
+                MailAccountTabs(accounts: store.snapshot.accounts, addressGroups: store.addressGroups, selected: store.scope, customNames: store.accountTabNames,
+                                expandedFolders: store.expandedAccountFolders, toggleFolder: store.toggleAccountFolder) { scope in
+                    store.scope = scope
                     store.selected = nil
                 }
                 campaignsButton
@@ -717,7 +717,7 @@ struct MailboxView: View {
     }
 
     private func accountLabel(for message: MailMessage) -> String? {
-        guard store.account.isEmpty,
+        guard store.scope.isEmpty,
               let account = store.snapshot.accounts.first(where: { $0.id == message.account }) else { return nil }
         return MailAccountTabs.displayName(for: account, in: store.snapshot.accounts, customNames: store.accountTabNames)
     }
@@ -773,6 +773,9 @@ struct MessageRow: View {
     let message: MailMessage
     let sent: Bool
     var accountLabel: String? = nil
+    /// Which of your other addresses this was sent to. Says more than the account
+    /// it landed in, so it takes that label's place.
+    var address: AddressGroup? = nil
 
     var body: some View {
         HStack(alignment: .top, spacing: 8) {
@@ -783,7 +786,16 @@ struct MessageRow: View {
                         .font(.subheadline.weight(.semibold)).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
                     if message.starred { Image(systemName: "star.fill").font(.caption2).foregroundStyle(.orange).accessibilityLabel("Starred") }
                     if message.attachments { Image(systemName: "paperclip").font(.caption2).foregroundStyle(.secondary).accessibilityLabel("Has attachments") }
-                    if let accountLabel {
+                    if let address {
+                        HStack(spacing: 4) {
+                            Circle().fill(address.tint).frame(width: 6, height: 6)
+                            Text(address.name).font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
+                                .lineLimit(1).truncationMode(.middle)
+                        }
+                        .frame(maxWidth: 110, alignment: .trailing).fixedSize(horizontal: true, vertical: false)
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel(sent ? "From \(address.name)" : "To \(address.name)")
+                    } else if let accountLabel {
                         Text(accountLabel).font(.caption2.weight(.medium)).foregroundStyle(.secondary)
                             .lineLimit(1).truncationMode(.middle)
                             .frame(maxWidth: 84, alignment: .trailing).fixedSize(horizontal: true, vertical: false)

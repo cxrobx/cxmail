@@ -76,6 +76,7 @@ import UIKit
             17: ("Jamie Rivera", "Files for next week", "Here’s everything in one place. Let me know if anything is missing.")
         ]
         if let example = examples[uid] { value["from_name"] = example.0; value["subject"] = example.1; value["snippet"] = example.2; value["attachments"] = uid == 12 || uid == 14 }
+        if ProcessInfo.processInfo.arguments.contains("--address-tabs") { value["address_group"] = [13: 4, 15: 5, 17: 4][uid] }
         if detail {
             value.merge(["to": [["email": "me@example.com", "name": "Chris"]], "cc": [["email": "alex@example.org", "name": "Alex"]],
                 "cached": true, "has_html": true, "attachment_names": ["Project outline.pdf"], "thread": uid == 10 ? [message(11)] : [],
@@ -135,6 +136,9 @@ import UIKit
         var result: Any = ["ok": true]
         switch path {
         case "/api/accounts": result = [["id": "work", "email": "me@example.com", "name": "Work", "hidden": false], ["id": "personal", "email": "personal@example.com", "name": "Personal", "hidden": false], ["id": "outreach", "email": "outreach@try.example.com", "name": "Outreach inbox", "hidden": true, "group": "Outreach"]]
+        case "/api/address-groups":
+            result = ProcessInfo.processInfo.arguments.contains("--address-tabs")
+                ? [["id": 4, "name": "Harbor Books", "color": "#30d158"], ["id": 5, "name": "Tidewater", "color": "#ff9f0a"]] : [[String: Any]]()
         case "/api/compose-context":
             composerContextLoads += 1
             result = ["from": q["account"] == "personal" ? "personal@example.com" : "me@example.com",
@@ -142,7 +146,7 @@ import UIKit
         case "/api/messages":
             if ProcessInfo.processInfo.arguments.contains("--offline") { throw URLError(.notConnectedToInternet) }
             if ProcessInfo.processInfo.arguments.contains("--empty") || q["account"] == "personal" || (q["q"] != nil && q["q"] != "project") { result = [[String: Any]]() }
-            else { result = (10...17).map { message($0) }.filter { !archived.contains($0["uid"] as! Int) && (q["view"] != "unread" || !($0["read"] as! Bool)) && (q["view"] != "starred" || ($0["starred"] as! Bool)) } }
+            else { result = (10...17).map { message($0) }.filter { !archived.contains($0["uid"] as! Int) && (q["view"] != "unread" || !($0["read"] as! Bool)) && (q["view"] != "starred" || ($0["starred"] as! Bool)) && (q["group"] == nil || String($0["address_group"] as? Int ?? 0) == q["group"]) } }
         case "/api/needs-you/history":
             let mark: [String: Any] = ["id": "fixture-mark", "account": "me@example.com",
                 "sender": "jordan@example.org", "sender_name": "Jordan Lee", "member_count": 2,

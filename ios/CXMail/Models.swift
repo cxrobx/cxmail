@@ -16,6 +16,22 @@ struct MailAccount: Codable, Identifiable, Hashable {
     }
 }
 
+/// One of your other addresses whose mail lands in another account's inbox. The
+/// mini reads these from the desktop's inbox groups (`remote/address_groups.py`).
+struct AddressGroup: Codable, Identifiable, Hashable {
+    let id: Int
+    let name: String
+    /// `#rrggbb`, as picked on the Mac.
+    let color: String?
+
+    /// How a tab selection names it, beside plain account ids.
+    var scope: String { Self.prefix + String(id) }
+    private static let prefix = "address:"
+    static func id(in scope: String) -> Int? {
+        scope.hasPrefix(prefix) ? Int(scope.dropFirst(prefix.count)) : nil
+    }
+}
+
 struct MailAddress: Codable, Hashable {
     var name: String?
     var email: String
@@ -79,6 +95,8 @@ struct MailMessage: Codable, Hashable, Identifiable {
     var attachments: Bool
     var category: String?
     var recipients: [String]?
+    /// The `AddressGroup` this was sent to (or from, in Sent and Drafts).
+    var addressGroup: Int?
     var draft: Bool?
     var to: [MailAddress]?
     var cc: [MailAddress]?

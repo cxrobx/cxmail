@@ -1567,6 +1567,26 @@ After a repair from the other Mac, `imap::clear_cooldown` lets the next sync run
 
 Pinned by `sync::replaced_tests`, `db::old_mail::tests`, the `flag_delivery`, `moving`, `body_store`, `draft_revisions`, `draft_local` and `codes` tests, and `src/lib/__tests__/oldMail.test.tsx`.
 
+
+## #76: Forwarded mail carries the forwarder's own bulk header
+
+**Symptom:** a rule that treats `Feedback-ID` as a sign of bulk mail silences every
+person who writes to an address behind Cloudflare Email Routing.
+
+**Why:** Email Routing adds `Feedback-ID: <domain>:1:1:Cloudflare` to everything it
+forwards, a hand-written note included.
+
+**Guards (`remote/address_groups.py`):** `from_a_person` ignores a `Feedback-ID` ending
+in `:Cloudflare` and counts anyone else's. Its other signals are headers only sending
+software adds (`List-*`, `Auto-Submitted`, SES, SendGrid, Mailgun, Marketo), plus the
+sender words from `needs_you.rs`, which `test_words_match_the_desktop` keeps identical.
+Category is not used: the local classifier files a customer's "sales question" under
+promotions. Replay a change to the rule over real stored mail before shipping it. Unit
+examples can't show who goes silent.
+
+An "address" is an inbox group whose every rule reads `to_list`. One subject or sender
+rule makes it an ordinary group: no tab, no label, no alert.
+
 ## Lifecycle Management
 
 - **SUPERSEDED**: When a gotcha is resolved, mark it: `## #N: [Title] ~~SUPERSEDED~~`

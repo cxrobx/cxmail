@@ -39,7 +39,20 @@ final class MailStore {
     var needsBusy = false
     var needsUndo: NeedsUndo?
     var showNeedsSettings = false
-    var account = ""
+    /// The selected tab: "" for all mail, an account id, or an `AddressGroup.scope`.
+    var scope = ""
+    /// The selected account, or "" when the tab covers more than one.
+    var account: String {
+        get { addressGroup == nil ? scope : "" }
+        set { scope = newValue }
+    }
+    var addressGroup: Int? { AddressGroup.id(in: scope) }
+    var addressGroups: [AddressGroup] { snapshot.addressGroups ?? [] }
+    /// The label a row wears, unless its own tab already says so.
+    func addressLabel(for message: MailMessage) -> AddressGroup? {
+        guard let id = message.addressGroup, id != addressGroup else { return nil }
+        return addressGroups.first { $0.id == id }
+    }
     var searchText = ""
     var searchSender = ""
     var searchDate: SearchDate = .any
@@ -54,7 +67,7 @@ final class MailStore {
     }
     var searchStatus: String?
     private var searchCursor: String?
-    private var searchAccount: String?
+    private var searchScope: String?
     var searchStatusText: String? {
         switch searchStatus {
         case "ready": "Keyword + meaning matches · newest days first"
@@ -113,7 +126,11 @@ final class MailStore {
     private var shelfUnavailable = false
     var recoveredDraft: LocalDraft? { localDrafts.first { $0.revision == nil } }
     var visibleLocalDrafts: [LocalDraft] {
-        account.isEmpty ? localDrafts : localDrafts.filter { $0.account == account }
+        if let addressGroup {
+            // A draft on the phone knows its account, not its address, so go by the email it answers.
+            return localDrafts.filter { $0.reply.flatMap { snapshot.messages[$0.id]?.addressGroup } == addressGroup }
+        }
+        return account.isEmpty ? localDrafts : localDrafts.filter { $0.account == account }
     }
     func edit(for preview: DraftPreview) -> LocalDraft? {
         localDrafts.first { $0.revision?.ref == preview.ref && $0.revision?.digest == preview.digest }
@@ -155,7 +172,7 @@ final class MailStore {
     }
     private var generation = 0
     var listKey: String {
-        "\(tab.rawValue)|\(tab == .inbox ? category : "")|\(account)|\(tab == .search ? query : "")"
+        "\(tab.rawValue)|\(tab == .inbox ? category : "")|\(scope)|\(tab == .search ? query : "")"
     }
 
     init(api: APIClient, cache: MailCache = .init()) {
@@ -403,24 +420,32 @@ final class MailStore {
         generation += 1; let token = generation; let key = listKey
         if more { loadingMore = true } else {
             loading = true; loadingMore = false
-            if tab != .search || searchAccount != account {
+            if tab != .search || searchScope != scope {
                 rows = snapshot.lists[key] ?? []
                 searchStatus = nil
             }
             hasMore = false
             error = nil; searchCursor = nil
-            if tab == .search { searchAccount = account } else { searchAccount = nil }
+            searchScope = tab == .search ? scope : nil
         }
         mailboxError = nil; mailboxOffline = false
         defer { if token == generation { loading = false; loadingMore = false } }
         let emptySearch = tab == .search && query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         if emptySearch { rows = []; searchStatus = nil }
         do {
+            async let latestGroups: [AddressGroup]? = try? api.get("/api/address-groups")
             let accounts: [MailAccount] = try await api.get("/api/accounts")
+            // Only labels and extra tabs: a mini without them, or a failed request, keeps the last ones.
+            let groups = await latestGroups
             guard token == generation, key == listKey, !Task.isCancelled else { return }
             snapshot.accounts = accounts
+            if let groups {
+                snapshot.addressGroups = groups
+                if let addressGroup, !groups.contains(where: { $0.id == addressGroup }) { scope = ""; return }
+            }
             if emptySearch { online = true; persist(); return }
             var items = [URLQueryItem(name: "account", value: account)]
+            if let addressGroup { items.append(.init(name: "group", value: String(addressGroup))) }
             if tab == .search {
                 items += [.init(name: "q", value: query), .init(name: "client", value: api.searchSession), .init(name: "generation", value: String(token))]
             }
@@ -458,7 +483,7 @@ final class MailStore {
             var seen = Set<String>()
             rows = (more ? rows + fetched : fetched).filter { seen.insert($0.id).inserted }
             hasMore = fetched.count == 50 && (tab == .inbox || tab == .sent)
-            if tab == .needsYou && account.isEmpty && !api.fixture { MailQuickActions.publish(fetched) }
+            if tab == .needsYou && scope.isEmpty && !api.fixture { MailQuickActions.publish(fetched) }
             online = true; error = nil
             snapshot.saveList(rows, key: key); persist()
         } catch {
@@ -676,7 +701,9 @@ final class MailStore {
             composer = matchingReply(to: reply.ref, all: all) ?? .reply(to: reply, all: all)
         } else {
             let fallback = snapshot.accounts.first(where: { !$0.hidden }) ?? snapshot.accounts.first
-            composer = .init(account: account.isEmpty ? fallback?.id ?? "" : account)
+            // An address tab starts from the account its mail arrives in.
+            let arrivesIn = addressGroup == nil ? nil : rows.first?.account
+            composer = .init(account: account.isEmpty ? arrivesIn ?? fallback?.id ?? "" : account)
         }
     }
 
@@ -869,7 +896,7 @@ final class MailStore {
     }
     static let linkedDraftGoneNotice = "That draft was already sent or deleted, so there’s nothing to open. Check Sent to confirm."
     func clearCache() {
-        snapshot = .init(accounts: snapshot.accounts); rows = []; selected = nil; cache.remove("mail-v2.json")
+        snapshot = .init(accounts: snapshot.accounts, addressGroups: snapshot.addressGroups); rows = []; selected = nil; cache.remove("mail-v2.json")
     }
     func friendly(_ error: Error) -> String {
         if Self.isCancellation(error) { return "The request was cancelled before the mini answered." }

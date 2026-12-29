@@ -1132,6 +1132,27 @@ final class CXMailUITests: XCTestCase {
         all.tap()
         XCTAssertTrue(app.buttons["message-10"].appears(within: 10))
     }
+    func testAddressTabsShowOnlyMailToThatAddress() throws {
+        try openDuo(.flat)
+        launch(["--address-tabs"])
+        XCTAssertTrue(app.buttons["accountTab-address:4"].appears(within: 10))
+        XCTAssertTrue(app.buttons["message-13"].appears(within: 10))
+        XCTAssertTrue(app.buttons["message-13"].label.contains("To Harbor Books"))
+        capture("Address labels, open")
+        app.terminate(); try openDuo(.closed); launch(["--address-tabs"])
+        let books = app.buttons["accountTab-address:4"]
+        XCTAssertTrue(app.buttons["message-13"].appears(within: 10))
+        capture("Address labels, closed")
+        books.tap()
+        XCTAssertTrue(app.buttons["message-10"].waitForNonExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["message-13"].exists)
+        XCTAssertTrue(app.buttons["message-17"].exists)
+        XCTAssertFalse(app.buttons["message-15"].exists)
+        XCTAssertFalse(app.buttons["message-13"].label.contains("To Harbor Books"))
+        capture("Address tab, closed")
+        app.buttons["accountTab-all"].tap()
+        XCTAssertTrue(app.buttons["message-10"].appears(within: 10))
+    }
     func testOutreachAccountsStayInAClosedFolderUntilOpened() {
         XCUIDevice.shared.orientation = .portrait
         launch()
