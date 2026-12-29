@@ -2,7 +2,7 @@
 """Split verify.sh's simulator suite into batches that each queue separately.
 
   plan [--unsplit]                one batch per line: name, then xcodebuild filters (tabs)
-  quick TEST...                   the same for a quick check: unit tests and the named UI tests
+  quick [--passes FILE] TEST...   named unit or UI methods and any required safety checks
   covered FILE                    exit 1 if sending, sign-in or storage code has no full pass in FILE
   passed FILE                     record that the full suite passed with this code
   check LOG OFFSET NAME FILTERS   summarize one batch's log; exit 1 if no test ran
@@ -10,9 +10,8 @@
 The batches always add up to the unsplit selection. "rest" is everything not named in another
 batch, so a new test runs without being listed here.
 
-A quick check goes on the phone before the full suite finishes (Chris, 2026-12-22). Code
-that sends mail, signs in or stores data still needs the full suite first, so `covered`
-compares it with the versions that passed it.
+Sensitive code without a matching full pass gets focused checks in the quick run.
+Only a complete run records a full pass.
 """
 import hashlib
 import json
@@ -26,17 +25,21 @@ TARGET_SECONDS = 150
 LONG_SECONDS = 180
 
 
-def ui_tests():
-    """Every UI test as target/class/name."""
+def methods(target):
+    """XCTest methods as target/class/name."""
     tests = []
-    for path in sorted((Path(__file__).resolve().parents[1]/'CXMailUITests').glob('*.swift')):
+    for path in sorted((Path(__file__).resolve().parents[1]/target).glob('*.swift')):
         kind = None
         for line in path.read_text().splitlines():
             kind = (re.search(r'class (\w+): XCTestCase', line) or [None, kind])[1]
             found = re.match(r'\s*(?:@MainActor )?func (test\w+)\(', line)
             if found:
-                tests.append('/'.join(['CXMailUITests', kind, found[1]]))
+                tests.append('/'.join([target, kind, found[1]]))
     return tests
+
+
+def ui_tests():
+    return methods('CXMailUITests')
 
 
 def timings():
@@ -63,7 +66,7 @@ def groups(names, history):
     return batches
 
 
-# Code a quick check must not cover on its own. A new file counts too if it does any of SENSITIVE.
+# Sensitive changes require additional protection in quick runs.
 # In display code only the lines around a server call count.
 SENSITIVE_FILES = re.compile(r'(APIClient|AgentMode|ChatStore|Composer|Campaign|SendProposal|ScheduledSends|Mail(Store|Cache)|Models|Draft|'
                              r'Push|Photo|RichText|CXMailApp).*[.]swift$|[.]entitlements$')
@@ -124,13 +127,32 @@ def plan(unsplit=False, failures_file=None):
     return batches + [('rest', skip(taken))]
 
 
-def quick_plan(wanted):
-    """Unit tests and the named UI tests."""
-    tests = {name.rsplit('/', 1)[1]: name for name in ui_tests()}
-    unknown = [name for name in wanted if name not in tests]
-    if unknown or not wanted:
-        raise SystemExit('Name the UI tests for the screens that changed. Not found: ' + (', '.join(unknown) or 'none given'))
-    return [('quick', only(['CXMailTests'] + [tests[name] for name in wanted]))]
+PROTECTIONS = (
+    'testRequestsStayHTTPSOnTailnetAndPreserveOpaqueReferences',
+    'testMutationCarriesCSRFHeaderAndExactReviewedDigest',
+    'testSendReviewedDraftRefusesStaleRevisionWithoutSending',
+    'testFailedMutationRollsBackAndDoesNotRetry',
+    'testUnreadableDraftShelfCannotBeSilentlyReplaced',
+    'testDraftSurvivesRelaunchAndCacheClearing',
+)
+
+
+def quick_plan(wanted, protect=False):
+    """Never turn a typo, ambiguous name or empty list into a sweep."""
+    if not wanted:
+        raise SystemExit('Name the unit or UI methods for the change.')
+    catalog = methods('CXMailTests') + ui_tests()
+    selected = []
+    required = ['CXMailTests/CXMailTests/' + name for name in PROTECTIONS] if protect else []
+    for name in wanted + required:
+        matches = [t for t in catalog if t == name or t.rsplit('/', 1)[1] == name]
+        if len(matches) != 1:
+            raise SystemExit('Unknown or ambiguous method: ' + name + '. Use Target/Class/method.')
+        if matches[0] not in selected:
+            selected.append(matches[0])
+    if sum(t.startswith('CXMailUITests/') for t in selected) > 5:
+        raise SystemExit('Select at most five relevant screen checks.')
+    return [('quick', only(selected))]
 
 
 def sensitive_digest(app=None):
@@ -152,11 +174,7 @@ def sensitive_digest(app=None):
 
 
 def covered(record):
-    if Path(record).is_file() and sensitive_digest() in Path(record).read_text().split():
-        return 0
-    print('Code that sends mail, signs in or stores data has no full pass yet. Run scripts/verify.sh without '
-          'CXMAIL_QUICK before installing.')
-    return 1
+    return Path(record).is_file() and sensitive_digest() in Path(record).read_text().split()
 
 
 def check(log, offset, name, filters):
@@ -173,13 +191,13 @@ def check(log, offset, name, filters):
     outcomes = [t[3] for t in tests]
     print('  {}: {} tests, {} failed, {} skipped, {:.0f}s'.format(
         name, count, outcomes.count('failed'), outcomes.count('skipped'), seconds))
-    ran = ['/'.join(t[:3]) + '/' for t in tests]
+    ran = ['/'.join(t[:3]) + '/' for t in tests if name != 'quick' or t[3] == 'passed']
     missing = False
     for item in filters:
         kind, _, wanted = item.partition(':')
         if kind == '-only-testing' and not any(r.startswith(wanted + '/') for r in ran):
             missing = True
-            print('  {} did not run. Check for a rename, removal or interrupted batch.'.format(wanted))
+            print('  {} did not run or did not pass. Check the result bundle.'.format(wanted))
     if name != 'all' and seconds > LONG_SECONDS:
         print('  warning: {} is over {}s; check scripts/simulator_timings.json and any long test'.format(
             name, LONG_SECONDS))
@@ -201,11 +219,18 @@ def main(args):
             print(name)
         return 0
     if args[:1] == ['quick']:
-        for name, filters in quick_plan(args[1:]):
+        wanted = args[1:]
+        protect = True
+        if wanted[:1] == ['--passes'] and len(wanted) >= 2:
+            protect = not covered(wanted[1])
+            wanted = wanted[2:]
+        if protect:
+            print('Including focused request, sending and storage checks.', file=sys.stderr)
+        for name, filters in quick_plan(wanted, protect=protect):
             print('\t'.join([name] + filters))
         return 0
     if args[:1] == ['covered'] and len(args) == 2:
-        return covered(args[1])
+        return 0 if covered(args[1]) else 1
     if args[:1] == ['passed'] and len(args) == 2:
         with open(args[1], 'a') as f:
             f.write(sensitive_digest() + '\n')

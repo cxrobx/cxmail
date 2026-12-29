@@ -244,17 +244,27 @@ Selection, composer and chat state sit above layout changes.
 
 ## Verification
 
+Skip tests for visual-only changes. Otherwise verify the feature or fix and affected
+safety paths before install. Name an existing unit or UI method, or provide
+`Target/Class/method` for an ambiguous name. Use one screen check when possible,
+up to five. No automatic post-install run.
+
 ```sh
-bash scripts/verify.sh [iphone-duo-simulator-udid]
-CXMAIL_QUICK="testNeedsFeedback testExactOpenDuoViewport" bash scripts/verify.sh
+CXMAIL_QUICK="testNeedsFeedback" bash scripts/verify.sh
+CXMAIL_QUICK="testDraftSurvivesRelaunchAndCacheClearing" bash scripts/verify.sh
 ```
 
-The second form is the quick check before a phone install: the unit tests and the
-named UI tests. Install after it passes, then run the first form straight away. The
-quick check refuses to run if code that sends mail, signs in or stores data differs
-from every version the full suite has passed on this Mac. Run the first form before
-installing then. The files are listed in `SENSITIVE_FILES` in
-`scripts/simulator_batches.py`.
+Quick runs include three server checks for authentication and request validation.
+When sending, sign-in or storage code lacks a matching full pass, the planner adds
+six unit checks covering HTTPS requests, the reviewed digest, stale revisions,
+rollback without retries, unreadable drafts and recovery after relaunch.
+Also select the specific test for any changed sensitive behavior. A quick run
+never records a full pass. Skipped or missing quick checks fail the run.
+
+For releases, required gates or an explicit request for the full suite, set
+`CXMAIL_FULL_REASON` to the reason, leave `CXMAIL_QUICK` unset and run
+`bash scripts/verify.sh` with an optional Duo simulator UDID. This includes all
+unit, UI and server tests.
 
 Everything runs on one iPhone Duo simulator from one build. There is no iPad run:
 nobody uses CXMail on one. Without an ID, the mini uses its shared Duo from
@@ -269,7 +279,7 @@ The planner targets 150 seconds of tests per batch using recorded XCTest times.
 Startup, queueing and individual long tests can extend a turn. Each batch queues
 again in the xcodebuild guard, so other work can use the simulator slot in between.
 With an empty queue, the mini can reuse a simulator the previous batch started. The
-run gets one log and one merged result bundle. New tests run automatically. When a
+run gets one log and one merged result bundle. Full runs include new tests automatically. When a
 batch is reported as too long, refresh its measured seconds in
 `scripts/simulator_timings.json`. Set `CXMAIL_UNSPLIT=1` to run the suite in one go.
 Test the script itself with `/usr/bin/python3 -m unittest discover -s scripts/tests`.

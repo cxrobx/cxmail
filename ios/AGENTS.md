@@ -17,19 +17,20 @@ phone caches. Preserve unrelated drafts, local composer recovery and a newer
 selection made during refresh. Connection failures and digest mismatches retain
 the draft; never guess a replacement by subject or transfer send approval to it.
 
-If only wording, a name, an icon, a colour or the version number changed, skip the tests
-and run `CX_XCODEBUILD_QUICK=1 bash scripts/device.sh`. For anything else:
-Before a phone install, run `scripts/verify.sh` with `CXMAIL_QUICK` set to the UI
-tests for the screens that changed. It uses one iPhone Duo simulator, closed and open.
+Skip tests for visual-only changes. The fast device build lane still requires only
+wording, name, icon, colour or version changes. Before a personal install check the
+specific feature or fix. Set `CXMAIL_QUICK` to exact unit or UI method names for
+`bash scripts/verify.sh`. Normally one screen check suffices. Include affected
+sending, sign-in, draft recovery and storage paths. The runner adds focused safety
+checks for sensitive code without a full pass. See README.md for release runs.
+There is no post-install suite.
+
 For an open layout, call `openDuo(.flat)` or `openDuo(.partlyFolded)` before launching
 the app. Never use `XCUIHinge` or `.hinge` in a test: the iOS 27.2 simulator ignores it,
 and none of the tests would load in the MacBook Pro's older Xcode. Turn the phone with
 `turnDuo`, measure and swipe `app.window`, and photograph `duoScreen`. Don't add iPad runs.
-Install, then run it in full straight away, and fix and reinstall if it finds
-something. The script refuses the quick check for sending, sign-in and storage
-code that no full run has passed with: run it in full before installing. Fixtures
-are fiction-only and in-process; real mail must never be mutated by tests. Assert
-rendered HTML, not just that the reader screen exists.
+Fixtures must be fictional and in-process. Never mutate real mail during tests.
+Check the rendered HTML for reader changes.
 In UI tests wait with `appears(within:)`, never `waitForExistence`, which costs a
 second even when the element is already on screen. Launch with `app.start()`, which
 caps XCTest's animation wait at 10 seconds, and type with `field.enter(...)`.

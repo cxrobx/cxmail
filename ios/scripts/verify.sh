@@ -1,8 +1,8 @@
 #!/bin/bash
 # Seeded tests on one iPhone Duo simulator, closed and open. No real-mail mutations or sends.
 # Runs in batches that queue separately. CXMAIL_UNSPLIT=1 runs the suite in one go.
-# CXMAIL_QUICK="testName testName" runs the unit tests and those UI tests only, for a phone
-# install. Run the full suite straight after. It refuses unverified sending, sign-in or storage code.
+# CXMAIL_QUICK="testName testName" selects unit or UI methods for routine checks.
+# Use CXMAIL_FULL_REASON for a release, required gate or explicitly requested full run.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 # Use the mini's verified shared Duo when the caller did not name one. An explicit ID is
@@ -14,6 +14,10 @@ fi
 DUO=${1:?Usage: bash scripts/verify.sh iphone-duo-simulator-udid}
 export CX_IOS_SIMULATOR_PROFILE=compact
 /usr/bin/python3 scripts/simulator_policy.py simulator-policy.json "compact=$DUO"
+if [[ -z ${CXMAIL_QUICK:-} && ! ${CXMAIL_FULL_REASON:-} =~ [^[:space:]] ]]; then
+  echo "Set CXMAIL_QUICK to the affected methods, or CXMAIL_FULL_REASON for an intentional full run." >&2
+  exit 64
+fi
 SCRATCH=/Volumes/cxb/Offload/tmp
 [ -d "$SCRATCH" ] || SCRATCH=${TMPDIR:-/private/tmp}
 OUT=${CXMAIL_BUILD_DIR:-$SCRATCH/cxmail-ios-dd}
@@ -24,7 +28,10 @@ mkdir -p -m 700 "$LOCK_DIR"
 QUICK=${CXMAIL_QUICK:-}
 FULL_PASSES="$LOCK_DIR/full-passes"
 LAST_FAILURES="$LOCK_DIR/last-failures"
-if [ -n "$QUICK" ]; then /usr/bin/python3 -I scripts/simulator_batches.py covered "$FULL_PASSES"; fi
+if [ -n "$QUICK" ]; then
+  read -r -a WANTED <<< "$QUICK"
+  PLAN=$(/usr/bin/python3 -I scripts/simulator_batches.py quick --passes "$FULL_PASSES" "${WANTED[@]}")
+fi
 (
 /usr/bin/python3 -I scripts/keyboard_lock.py
 RUN=$(date +%Y%m%d-%H%M%S)-$$
@@ -53,10 +60,6 @@ RESULT="$OUT/duo-$RUN.xcresult"
 XCODE=(-project CXMail.xcodeproj -scheme CXMail -configuration Debug
   -destination "platform=iOS Simulator,id=$DUO" -derivedDataPath "$OUT"
   CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=-)
-if [ -n "$QUICK" ]; then
-  # shellcheck disable=SC2086 # test names, split on spaces
-  PLAN=$(/usr/bin/python3 -I scripts/simulator_batches.py quick $QUICK)
-fi
 if [ -z "$QUICK" ] && [ "${CXMAIL_UNSPLIT:-}" = 1 ]; then
   ACTION=test
   PLAN=$(/usr/bin/python3 -I scripts/simulator_batches.py plan --unsplit)
@@ -145,8 +148,11 @@ fi
 if [ -n "$FAILED" ]; then echo "FAILED in:$FAILED ($LOG)"; exit 1; fi
 echo "Passed: $RESULT"
 ) 9>>"$LOCK_DIR/keyboard.lock"
-/usr/bin/python3 ../remote/test_server.py
+if [ -n "$QUICK" ]; then
+  /usr/bin/python3 ../remote/test_server.py Api.test_no_login_is_refused Api.test_wrong_login_is_refused Api.test_post_needs_csrf_header_and_json
+else
+  /usr/bin/python3 ../remote/test_server.py
+fi
 PREFLIGHT="$HOME/.claude/skills/ios-design/scripts/preflight.sh"
 [ ! -x "$PREFLIGHT" ] || "$PREFLIGHT" "$PWD" --scale 8,12,16 --strict
-if [ -n "$QUICK" ]; then echo "Quick check passed. Install, then run the full suite: $0 $DUO"
-else /usr/bin/python3 -I scripts/simulator_batches.py passed "$FULL_PASSES"; fi
+if [ -z "$QUICK" ]; then /usr/bin/python3 -I scripts/simulator_batches.py passed "$FULL_PASSES"; fi

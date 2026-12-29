@@ -78,7 +78,7 @@ if mine and mode == 'swap':
     (root/'out/Build/Products/Debug-iphonesimulator/CXMail.app/CXMail').write_text('someone else')
 bundle.mkdir(); (bundle/'tests').write_text('\n'.join(ran) + '\n')
 for i, name in enumerate(ran):
-    word = 'failed' if mine and mode == 'fail' and not i else 'passed'
+    word = {'fail': 'failed', 'skip': 'skipped'}.get(mode, 'passed') if mine and not i else 'passed'
     print("Test Case '-[{}.{} {}]' {} (1.500 seconds).".format(*name.split('/'), word))
 print('** TEST EXECUTE SUCCEEDED **')
 sys.exit(65 if mine and mode == 'fail' else 0)
@@ -147,10 +147,11 @@ class WaitTests(unittest.TestCase):
 
 
 class QuickTests(unittest.TestCase):
-    def test_quick_runs_unit_tests_and_the_named_screens(self):
-        self.assertEqual(b.quick_plan(['testNeedsFeedback', 'testExactOpenDuoViewport']),
-                         [('quick', b.only(['CXMailTests', UI + 'testNeedsFeedback', UI + 'testExactOpenDuoViewport']))])
-        for wanted in ([], ['testNoSuchThing'], ['testNeedsFeedback', 'testNoSuchThing']):
+    def test_quick_runs_only_named_methods(self):
+        unit = 'CXMailTests/CXMailTests/testDraftSurvivesRelaunchAndCacheClearing'
+        self.assertEqual(b.quick_plan([unit, 'testNeedsFeedback', 'testNeedsFeedback']),
+                         [('quick', b.only([unit, UI + 'testNeedsFeedback']))])
+        for wanted in ([], ['testNoSuchThing'], ['testNeedsFeedback', 'testNoSuchThing'], b.ui_tests()[:6]):
             with self.assertRaises(SystemExit):
                 b.quick_plan(wanted)
 
@@ -185,7 +186,8 @@ class QuickTests(unittest.TestCase):
 
 class MatrixTests(unittest.TestCase):
     def run_matrix(self, passed=False, last_failures=None, **environment):
-        text = (SCRIPTS/'verify.sh').read_text().split('xcodegen generate\n')[1].split('/usr/bin/python3 ../remote')[0]
+        text = (SCRIPTS/'verify.sh').read_text().split('xcodegen generate\n')[1].split(') 9>>"$LOCK_DIR/keyboard.lock"')[0]
+        text += ') 9>>"$LOCK_DIR/keyboard.lock"\n'
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         root = self.root = Path(folder.name)
@@ -196,7 +198,7 @@ class MatrixTests(unittest.TestCase):
                 '#!/bin/bash\nif [[ $1 == read ]]; then cat pref; else echo "$5" >pref; fi\n')]:
             (root/name).write_text(body)
             (root/name).chmod(0o700)
-        env = {k: v for k, v in os.environ.items() if k not in ('CXMAIL_UNSPLIT', 'CXMAIL_BUILD_DIR', 'CXMAIL_RUN_ALL')}
+        env = {k: v for k, v in os.environ.items() if k not in ('CXMAIL_UNSPLIT', 'CXMAIL_BUILD_DIR', 'CXMAIL_RUN_ALL', 'CXMAIL_QUICK')}
         if passed:
             record = root/'Library/Caches/com.cx.cxmail.simulator/full-passes'
             record.parent.mkdir(parents=True, exist_ok=True)
@@ -238,14 +240,17 @@ class MatrixTests(unittest.TestCase):
         done = self.run_matrix(passed=True, CXMAIL_QUICK='testNeedsFeedback')
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertEqual([c[0] for c in self.calls], ['build-for-testing', 'test-without-building'])
-        units = [n for n in catalog() if n.startswith('CXMailTests/')]
-        self.assertEqual(self.results(), sorted(units + [UI + 'testNeedsFeedback']))
+        self.assertEqual(self.results(), [UI + 'testNeedsFeedback'])
 
-    def test_quick_check_refuses_code_without_a_full_pass(self):
+    def test_quick_check_protects_code_without_a_full_pass(self):
         done = self.run_matrix(CXMAIL_QUICK='testNeedsFeedback')
-        self.assertEqual(done.returncode, 1)
-        self.assertIn('no full pass yet', done.stdout)
-        self.assertEqual(self.calls, [])
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        required = ['CXMailTests/CXMailTests/' + name for name in b.PROTECTIONS]
+        self.assertIn('CXMailTests/CXMailTests/testSendReviewedDraftRefusesStaleRevisionWithoutSending', required)
+        self.assertIn('CXMailTests/CXMailTests/testDraftSurvivesRelaunchAndCacheClearing', required)
+        self.assertEqual(self.results(), sorted(required + [UI + 'testNeedsFeedback']))
+        for mode in ('skip:quick', 'partial:quick'):
+            self.assertEqual(self.run_matrix(CXMAIL_QUICK='testNeedsFeedback', STUB_MODE=mode).returncode, 1)
 
     def test_quick_check_fails_on_a_failed_test_or_a_wrong_name(self):
         self.assertEqual(self.run_matrix(passed=True, STUB_MODE='fail:quick', CXMAIL_QUICK='testNeedsFeedback').returncode, 1)
