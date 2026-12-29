@@ -2212,7 +2212,8 @@ class Handler(BaseHTTPRequestHandler):
                     return self._send(200, accounts(c))
             if url.path == "/api/address-groups":
                 with db() as c:
-                    return self._send(200, [address_groups.public(g) for g in address_groups.load(c)])
+                    return self._send(200, address_groups.public(
+                        c, os.path.join(os.path.dirname(DB_PATH), "address-tabs.json")))
             if url.path == "/api/compose-context":
                 account = q.get("account", "")
                 folder = q.get("folder", "")

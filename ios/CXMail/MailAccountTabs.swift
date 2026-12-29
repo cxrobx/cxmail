@@ -15,17 +15,17 @@ struct MailAccountTabs: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 16) {
                     accountTab("All", id: "", accessibilityLabel: "All accounts")
-                    ForEach(addressGroups) { group in
-                        accountTab(group.name, id: group.scope, accessibilityLabel: "Mail to \(group.name)", dot: group.tint)
-                    }
-                    ForEach(Self.entries(accounts)) { entry in
+                    ForEach(Self.entries(accounts, addresses: addressGroups)) { entry in
                         switch entry {
                         case .account(let account):
                             tab(for: account)
-                        case .folder(let name, let members):
-                            folderTab(name, members: members)
+                        case .address(let address):
+                            tab(for: address)
+                        case .folder(let name, let members, let addresses):
+                            folderTab(name, members: members, addresses: addresses)
                             if expandedFolders.contains(name) {
                                 ForEach(members) { tab(for: $0) }
+                                ForEach(addresses) { tab(for: $0) }
                             }
                         }
                     }
@@ -47,20 +47,29 @@ struct MailAccountTabs: View {
         return isAmbiguous ? account.email : title
     }
 
-    /// One strip entry: a loose account, or a desktop sidebar folder that
-    /// stands in for its members. A folder sits where its first member was.
+    /// One strip entry: a loose account or address, or a folder that stands in
+    /// for its members. An account folder sits where its first member was.
     enum Entry: Identifiable {
         case account(MailAccount)
-        case folder(String, [MailAccount])
+        case address(AddressGroup)
+        case folder(String, [MailAccount], [AddressGroup])
         var id: String {
             switch self {
             case .account(let account): account.id
-            case .folder(let name, _): "folder:\(name)"
+            case .address(let group): group.scope
+            case .folder(let name, _, _): "folder:\(name)"
+            }
+        }
+        func holds(_ account: String) -> Bool {
+            switch self {
+            case .account(let own): own.id == account
+            case .address: false
+            case .folder(_, let members, _): members.contains { $0.id == account }
             }
         }
     }
 
-    static func entries(_ accounts: [MailAccount]) -> [Entry] {
+    static func entries(_ accounts: [MailAccount], addresses: [AddressGroup] = []) -> [Entry] {
         var entries: [Entry] = []
         var seen = Set<String>()
         for account in accounts {
@@ -69,19 +78,35 @@ struct MailAccountTabs: View {
                 continue
             }
             guard seen.insert(group).inserted else { continue }
-            entries.append(.folder(group, accounts.filter { $0.group?.trimmingCharacters(in: .whitespacesAndNewlines) == group }))
+            entries.append(.folder(group, accounts.filter { $0.group?.trimmingCharacters(in: .whitespacesAndNewlines) == group }, []))
+        }
+        for address in addresses {
+            if let name = address.folder, let index = entries.firstIndex(where: { $0.id == "folder:\(name)" }),
+               case .folder(_, let members, let others) = entries[index] {
+                entries[index] = .folder(name, members, others + [address])
+                continue
+            }
+            var index = address.after.flatMap { after in entries.firstIndex { $0.holds(after) } }.map { $0 + 1 } ?? entries.count
+            // Loose addresses behind the same account keep the Mac's order.
+            while index < entries.count, case .address = entries[index] { index += 1 }
+            entries.insert(address.folder.map { .folder($0, [], [address]) } ?? .address(address), at: index)
         }
         return entries
+    }
+
+    private func tab(for address: AddressGroup) -> some View {
+        accountTab(address.name, id: address.scope, accessibilityLabel: "Mail to \(address.name)", dot: address.tint)
     }
 
     private func tab(for account: MailAccount) -> some View {
         accountTab(Self.displayName(for: account, in: accounts, customNames: customNames), id: account.id, accessibilityLabel: account.email)
     }
 
-    private func folderTab(_ name: String, members: [MailAccount]) -> some View {
+    private func folderTab(_ name: String, members: [MailAccount], addresses: [AddressGroup]) -> some View {
         let isOpen = expandedFolders.contains(name)
-        // A closed folder still shows that one of its accounts is the selected one.
-        let holdsSelection = !isOpen && members.contains { $0.id == selected }
+        // A closed folder still shows that one of its tabs is the selected one.
+        let holdsSelection = !isOpen && (members.map(\.id) + addresses.map(\.scope)).contains(selected)
+        let noun = addresses.isEmpty ? "accounts" : members.isEmpty ? "addresses" : "tabs"
         return Button {
             toggleFolder(name)
         } label: {
@@ -101,7 +126,7 @@ struct MailAccountTabs: View {
         }
         .id("folder:\(name)")
         .foregroundStyle(holdsSelection ? Color.accentColor : .secondary)
-        .accessibilityLabel("\(name) folder, \(members.count) accounts")
+        .accessibilityLabel("\(name) folder, \(members.count + addresses.count) \(noun)")
         .accessibilityValue(isOpen ? "Expanded" : "Collapsed")
         .accessibilityAddTraits(holdsSelection ? .isSelected : [])
         .accessibilityIdentifier("accountFolder-\(name)")

@@ -1135,14 +1135,20 @@ final class CXMailUITests: XCTestCase {
     func testAddressTabsShowOnlyMailToThatAddress() throws {
         try openDuo(.flat)
         launch(["--address-tabs"])
-        XCTAssertTrue(app.buttons["accountTab-address:4"].appears(within: 10))
         XCTAssertTrue(app.buttons["message-13"].appears(within: 10))
         XCTAssertTrue(app.buttons["message-13"].label.contains("To Harbor Books"))
         capture("Address labels, open")
         app.terminate(); try openDuo(.closed); launch(["--address-tabs"])
         let books = app.buttons["accountTab-address:4"]
         XCTAssertTrue(app.buttons["message-13"].appears(within: 10))
+        // Their folder follows the account the mini names, closed until it's tapped.
+        let folder = app.buttons["accountFolder-Shops"]
+        XCTAssertGreaterThan(folder.frame.minX, app.buttons["accountTab-work"].frame.maxX)
+        XCTAssertLessThan(folder.frame.maxX, app.buttons["accountTab-personal"].frame.minX)
+        XCTAssertFalse(books.exists)
         capture("Address labels, closed")
+        folder.tap()
+        XCTAssertTrue(books.appears(within: 10))
         books.tap()
         XCTAssertTrue(app.buttons["message-10"].waitForNonExistence(timeout: 10))
         XCTAssertTrue(app.buttons["message-13"].exists)
@@ -1150,8 +1156,11 @@ final class CXMailUITests: XCTestCase {
         XCTAssertFalse(app.buttons["message-15"].exists)
         XCTAssertFalse(app.buttons["message-13"].label.contains("To Harbor Books"))
         capture("Address tab, closed")
-        app.buttons["accountTab-all"].tap()
-        XCTAssertTrue(app.buttons["message-10"].appears(within: 10))
+        if !folder.isHittable { app.descendants(matching: .any)["accountTabs"].firstMatch.swipeRight() }
+        folder.tap()
+        XCTAssertTrue(books.waitForNonExistence(timeout: 10))
+        XCTAssertTrue(folder.isSelected)
+        capture("Address folder closed on its tab")
     }
     func testOutreachAccountsStayInAClosedFolderUntilOpened() {
         XCUIDevice.shared.orientation = .portrait

@@ -23,6 +23,9 @@ struct AddressGroup: Codable, Identifiable, Hashable {
     let name: String
     /// `#rrggbb`, as picked on the Mac.
     let color: String?
+    /// The folder tab that holds it, and the account id it follows. The mini decides both.
+    var folder: String? = nil
+    var after: String? = nil
 
     /// How a tab selection names it, beside plain account ids.
     var scope: String { Self.prefix + String(id) }

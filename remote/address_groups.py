@@ -10,6 +10,7 @@ Matching is the desktop's own SQL (cxmail-db `inbox_groups::build_rule_condition
 change both), read more widely: the rules test Cc as well as To, because people do
 copy these addresses in, and a tab covers mail sent from the address too.
 """
+import json
 import re
 import sqlite3
 
@@ -37,8 +38,29 @@ def load(conn):
     return [g for g in groups.values() if g['address'] and g['name']]
 
 
-def public(group):
-    return {k: group[k] for k in ('id', 'name', 'color')}
+def placement(path):
+    """Where the phone puts the address tabs: `{"folder": "Shops", "after": "you@example.org"}`.
+
+    `folder` holds them in one closed folder tab, `after` names the account they
+    follow. Both are optional, and an unreadable file only means the defaults:
+    loose tabs at the end of the strip.
+    """
+    try:
+        with open(path, encoding='utf-8') as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    data = data if isinstance(data, dict) else {}
+    return {k: data[k].strip() for k in ('folder', 'after') if isinstance(data.get(k), str) and data[k].strip()}
+
+
+def public(conn, path):
+    """The address tabs as the phone draws them."""
+    where = placement(path)
+    after = conn.execute('SELECT id FROM accounts WHERE is_active=1 AND lower(email)=lower(?)',
+                         (where.get('after', ''),)).fetchone()
+    return [{'id': g['id'], 'name': g['name'], 'color': g['color'],
+             'folder': where.get('folder'), 'after': after[0] if after else None} for g in load(conn)]
 
 
 def condition(group, *columns):

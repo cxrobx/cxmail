@@ -426,6 +426,11 @@ sender or watch the thread. `from_a_person` judges by the sender and the headers
 only sending software adds. It waits up to five minutes for the headers and the
 phishing check, then decides without them.
 
+`address-tabs.json` beside `cxmail.db` places their tabs on the phone:
+`{"folder": "Shops", "after": "you@example.org"}` puts them in one closed folder after
+that account. Without it they are loose tabs at the end. It is read on every refresh,
+so moving them needs no new build.
+
 Trusted addresses notify without inference. Other mail reuses current Luna
 Decisions `v2` verdicts or invokes `remote notification-verdict` on the signed
 helper for a cached plain-text body. It uses the existing Rust triage gate

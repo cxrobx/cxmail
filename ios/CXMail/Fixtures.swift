@@ -138,7 +138,8 @@ import UIKit
         case "/api/accounts": result = [["id": "work", "email": "me@example.com", "name": "Work", "hidden": false], ["id": "personal", "email": "personal@example.com", "name": "Personal", "hidden": false], ["id": "outreach", "email": "outreach@try.example.com", "name": "Outreach inbox", "hidden": true, "group": "Outreach"]]
         case "/api/address-groups":
             result = ProcessInfo.processInfo.arguments.contains("--address-tabs")
-                ? [["id": 4, "name": "Harbor Books", "color": "#30d158"], ["id": 5, "name": "Tidewater", "color": "#ff9f0a"]] : [[String: Any]]()
+                ? [["id": 4, "name": "Harbor Books", "color": "#30d158", "folder": "Shops", "after": "work"],
+                   ["id": 5, "name": "Tidewater", "color": "#ff9f0a", "folder": "Shops", "after": "work"]] : [[String: Any]]()
         case "/api/compose-context":
             composerContextLoads += 1
             result = ["from": q["account"] == "personal" ? "personal@example.com" : "me@example.com",

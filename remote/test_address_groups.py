@@ -60,6 +60,14 @@ class AddressAlertTests(unittest.TestCase):
                     (3,2,'to_list','contains','@shop.example');''')
             # A group that also sorts by subject is not an address.
             self.assertEqual([g['name'] for g in address_groups.load(c)], ['Shop'])
+            path = os.path.join(self.tmp.name, 'address-tabs.json')
+            tab = {'id': 2, 'name': 'Shop', 'color': '#30d158', 'folder': None, 'after': None}
+            self.assertEqual(address_groups.public(c, path), [tab])
+            for text, placed in (('{"folder": "Shops", "after": "Work@example.org"}', {'folder': 'Shops', 'after': 'a'}),
+                                 ('{"folder": 7, "after": "gone@example.org"}', {}), ('[', {})):
+                with open(path, 'w') as f:
+                    f.write(text)
+                self.assertEqual(address_groups.public(c, path), [dict(tab, **placed)])
         self.worker.classifier = lambda row: self.fail('mail to an address never goes to inference')
         self.worker.register(self.device)
         self.deliver(1, 'dana@studio.example')
