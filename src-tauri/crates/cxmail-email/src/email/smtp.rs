@@ -1,4 +1,5 @@
 use crate::db::accounts::Account;
+use crate::email::gmail_alias;
 use crate::email::imap;
 use crate::email::oauth2;
 use crate::email::providers;
@@ -246,6 +247,14 @@ async fn deliver(
     msg_id: &str,
     message: Vec<u8>,
 ) -> Result<String, AppError> {
+    // smtp.gmail.com can't sign for another domain (gotcha #77).
+    if account.provider == "gmail" && gmail_alias::on_another_domain(&account.email, &email.from_email) {
+        let token = oauth2::get_valid_access_token(&account.email).await?;
+        if gmail_alias::has_own_server(&token, &email.from_email).await? {
+            log::info!("Sending email via the Gmail API as {}", email.from_email);
+            return gmail_alias::send(&token, email, msg_id, message).await;
+        }
+    }
     let transport = get_smtp_transport(account).await?;
     let SmtpTransport {
         host,
@@ -449,6 +458,8 @@ mod tests {
         assert!(!headers.contains(".bcc("), "outgoing_headers writes a Bcc header");
         assert!(!deliver.contains(".bcc("), "deliver writes a Bcc header");
         assert!(deliver.contains("envelope_rcpts(email)"), "the envelope must carry every recipient");
+        let asks = deliver.find("has_own_server(").expect("deliver must ask how Gmail sends the address");
+        assert!(asks < deliver.find("get_smtp_transport(").unwrap(), "and ask before it sends");
         for entry in ["pub async fn send_email_with_message_id", "pub async fn send_reviewed_draft"] {
             assert!(body(entry).contains("deliver("), "{entry} must send through deliver");
         }

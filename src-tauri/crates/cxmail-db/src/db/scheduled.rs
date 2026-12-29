@@ -212,6 +212,17 @@ pub fn set_reminder(conn: &Connection, id: i64, when: Option<&str>) -> Result<()
     Ok(())
 }
 
+/// The Message-ID the mail really went out with, for the follow-up reminder.
+pub fn set_sent_message_id(conn: &Connection, id: i64, sent: &str) -> Result<(), AppError> {
+    conn.execute(
+        "UPDATE scheduled_emails SET email_json=json_set(email_json,'$.delivery_message_id',?2)
+         WHERE id=?1 AND status='sending' AND json_valid(email_json)
+           AND json_extract(email_json,'$.delivery_message_id') IS NOT NULL",
+        params![id, sent],
+    )?;
+    Ok(())
+}
+
 /// A failed final write must leave the claim in place, never make it retryable.
 pub fn finish(conn: &Connection, id: i64, failure: Option<&str>) -> Result<(), AppError> {
     if failure.is_some() {
@@ -474,11 +485,13 @@ mod tests {
                     .contains("proof"));
             } else {
                 assert!(claim(&c, &row, true).unwrap());
+                set_sent_message_id(&c, id, "<renamed>").unwrap();
                 finish(&c, id, (action == "fail").then_some("error")).unwrap();
                 assert!(finish(&c, id, None).is_err());
             }
-            let count:i64=c.query_row("SELECT COUNT(*) FROM followup_reminders WHERE sent_message_id='<test>' AND to_email='b@example.org'",[],|r|r.get(0)).unwrap();
-            assert_eq!(count, i64::from(action == "sent"));
+            // The reminder names the mail as it went out, not as we first wrote it.
+            let ids: Option<String> = c.query_row("SELECT group_concat(sent_message_id) FROM followup_reminders WHERE to_email='b@example.org'",[],|r|r.get(0)).unwrap();
+            assert_eq!(ids.as_deref(), (action == "sent").then_some("<renamed>"));
         }
     }
 

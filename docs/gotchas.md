@@ -1587,6 +1587,37 @@ examples can't show who goes silent.
 An "address" is an inbox group whose every rule reads `to_list`. One subject or sender
 rule makes it an ordinary group: no tab, no label, no alert.
 
+## #77: smtp.gmail.com ignores the mail server an address was given
+
+**Symptom:** a reply sent as an address on another domain arrives, or seems to, but
+fails DMARC. With `p=none` it may land in spam. With `p=reject` the receiver refuses it.
+The same address passes when the mail is written on gmail.com.
+
+**Why:** Gmail lets a "Send mail as" address carry its own SMTP server, which signs for
+that domain. gmail.com and the Gmail API relay through it. `smtp.gmail.com` doesn't: it
+sends from Google with the account's envelope and no signature for the other domain.
+Measured with one address over both routes, 2026-12-29.
+
+**Guards (`email/gmail_alias.rs`, called only from `smtp::deliver`):**
+- Only a Gmail account sending as an address on **another domain** asks. Gmail signs for
+  the account's own domain, so campaign senders never take this route.
+- `settings.sendAs.get` says whether the address has a server (`smtpMsa.host`). No answer
+  is an error before anything is sent. Falling back to SMTP would look sent and get lost.
+  404 and 403 (a Google project without the Gmail API) keep the SMTP route.
+- A 4xx on the send is a refusal and may be retried. A timeout, dropped connection or 5xx
+  is `DeliveryUnconfirmed`.
+- The API has no envelope, so `with_bcc` writes the `Bcc:` header for this route alone.
+  Gmail removes it before delivery (checked live). #67 still holds for SMTP.
+
+**The Message-ID changes twice.** Gmail replaces ours in the Sent copy, so `send` reads
+the real one back and `scheduled::set_sent_message_id` gives it to the follow-up reminder.
+The relay may then replace it again, and Gmail never tells us that one. An answer to a
+**new** email therefore names an ID CXMail doesn't have: it threads by subject (#40), and
+"remind me if nobody replies" can fire although somebody did. Answers inside an existing
+thread still thread by the older IDs.
+
+Pattern: `gmail_alias::{on_another_domain, has_own_server, send, with_bcc}`.
+
 ## Lifecycle Management
 
 - **SUPERSEDED**: When a gotcha is resolved, mark it: `## #N: [Title] ~~SUPERSEDED~~`

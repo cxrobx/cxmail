@@ -15,7 +15,13 @@ pub(crate) fn record_delivery(
     result: &Result<String, AppError>,
 ) {
     let saved = match result {
-        Ok(_) => db::scheduled::finish(conn, id, None),
+        Ok(sent) => {
+            // Gmail's API renames what it sends. The reminder must name the copy in Sent.
+            if let Err(e) = db::scheduled::set_sent_message_id(conn, id, sent) {
+                log::warn!("Could not save the sent Message-ID for Outbox item {id}: {e}");
+            }
+            db::scheduled::finish(conn, id, None)
+        }
         Err(AppError::DeliveryUnconfirmed) => db::scheduled::uncertain(conn, id),
         Err(_) => db::scheduled::finish(
             conn,

@@ -21,6 +21,7 @@ pub mod flag_delivery;
 pub mod gcal;
 pub mod gcal_invite;
 pub mod gcal_sync;
+pub(crate) mod gmail_alias;
 pub mod imap;
 pub mod image_policy;
 pub mod answer_evidence;
