@@ -32,8 +32,9 @@ APNS_COLLAPSE_MAX = 64
 # The runner paused a campaign that only a person can restart. Keep trying to
 # deliver for a day: one missed alert leaves the rest of the campaign unsent.
 CAMPAIGN_ALERT_TTL = 86400
-# How long mail to one of your other addresses waits for its headers and its
-# phishing check, which land seconds to minutes after the message row does.
+# How long mail to one of your other addresses waits for its headers, which can
+# land after the message row does. Not for a phishing check: that runs when
+# something opens the email, so most mail would wait out the whole hold.
 ADDRESS_HOLD = 300
 CAMPAIGN_PAUSE_ALERTS = {
     'approval_expired': ('Campaign approval expired',
@@ -236,10 +237,10 @@ class Notifications:
                           (row['account_id'], row['folder_name'], row['uid'])).fetchone()
         if not address_groups.from_a_person(row, found[0] if found else None):
             return False
-        if found and row['risk_checked']:
+        if found:
             return True
         age = m.execute("SELECT (julianday(coalesce(?,'now'))-julianday(?))*86400", (now, row['created_at'])).fetchone()[0]
-        # Late or missing checks delay a person's mail; they never lose it.
+        # Late or missing headers delay a person's mail; they never lose it.
         return True if age is None or age >= ADDRESS_HOLD else None
 
     def watch(self, data):
@@ -520,7 +521,7 @@ class Notifications:
                 rows = m.execute('''SELECT m.*, ''' + THREAD_KEY + ''' AS thread_key, a.email AS account_email,
                         v.needs_response, v.needs_action,
                         v.category AS triage_category, v.urgency, v.model, v.prompt_version, v.withheld_reason,
-                        risk.p_phishing, risk.p_impersonation, risk.message_key IS NOT NULL AS risk_checked,
+                        risk.p_phishing, risk.p_impersonation,
                         EXISTS(SELECT 1 FROM message_bodies b WHERE b.account_id=m.account_id
                             AND b.folder_name=m.folder_name AND b.uid=m.uid
                             AND trim(coalesce(b.plain_text,''))<>'') AS body_available

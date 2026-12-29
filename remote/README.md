@@ -423,8 +423,9 @@ desktop's inbox groups whose every rule reads `to_list` (`address_groups.py`), w
 second list. That mail skips the importance filter and inference: it alerts when a
 person wrote it and never when software did, urgent or not, unless you trust the
 sender or watch the thread. `from_a_person` judges by the sender and the headers that
-only sending software adds. It waits up to five minutes for the headers and the
-phishing check, then decides without them.
+only sending software adds. It waits up to five minutes for those headers, then
+decides without them. A phishing verdict that is already in stops it, as for any
+alert, but it never waits for one: that check runs when something opens the email.
 
 `address-tabs.json` beside `cxmail.db` places their tabs on the phone:
 `{"folder": "Shops", "after": "you@example.org"}` puts them in one closed folder after

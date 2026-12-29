@@ -70,7 +70,7 @@ class AddressAlertTests(unittest.TestCase):
                 self.assertEqual(address_groups.public(c, path), [dict(tab, **placed)])
         self.worker.classifier = lambda row: self.fail('mail to an address never goes to inference')
         self.worker.register(self.device)
-        self.deliver(1, 'dana@studio.example')
+        self.deliver(1, 'dana@studio.example', risk=False)  # nobody has opened it, so nothing has checked it
         self.deliver(2, 'lee@studio.example', to='dana@studio.example', cc='hello@shop.example')
         self.deliver(3, 'billing-noreply@vendor.example')
         self.deliver(4, 'phish@bad.example', risk=.9)
@@ -81,7 +81,6 @@ class AddressAlertTests(unittest.TestCase):
         self.assertEqual(self.calls[-1][2]['aps']['alert'], {'title': 'Jordan', 'subtitle': 'Shop \u00b7 Tuesday plan', 'body': 'Can we meet?'})
         with self.mailbox() as c:
             c.execute("INSERT INTO message_headers VALUES ('a','INBOX',5,?)", (FORWARDED,))
-            c.execute("INSERT INTO message_risk VALUES ('a','m5@example.org',0,0)")
         self.worker.tick()
         self.assertEqual(sorted(call[2]['uid'] for call in self.calls), [1, 2, 5, 6])
 
