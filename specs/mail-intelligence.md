@@ -73,7 +73,9 @@ keep or accept individual changes, and restore the original while the editor
 still matches the reviewed draft. Switching draft context or editing the body
 invalidates stale operations. Writing voice shows provider and sample scope
 before building a profile. Pin or remove account and contact rules independently.
-Resetting a profile keeps pinned rules. Excluding a contact removes their learned
+A rule is followed in every email. A style suggestion is a preference the writer
+weighs for each email and may set aside; it is never reported as broken, and one
+step turns it into a rule or back. Resetting a profile keeps both. Excluding a contact removes their learned
 profile and prevents future sampling of their mail. Existing account profiles
 remain until separately reset or rebuilt.
 

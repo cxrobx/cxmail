@@ -10,8 +10,19 @@ use tauri::State;
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Change {
-    Pin { text: String },
-    Unpin { id: i64 },
+    Pin {
+        text: String,
+        #[serde(default)]
+        suggestion: bool,
+    },
+    Unpin {
+        id: i64,
+    },
+    /// Turn a rule into a suggestion, or back.
+    Move {
+        id: i64,
+        suggestion: bool,
+    },
     Exclude { enabled: bool },
     Reset,
 }
@@ -30,6 +41,31 @@ struct Rule {
     id: i64,
     recipient: String,
     text: String,
+    suggestion: bool,
+}
+
+fn kind_of(suggestion: bool) -> rules::Kind {
+    if suggestion {
+        rules::Kind::Suggestion
+    } else {
+        rules::Kind::Rule
+    }
+}
+
+fn has_room(
+    conn: &Connection,
+    account: &str,
+    scope: rules::Scope,
+    recipient: &str,
+    kind: rules::Kind,
+) -> Result<(), AppError> {
+    if rules::count_for_scope(conn, account, scope, recipient, kind)? < rules::MAX_RULES_PER_SCOPE {
+        return Ok(());
+    }
+    Err(AppError::General(format!(
+        "Remove a {} before adding another.",
+        kind.as_str()
+    )))
 }
 
 fn controls(
@@ -51,26 +87,39 @@ fn controls(
         rules::Scope::Recipient
     };
     match change {
-        Some(Change::Pin { text }) => {
+        Some(Change::Pin { text, suggestion }) => {
+            let kind = kind_of(suggestion);
             let text = text.trim();
             if text.is_empty()
                 || text.chars().count() > rules::MAX_RULE_CHARS
                 || text.contains('\0')
             {
                 return Err(AppError::General(format!(
-                    "Enter a rule up to {} characters.",
+                    "Enter a {} up to {} characters.",
+                    kind.as_str(),
                     rules::MAX_RULE_CHARS
                 )));
             }
             let tx = conn.unchecked_transaction()?;
-            if rules::count_for_scope(&tx, account, scope, &recipient)?
-                >= rules::MAX_RULES_PER_SCOPE
-            {
-                return Err(AppError::General(
-                    "Remove a rule before adding another.".into(),
+            has_room(&tx, account, scope, &recipient, kind)?;
+            rules::add(&tx, account, scope, &recipient, kind, text)?;
+            tx.commit()?;
+        }
+        Some(Change::Move { id, suggestion }) => {
+            let kind = kind_of(suggestion);
+            let tx = conn.unchecked_transaction()?;
+            let row = rules::get_by_id(&tx, id)?.filter(|r| {
+                r.account_id == account && r.scope == scope && r.recipient_email == recipient
+            });
+            let Some(row) = row else {
+                return Err(AppError::NotFound(
+                    "This entry no longer belongs to this scope.".into(),
                 ));
+            };
+            if row.kind != kind {
+                has_room(&tx, account, scope, &recipient, kind)?;
+                rules::set_kind(&tx, id, kind)?;
             }
-            rules::add(&tx, account, scope, &recipient, text)?;
             tx.commit()?;
         }
         Some(Change::Unpin { id }) => {
@@ -105,12 +154,15 @@ fn controls(
     } else {
         profiles::get(conn, account, &recipient)?.map(|p| (p.sample_count, p.model_used))
     };
-    let rules = rules::list_effective(conn, account, &recipient)?
+    let mut entries = rules::list_effective(conn, account, &recipient, rules::Kind::Rule)?;
+    entries.extend(rules::list_effective(conn, account, &recipient, rules::Kind::Suggestion)?);
+    let rules = entries
         .into_iter()
         .map(|r| Rule {
             id: r.id,
             recipient: r.recipient_email,
             text: r.rule,
+            suggestion: r.kind == rules::Kind::Suggestion,
         })
         .collect();
     let (sample_count, model) = profile.unwrap_or_default();
@@ -148,6 +200,7 @@ mod tests {
             "",
             Some(Change::Pin {
                 text: "Keep it short.".into(),
+                suggestion: false,
             }),
         )
         .unwrap()
@@ -159,10 +212,40 @@ mod tests {
             "sam@example.org",
             Some(Change::Pin {
                 text: "Use a greeting.".into(),
+                suggestion: true,
             }),
         )
         .unwrap();
         assert_eq!(contact.rules.len(), 2);
+        assert_eq!(
+            contact.rules.iter().map(|r| r.suggestion).collect::<Vec<_>>(),
+            [false, true]
+        );
+        // Moving obeys the same scope limits as removing.
+        let moved = controls(
+            &c,
+            "a",
+            "",
+            Some(Change::Move { id: global, suggestion: true }),
+        )
+        .unwrap();
+        assert!(moved.rules[0].suggestion && moved.rules[0].id == global);
+        assert!(controls(
+            &c,
+            "a",
+            "sam@example.org",
+            Some(Change::Move { id: global, suggestion: false })
+        )
+        .is_err());
+        // What the app sends, and what a window from before suggestions sends.
+        assert!(matches!(
+            serde_json::from_str(r#"{"kind":"move","id":1,"suggestion":true}"#).unwrap(),
+            Change::Move { id: 1, suggestion: true }
+        ));
+        assert!(matches!(
+            serde_json::from_str(r#"{"kind":"pin","text":"x"}"#).unwrap(),
+            Change::Pin { suggestion: false, .. }
+        ));
         assert!(controls(
             &c,
             "a",

@@ -102,10 +102,12 @@ pub async fn ai_validate_draft(
 
         // Account-scoped rules apply to every message; recipient rules stack
         // on top. `list_effective` already returns them in account-then-
-        // recipient order, so the specific rule reads last.
+        // recipient order, so the specific rule reads last. Rules only: a
+        // suggestion the writer set aside is not a finding.
+        use db::voice_pinned_rules::Kind;
         let pinned: Vec<String> = match recipient.as_deref() {
-            Some(r) => db::voice_pinned_rules::list_effective(&conn, &account_id, r),
-            None => db::voice_pinned_rules::list_account_scoped(&conn, &account_id),
+            Some(r) => db::voice_pinned_rules::list_effective(&conn, &account_id, r, Kind::Rule),
+            None => db::voice_pinned_rules::list_account_scoped(&conn, &account_id, Kind::Rule),
         }
         .unwrap_or_default()
         .into_iter()

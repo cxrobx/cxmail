@@ -1,4 +1,4 @@
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { api } from "@/lib/tauri";
 import { useAccountStore } from "@/stores/accountStore";
@@ -83,6 +83,7 @@ it("separates account and contact rules and confirms contact exclusion", async (
     expect(api.ai.writingVoice).toHaveBeenCalledWith("b", "sam@example.org", {
       kind: "pin",
       text: "Keep greetings",
+      suggestion: false,
     }),
   );
   fireEvent.click(screen.getByText("Exclude contact"));
@@ -97,4 +98,40 @@ it("separates account and contact rules and confirms contact exclusion", async (
       enabled: true,
     }),
   );
+});
+
+it("lists suggestions apart from rules and moves an entry between them", async () => {
+  const rule = { id: 1, recipient: "", text: "No em-dashes", suggestion: false };
+  const taste = { id: 2, recipient: "", text: "Short is often best", suggestion: true };
+  vi.mocked(api.ai.writingVoice).mockResolvedValue({
+    sample_count: 0,
+    excluded: false,
+    exclusions: [],
+    rules: [rule, taste],
+    model: null,
+  });
+  useAccountStore.setState({
+    accounts: [{ id: "a", email: "a@example.org" }] as Account[],
+  });
+  render(<WritingVoice />);
+  const suggestions = (await screen.findByText("Style suggestions")).parentElement!;
+  const rules = screen.getByText("Pinned writing rules").parentElement!;
+  expect(within(suggestions).getByText(taste.text)).toBeTruthy();
+  expect(within(suggestions).queryByText(rule.text)).toBeNull();
+  expect(within(rules).getByText(rule.text)).toBeTruthy();
+  expect(within(rules).queryByText(taste.text)).toBeNull();
+
+  const saved = async (op: object) => {
+    await waitFor(() => expect(api.ai.writingVoice).toHaveBeenCalledWith("a", "", op));
+    await waitFor(() => expect(screen.queryByText("Updating…")).toBeNull());
+  };
+  fireEvent.click(within(suggestions).getByText("Make it a rule"));
+  await saved({ kind: "move", id: 2, suggestion: false });
+  fireEvent.click(within(rules).getByText("Make it a suggestion"));
+  await saved({ kind: "move", id: 1, suggestion: true });
+  const input = screen.getByLabelText("New style suggestion") as HTMLInputElement;
+  fireEvent.change(input, { target: { value: "Plain words" } });
+  fireEvent.click(within(suggestions).getByText("Add"));
+  await saved({ kind: "pin", text: "Plain words", suggestion: true });
+  expect(input.value).toBe("");
 });

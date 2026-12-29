@@ -838,9 +838,13 @@ pub struct SetVoiceRuleParams {
     )]
     pub scope: Option<String>,
     #[schemars(
-        description = "The rule, written as a plain-English instruction the drafting agent must obey — e.g. 'Always address as \"Bro. Ellis\", never \"Sam\".' or 'Never open with \"Hope you're well\".' Max 500 characters. Write one instruction per rule rather than a paragraph of several."
+        description = "The rule, written as a plain-English instruction the drafting agent must obey — e.g. 'Always address as \"Bro. Ellis\", never \"Sam\".' or 'Never open with \"Hope you're well\".' Or, with kind=\"suggestion\", the preference — e.g. 'Replies often work best short.' Max 500 characters. Write one per entry rather than a paragraph of several."
     )]
     pub rule: String,
+    #[schemars(
+        description = "\"rule\" (default) or \"suggestion\". A rule is absolute: use it only for a true always or never. A suggestion is a preference the writer weighs for each email and may set aside: use it for length, tone, shape and anything the user puts as \"usually\", \"I like\" or \"try to\". Saving the same text as the other kind moves it."
+    )]
+    pub kind: Option<String>,
 }
 
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
@@ -3158,6 +3162,34 @@ fn validate_pinned_rule(
     Ok((scope, recipient, rule.to_string()))
 }
 
+/// Read `kind` at the boundary. Refused rather than guessed: a typo that fell
+/// back to "rule" would turn a preference into an absolute without a word.
+fn parse_guidance_kind(kind: Option<&str>) -> Result<db::voice_pinned_rules::Kind, McpError> {
+    use db::voice_pinned_rules::Kind;
+    match kind.map(|k| k.trim().to_lowercase()).as_deref() {
+        None | Some("") | Some("rule") => Ok(Kind::Rule),
+        Some("suggestion") => Ok(Kind::Suggestion),
+        Some(other) => Err(McpError::invalid_params(
+            format!("Unknown kind {other:?}. Valid values: \"rule\", \"suggestion\"."),
+            None,
+        )),
+    }
+}
+
+/// How the MCP introduces a list of style suggestions. The counterpart of the
+/// ABSOLUTE note on rules, and deliberately not a softer version of it.
+const SUGGESTIONS_NOTE: &str = "Preferences from the user, not rules. Weigh them for this email and use your judgment: leave one out when the reader, the relationship or the subject calls for something else. Where one disagrees with the derived profile or past samples, lean toward the suggestion; where one disagrees with a pinned rule, the rule wins. Never report a draft as wrong for not following one.";
+
+/// One rule or suggestion as the MCP returns it.
+fn guidance_json(r: &db::voice_pinned_rules::PinnedRule) -> serde_json::Value {
+    serde_json::json!({
+        "id": r.id,
+        "scope": r.scope.as_str(),
+        "recipient_email": if r.recipient_email.is_empty() { serde_json::Value::Null } else { serde_json::Value::String(r.recipient_email.clone()) },
+        r.kind.as_str(): r.rule,
+    })
+}
+
 /// Warn on a draft to someone who has pinned rules.
 ///
 /// This is the load-bearing half of "pinned rules override derived style". The
@@ -3166,6 +3198,9 @@ fn validate_pinned_rule(
 /// whereas `compose_draft` always runs. Advisory rather than a refusal because
 /// no check can decide whether prose honours "always address as Bro. Ellis";
 /// what it can do is make sure the rule is never invisible.
+///
+/// Style suggestions are left out on purpose. A note after every draft that
+/// says "you did not follow this" is how a preference becomes a rule.
 fn pinned_rule_advisory(rules: &[db::voice_pinned_rules::PinnedRule]) -> String {
     if rules.is_empty() {
         return String::new();
@@ -3587,8 +3622,10 @@ impl CxMailMcp {
         to: &[String],
     ) -> Vec<db::voice_pinned_rules::PinnedRule> {
         let mut seen = std::collections::HashSet::new();
+        use db::voice_pinned_rules::Kind;
         let mut out: Vec<db::voice_pinned_rules::PinnedRule> = Vec::new();
-        for rule in db::voice_pinned_rules::list_account_scoped(conn, account_id).unwrap_or_default()
+        for rule in db::voice_pinned_rules::list_account_scoped(conn, account_id, Kind::Rule)
+            .unwrap_or_default()
         {
             if seen.insert(rule.id) {
                 out.push(rule);
@@ -3600,7 +3637,8 @@ impl CxMailMcp {
                 continue;
             }
             for rule in
-                db::voice_pinned_rules::list_effective(conn, account_id, &recipient).unwrap_or_default()
+                db::voice_pinned_rules::list_effective(conn, account_id, &recipient, Kind::Rule)
+                    .unwrap_or_default()
             {
                 if seen.insert(rule.id) {
                     out.push(rule);
@@ -4569,30 +4607,35 @@ impl CxMailMcp {
 
     #[tool(
         name = "set_voice_rule",
-        description = "Pin a PERMANENT writing rule the user has stated — an absolute instruction for how to write, such as 'Always address Sam as \"Bro. Ellis\", never \"Sam\"' or 'Never open with \"Hope you're well\"'. NOT a mail filter: to sort, categorise or flag incoming mail use create_mail_rule instead. Use this whenever the user says something should ALWAYS or NEVER happen in their email. Pass recipient_email to pin the rule to one correspondent, or omit it for an account-wide rule that governs every message sent from that account. Pinned rules are stored separately from the AI-derived voice profile, so extract_recipient_profile (even with force=true) cannot erase them, and they OVERRIDE anything the derived profile says — which is the point: a derived profile only describes what the user usually does, so a mixed history leaves an agent free to do the wrong thing. Re-pinning identical text is a no-op, not a duplicate."
+        description = "Pin a PERMANENT writing rule the user has stated — an absolute instruction for how to write, such as 'Always address Sam as \"Bro. Ellis\", never \"Sam\"' or 'Never open with \"Hope you're well\"'. NOT a mail filter: to sort, categorise or flag incoming mail use create_mail_rule instead. Use this whenever the user says something should ALWAYS or NEVER happen in their email. Pass recipient_email to pin the rule to one correspondent, or omit it for an account-wide rule that governs every message sent from that account. Pinned rules are stored separately from the AI-derived voice profile, so extract_recipient_profile (even with force=true) cannot erase them, and they OVERRIDE anything the derived profile says — which is the point: a derived profile only describes what the user usually does, so a mixed history leaves an agent free to do the wrong thing. Re-pinning identical text is a no-op, not a duplicate. NOT everything the user says about style is a rule: for a preference the writer should weigh and may set aside (length, tone, shape, 'usually', 'I like'), pass kind=\"suggestion\"."
     )]
     async fn set_voice_rule(
         &self,
         Parameters(params): Parameters<SetVoiceRuleParams>,
     ) -> Result<CallToolResult, McpError> {
-        use db::voice_pinned_rules::{Scope, MAX_RULES_PER_SCOPE};
+        use db::voice_pinned_rules::{Added, Kind, Scope, MAX_RULES_PER_SCOPE};
 
+        let kind = parse_guidance_kind(params.kind.as_deref())?;
         let (scope, recipient, rule) = validate_pinned_rule(
             params.scope.as_deref(),
             params.recipient_email.as_deref(),
             &params.rule,
         )?;
+        let noun = match kind {
+            Kind::Rule => "pinned rule",
+            Kind::Suggestion => "style suggestion",
+        };
 
         let conn = self.open_db()?;
         let account_id = self.resolve_account_id(&conn, params.account_id.as_deref())?;
         let account = self.get_account(&conn, &account_id)?;
 
-        let existing = db::voice_pinned_rules::count_for_scope(&conn, &account_id, scope, &recipient)
+        let existing = db::voice_pinned_rules::count_for_scope(&conn, &account_id, scope, &recipient, kind)
             .map_err(|e| McpError::internal_error(format!("{}", e), None))?;
         if existing >= MAX_RULES_PER_SCOPE {
             return Err(McpError::invalid_params(
                 format!(
-                    "{} already has {existing} pinned rules (limit {MAX_RULES_PER_SCOPE}). Delete one with delete_voice_rule, or merge two into a single instruction.",
+                    "{} already has {existing} {noun}s (limit {MAX_RULES_PER_SCOPE}). Delete one with delete_voice_rule, or merge two into a single instruction.",
                     match scope {
                         Scope::Account => format!("Account {}", account.email),
                         Scope::Recipient => recipient.clone(),
@@ -4602,25 +4645,38 @@ impl CxMailMcp {
             ));
         }
 
-        let (id, created) =
-            db::voice_pinned_rules::add(&conn, &account_id, scope, &recipient, &rule)
+        let (id, added) =
+            db::voice_pinned_rules::add(&conn, &account_id, scope, &recipient, kind, &rule)
                 .map_err(|e| McpError::internal_error(format!("{}", e), None))?;
 
         let target = match scope {
             Scope::Account => format!("every message from {}", account.email),
             Scope::Recipient => format!("mail to {} from {}", recipient, account.email),
         };
-        let text = if created {
-            format!("Pinned rule id={id} for {target}:\n  • {rule}\n\nIt applies to every future draft and survives extract_recipient_profile(force=true).")
-        } else {
-            format!("Rule id={id} was already pinned for {target}:\n  • {rule}\n\nNothing changed — no duplicate created.")
+        let effect = match kind {
+            Kind::Rule => "It applies to every future draft and survives extract_recipient_profile(force=true).",
+            Kind::Suggestion => "The writer weighs it for each email and may set it aside. It survives extract_recipient_profile(force=true).",
+        };
+        let text = match (added, kind) {
+            (Added::Created, Kind::Rule) => {
+                format!("Pinned rule id={id} for {target}:\n  • {rule}\n\n{effect}")
+            }
+            (Added::Created, Kind::Suggestion) => {
+                format!("Saved style suggestion id={id} for {target}:\n  • {rule}\n\n{effect}")
+            }
+            (Added::Moved, _) => {
+                format!("id={id} for {target} is now a {noun}:\n  • {rule}\n\n{effect}")
+            }
+            (Added::Unchanged, _) => {
+                format!("A {noun} with this text was already pinned for {target}, id={id}:\n  • {rule}\n\nNothing changed — no duplicate created.")
+            }
         };
         Ok(CallToolResult::success(vec![ContentBlock::text(text)]))
     }
 
     #[tool(
         name = "list_voice_rules",
-        description = "List the user's PINNED writing rules — permanent instructions like 'always address as Bro. Ellis' (see set_voice_rule). Not mail filters; those are list_mail_rules. Pass recipient_email to see exactly what applies when writing to that person (account-wide rules first, then theirs), or omit it to audit every rule on the account. Call this before drafting on the user's behalf: these rules OVERRIDE the derived voice profile."
+        description = "List the user's PINNED writing rules — permanent instructions like 'always address as Bro. Ellis' (see set_voice_rule) — and, separately, their style suggestions. Not mail filters; those are list_mail_rules. Pass recipient_email to see exactly what applies when writing to that person (account-wide first, then theirs), or omit it to audit everything on the account. Call this before drafting on the user's behalf: `rules` are absolute and OVERRIDE the derived voice profile; `suggestions` are preferences to weigh with your own judgment."
     )]
     async fn list_voice_rules(
         &self,
@@ -4635,32 +4691,41 @@ impl CxMailMcp {
             .map(|s| s.trim().to_lowercase())
             .filter(|s| !s.is_empty());
 
-        let rules = match recipient.as_deref() {
-            Some(r) => db::voice_pinned_rules::list_effective(&conn, &account_id, r),
-            None => db::voice_pinned_rules::list_all(&conn, &account_id),
-        }
-        .map_err(|e| McpError::internal_error(format!("{}", e), None))?;
+        use db::voice_pinned_rules::Kind;
+        let read = |kind: Kind| {
+            match recipient.as_deref() {
+                Some(r) => db::voice_pinned_rules::list_effective(&conn, &account_id, r, kind),
+                None => db::voice_pinned_rules::list_all(&conn, &account_id, kind),
+            }
+            .map_err(|e| McpError::internal_error(format!("{}", e), None))
+        };
+        let rules = read(Kind::Rule)?;
+        let suggestions = read(Kind::Suggestion)?;
+        let rows = |list: &[db::voice_pinned_rules::PinnedRule]| {
+            list.iter()
+                .map(|r| {
+                    let mut row = guidance_json(r);
+                    row["created_at"] = r.created_at.clone().into();
+                    row
+                })
+                .collect::<Vec<_>>()
+        };
 
-        let payload = serde_json::json!({
+        let mut payload = serde_json::json!({
             "account_id": account_id,
             "recipient_email": recipient,
             "count": rules.len(),
-            "rules": rules
-                .iter()
-                .map(|r| serde_json::json!({
-                    "id": r.id,
-                    "scope": r.scope.as_str(),
-                    "recipient_email": if r.recipient_email.is_empty() { serde_json::Value::Null } else { serde_json::Value::String(r.recipient_email.clone()) },
-                    "rule": r.rule,
-                    "created_at": r.created_at,
-                }))
-                .collect::<Vec<_>>(),
+            "rules": rows(&rules),
+            "suggestions": rows(&suggestions),
             "note": if rules.is_empty() {
                 "No pinned rules. These are absolute instructions from the user; a derived voice profile only describes habits."
             } else {
-                "ABSOLUTE — follow these exactly. They override the derived voice profile, and where an account rule and a recipient rule disagree the recipient one wins (it is listed later)."
+                "`rules` are ABSOLUTE — follow these exactly. They override the derived voice profile, and where an account rule and a recipient rule disagree the recipient one wins (it is listed later)."
             },
         });
+        if !suggestions.is_empty() {
+            payload["suggestions_note"] = SUGGESTIONS_NOTE.into();
+        }
         let text = serde_json::to_string_pretty(&payload)
             .map_err(|e| McpError::internal_error(format!("serialize: {}", e), None))?;
         Ok(CallToolResult::success(vec![ContentBlock::text(text)]))
@@ -4668,7 +4733,7 @@ impl CxMailMcp {
 
     #[tool(
         name = "delete_voice_rule",
-        description = "Remove a pinned writing rule by id (get ids from list_voice_rules). Only do this when the user asks for the rule to be dropped or changed — a pinned rule is something they explicitly told the system to always do. To reword one, delete it and set_voice_rule the new text."
+        description = "Remove a pinned writing rule or a style suggestion by id (get ids from list_voice_rules). Only do this when the user asks for it to be dropped or changed — both are things they explicitly told the system. To reword one, delete it and set_voice_rule the new text. To turn a rule into a suggestion or back, don't delete it: call set_voice_rule with the same text and the other kind."
     )]
     async fn delete_voice_rule(
         &self,
@@ -4680,7 +4745,7 @@ impl CxMailMcp {
             .ok_or_else(|| {
                 McpError::invalid_params(
                     format!(
-                        "No pinned rule with id {}. Call list_voice_rules for current ids.",
+                        "No pinned rule or suggestion with id {}. Call list_voice_rules for current ids.",
                         params.id
                     ),
                     None,
@@ -4691,7 +4756,11 @@ impl CxMailMcp {
             .map_err(|e| McpError::internal_error(format!("{}", e), None))?;
 
         Ok(CallToolResult::success(vec![ContentBlock::text(format!(
-            "Deleted pinned rule id={} ({} scope{}):\n  • {}",
+            "Deleted {} id={} ({} scope{}):\n  • {}",
+            match existing.kind {
+                db::voice_pinned_rules::Kind::Rule => "pinned rule",
+                db::voice_pinned_rules::Kind::Suggestion => "style suggestion",
+            },
             existing.id,
             existing.scope.as_str(),
             if existing.recipient_email.is_empty() {
@@ -4736,14 +4805,25 @@ impl CxMailMcp {
 
         // 0. Pinned rules — absolute instructions from the user, loaded before
         //    the derived profile because they can be the ONLY thing to return.
-        let pinned = match params.recipient_email.as_ref() {
-            Some(r) => {
-                db::voice_pinned_rules::list_effective(&conn, &account_id, &r.trim().to_lowercase())
+        //    Style suggestions travel with them, in their own field.
+        use db::voice_pinned_rules::Kind;
+        let read_guidance = |kind: Kind| {
+            match params.recipient_email.as_ref() {
+                Some(r) => db::voice_pinned_rules::list_effective(&conn, &account_id, r, kind),
+                // No recipient in play, so only account-wide entries can apply.
+                None => db::voice_pinned_rules::list_account_scoped(&conn, &account_id, kind),
             }
-            // No recipient in play, so only account-wide rules can apply.
-            None => db::voice_pinned_rules::list_account_scoped(&conn, &account_id),
-        }
-        .map_err(|e| McpError::internal_error(format!("{}", e), None))?;
+            .map_err(|e| McpError::internal_error(format!("{}", e), None))
+        };
+        let pinned = read_guidance(Kind::Rule)?;
+        let suggestions = read_guidance(Kind::Suggestion)?;
+        let guidance_only = if !pinned.is_empty() {
+            Some("pinned-rules-only")
+        } else if !suggestions.is_empty() {
+            Some("suggestions-only")
+        } else {
+            None
+        };
 
         // 1. Pick the source profile
         let (source, profile_json, sample_count, generated_at, sample_source) = if let Some(
@@ -4766,8 +4846,8 @@ impl CxMailMcp {
                 // rules for this person: the rules are the part that MUST NOT be
                 // withheld, and refusing here would hide them for exactly the
                 // recipients nobody has extracted a profile for yet.
-                None if !pinned.is_empty() => (
-                    "pinned-rules-only".to_string(),
+                None if guidance_only.is_some() => (
+                    guidance_only.unwrap_or_default().to_string(),
                     None,
                     None,
                     None,
@@ -4800,12 +4880,12 @@ impl CxMailMcp {
         } else if db::voice_profiles::get_by_account(&conn, &account_id)
             .map_err(|e| McpError::internal_error(format!("{}", e), None))?
             .is_none()
-            && !pinned.is_empty()
+            && guidance_only.is_some()
         {
             // Same reasoning as the recipient branch: account-wide pinned rules
             // must reach the caller even before anyone has extracted a profile.
             (
-                "pinned-rules-only".to_string(),
+                guidance_only.unwrap_or_default().to_string(),
                 None,
                 None,
                 None,
@@ -4873,28 +4953,24 @@ impl CxMailMcp {
         // description the model may weigh against other evidence; these are
         // instructions it may not. Keeping them in separate fields is what
         // stops the distinction being lost on the way to the drafting agent.
-        let payload = serde_json::json!({
+        let mut payload = serde_json::json!({
             "source": source,
             "account_id": account_id,
             "profile_json": profile_json,
             "sample_count": sample_count,
             "generated_at": generated_at,
             "samples": samples,
-            "pinned_rules": pinned
-                .iter()
-                .map(|r| serde_json::json!({
-                    "id": r.id,
-                    "scope": r.scope.as_str(),
-                    "recipient_email": if r.recipient_email.is_empty() { serde_json::Value::Null } else { serde_json::Value::String(r.recipient_email.clone()) },
-                    "rule": r.rule,
-                }))
-                .collect::<Vec<_>>(),
+            "pinned_rules": pinned.iter().map(guidance_json).collect::<Vec<_>>(),
+            "suggestions": suggestions.iter().map(guidance_json).collect::<Vec<_>>(),
             "pinned_rules_note": if pinned.is_empty() {
                 "No pinned rules. profile_json below is a DESCRIPTION of past habits, not a set of instructions."
             } else {
                 "ABSOLUTE instructions from the user. They OVERRIDE profile_json and the samples below, including where those describe the opposite habit. Where an account rule and a recipient rule disagree, the recipient one wins (listed later)."
             },
         });
+        if !suggestions.is_empty() {
+            payload["suggestions_note"] = SUGGESTIONS_NOTE.into();
+        }
         let text = serde_json::to_string_pretty(&payload)
             .map_err(|e| McpError::internal_error(format!("serialize: {}", e), None))?;
         Ok(CallToolResult::success(vec![ContentBlock::text(text)]))
@@ -13297,6 +13373,7 @@ mod tests {
             recipient_email: "sam@harborline.example".to_string(),
             rule: "Always address as \"Bro. Ellis\"".to_string(),
             created_at: "2026-08-10".to_string(),
+            kind: db::voice_pinned_rules::Kind::Rule,
         };
         let note = pinned_rule_advisory(&[rule]);
         assert!(note.contains("Bro. Ellis"), "the rule text must be quoted back: {note}");
@@ -13357,6 +13434,7 @@ mod tests {
                 recipient_email: Some("sam@harborline.example".to_string()),
                 scope: None,
                 rule: "Always address as \"Bro. Ellis\", never \"Sam\".".to_string(),
+                kind: None,
             }))
             .await
             .expect("set should succeed"),
@@ -13370,6 +13448,7 @@ mod tests {
                 recipient_email: Some("SAM@harborline.example".to_string()),
                 scope: None,
                 rule: "Always address as \"Bro. Ellis\", never \"Sam\".".to_string(),
+                kind: None,
             }))
             .await
             .unwrap(),
@@ -13382,6 +13461,7 @@ mod tests {
             recipient_email: None,
             scope: None,
             rule: "Never open with \"Hope you're well\".".to_string(),
+            kind: None,
         }))
         .await
         .unwrap();
@@ -13446,6 +13526,7 @@ mod tests {
             recipient_email: Some("stranger@example.com".to_string()),
             scope: None,
             rule: "Keep it to three sentences.".to_string(),
+            kind: None,
         }))
         .await
         .unwrap();
@@ -13533,6 +13614,55 @@ mod tests {
             assert!(other.contains("Hope you're well"), "got: {other}");
             assert!(!other.contains("Bro. Ellis"), "got: {other}");
         }
+
+        // 7b. A suggestion is stored and listed apart from the rules, never
+        //     reaches the note on a finished draft, and changes sides by saving
+        //     the same words as the other kind.
+        let suggest = |kind: &str| SetVoiceRuleParams {
+            account_id: None,
+            recipient_email: None,
+            scope: None,
+            rule: "Replies often work best short.".to_string(),
+            kind: Some(kind.to_string()),
+        };
+        let saved = text(mcp.set_voice_rule(Parameters(suggest("Suggestion"))).await.unwrap());
+        assert!(saved.contains("Saved style suggestion"), "got: {saved}");
+        let raw = |r: CallToolResult| -> serde_json::Value {
+            let v = serde_json::to_value(&r).unwrap();
+            serde_json::from_str(v["content"][0]["text"].as_str().unwrap()).unwrap()
+        };
+        let sam = || Some("sam@harborline.example".to_string());
+        let listed = raw(
+            mcp.list_voice_rules(Parameters(ListVoiceRulesParams { account_id: None, recipient_email: sam() }))
+                .await
+                .unwrap(),
+        );
+        assert_eq!(listed["count"], 2, "rules only: {listed}");
+        assert!(!listed["rules"].to_string().contains("work best short"), "got: {listed}");
+        assert_eq!(listed["suggestions"][0]["suggestion"], "Replies often work best short.");
+        assert!(listed["suggestions_note"].as_str().unwrap().contains("not rules"));
+        let profile = raw(
+            mcp.get_voice_profile(Parameters(GetVoiceProfileParams {
+                account_id: None,
+                recipient_email: sam(),
+                archetype_id: None,
+                include_samples: Some(false),
+            }))
+            .await
+            .unwrap(),
+        );
+        assert!(!profile["pinned_rules"].to_string().contains("work best short"), "got: {profile}");
+        assert_eq!(profile["suggestions"].as_array().unwrap().len(), 1);
+        {
+            let conn = rusqlite::Connection::open(&path).unwrap();
+            let note = pinned_rule_advisory(&mcp.pinned_rules_for_draft(&conn, "acct", &[sam().unwrap()]));
+            assert!(!note.contains("work best short"), "got: {note}");
+        }
+        let moved = text(mcp.set_voice_rule(Parameters(suggest("rule"))).await.unwrap());
+        assert!(moved.contains("is now a pinned rule"), "got: {moved}");
+        let moved_back = text(mcp.set_voice_rule(Parameters(suggest("suggestion"))).await.unwrap());
+        assert!(moved_back.contains("is now a style suggestion"), "got: {moved_back}");
+        assert!(mcp.set_voice_rule(Parameters(suggest("sugestion"))).await.is_err(), "a typo must not become a rule");
 
         // 8. Delete, and confirm it is gone from both read paths.
         let deleted = text(mcp.delete_voice_rule(Parameters(DeleteVoiceRuleParams { id: 1 })).await.unwrap());

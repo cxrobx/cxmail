@@ -9,12 +9,12 @@ Steps:
 1. Read `~/.claude/cxmail/voice.md` with the Read tool. If it exists, use it to shape tone, greeting, signoff, and signature. If it does not exist, proceed without and infer tone from the request.
 2. Parse `$ARGUMENTS` for the recipient. If no recipient is present, stop and ask before drafting.
 3. If multiple sending accounts might apply and it's not obvious from context, call `mcp__cxmail__list_accounts` once to disambiguate; otherwise skip.
-4. **Call `mcp__cxmail__list_voice_rules` with that recipient.** Whatever it returns is **absolute** — the user stated these explicitly ("always address him as Bro. Ellis", "never open with Hope you're well"). They outrank voice.md, the derived voice profile, and how the user's past mail to this person actually reads; a mixed history is exactly why the rule exists. Obey them literally in step 5.
+4. **Call `mcp__cxmail__list_voice_rules` with that recipient.** Its `rules` are **absolute** — the user stated these explicitly ("always address him as Bro. Ellis", "never open with Hope you're well"). They outrank voice.md, the derived voice profile, and how the user's past mail to this person actually reads; a mixed history is exactly why the rule exists. Obey them literally in step 5. Its `suggestions` are preferences, not rules: weigh them for this email and use your judgment.
 5. Write subject and body from the notes. Keep it tight — no filler, no throat-clearing.
 6. Call `mcp__cxmail__compose_draft` with `to`, `subject`, and `body`. If its result line carries a **⚠ PINNED RULES** note, check the draft you just wrote against each rule and fix any breach with `mcp__cxmail__edit_draft` before showing it to the user.
 7. Print the draft back to the user (to / subject / body), noting the UID from the result line, and stop.
 
-**If the user states a new standing preference** — anything phrased as *always*, *never*, *from now on*, or a correction to how you addressed someone — record it with `mcp__cxmail__set_voice_rule` (pass `recipient_email` for one person, omit it for every message from that account) so the next session honors it too. Do not put it in voice.md; a pinned rule is what survives a voice-profile rebuild.
+**If the user states a new standing preference** — anything phrased as *always*, *never*, *from now on*, or a correction to how you addressed someone — record it with `mcp__cxmail__set_voice_rule` (pass `recipient_email` for one person, omit it for every message from that account) so the next session honors it too. Do not put it in voice.md; a pinned rule is what survives a voice-profile rebuild. If it is a matter of taste (length, tone, shape, "usually", "I like"), pass `kind: "suggestion"`, so the next writer weighs it and isn't bound by it.
 
 ## Revisions
 

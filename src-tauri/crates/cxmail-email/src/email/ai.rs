@@ -121,7 +121,13 @@ Match the formality level of the original email.".to_string(),
 /// account-wide rules then recipient-specific ones, so the more specific rule
 /// reads last and wins.
 ///
+/// `suggestions` come from the same store and the same person, and are the
+/// opposite kind: preferences the model is told to weigh. They follow the rules
+/// and lead the derived profile, because what the user says they like is better
+/// evidence than what they happened to do.
+///
 /// Returns None if no usable profile data exists (graceful degradation).
+#[allow(clippy::too_many_arguments)]
 pub fn build_voice_context_full(
     profile_json: &str,
     examples_json: &str,
@@ -130,6 +136,7 @@ pub fn build_voice_context_full(
     recipient_examples: &[String],
     learned_preferences: &[String],
     pinned_rules: &[String],
+    suggestions: &[String],
 ) -> Option<String> {
     let effective_profile = recipient_profile_json
         .or(archetype_profile_json)
@@ -148,8 +155,8 @@ pub fn build_voice_context_full(
     if !pinned_rules.is_empty() {
         let mut lines = vec!["<pinned-rules>".to_string()];
         lines.push(
-            "## ABSOLUTE RULES set by the user. These OVERRIDE every profile, example and \
-             learned preference below, including any that describes the opposite habit. \
+            "## ABSOLUTE RULES set by the user. These OVERRIDE every suggestion, profile, \
+             example and learned preference below, including any that describes the opposite habit. \
              Follow them exactly, in every message."
                 .to_string(),
         );
@@ -164,6 +171,24 @@ pub fn build_voice_context_full(
         if lines.len() > 3 {
             blocks.push(lines.join("\n"));
         }
+    }
+
+    // 0b. Style suggestions. The wording has to leave the decision with the
+    //     writer: read as rules, they make every email the same shape.
+    let suggestions: Vec<&str> =
+        suggestions.iter().map(|s| s.trim()).filter(|s| !s.is_empty()).collect();
+    if !suggestions.is_empty() {
+        let mut lines = vec!["<style-suggestions>".to_string()];
+        lines.push(
+            "## Style suggestions from the user. These are preferences, not rules. Weigh them \
+             for this email and use your judgment: leave one out when the reader, the \
+             relationship or the subject calls for something else. Where one disagrees with \
+             the past habits described below, lean toward the suggestion."
+                .to_string(),
+        );
+        lines.extend(suggestions.iter().map(|s| format!("- {s}")));
+        lines.push("</style-suggestions>".to_string());
+        blocks.push(lines.join("\n"));
     }
 
     // 1. Per-recipient few-shot (most targeted raw signal)
@@ -184,10 +209,10 @@ pub fn build_voice_context_full(
     if let Some(core) = build_voice_context(effective_profile, examples_json) {
         blocks.push(core);
     } else if recipient_examples.is_empty() && learned_preferences.is_empty() && blocks.is_empty() {
-        // `blocks` is non-empty only when pinned rules were emitted above. A
-        // pinned rule is reason enough to build a context on its own — bailing
-        // out here would drop the user's absolutes for any recipient who has no
-        // profile yet, which is most of them.
+        // `blocks` is non-empty only when rules or suggestions were emitted
+        // above. Either is reason enough to build a context on its own — bailing
+        // out here would drop what the user asked for with any recipient who has
+        // no profile yet, which is most of them.
         return None;
     }
 
@@ -649,6 +674,9 @@ fn normalize_ws(s: &str) -> String {
 /// now nothing in CXMail ever *verified* one was honoured; `compose_draft`
 /// only appends an advisory note the agent is free to ignore (gotcha #43).
 /// Checking compliance here is the first enforcement point.
+///
+/// Style suggestions are deliberately not passed in: a review that reports one
+/// as broken has turned it into a rule.
 pub async fn validate_draft(
     client: &InferenceClient,
     recipient_email: Option<&str>,
@@ -730,12 +758,13 @@ Rules for the output:
 }
 
 /// Build the full layered voice context for drafting an email to
-/// `recipient_email`. Loads the user's pinned rules, the per-recipient profile
+/// `recipient_email`. Loads the user's pinned rules and style suggestions, the
+/// per-recipient profile
 /// (if any), the matching archetype profile (if any), the account-level profile,
 /// raw recipient few-shot, and active learned insights — then layers them
 /// through `build_voice_context_full`'s precedence rules.
 ///
-/// Returns `None` when no profile data and no pinned rules exist; callers fall
+/// Returns `None` when there is no profile data, rule or suggestion; callers fall
 /// back to a generic prompt.
 ///
 /// Moved here from the app's `commands::ai` (2026-08-31) so the MCP's external
@@ -747,14 +776,17 @@ pub fn build_voice_ctx_for_recipient(
     account_id: &str,
     recipient_email: &str,
 ) -> Option<String> {
+    use crate::db::voice_pinned_rules::{self as guidance, Kind};
     let recipient_norm = recipient_email.trim().to_lowercase();
+    let texts = |rows: Vec<guidance::PinnedRule>| rows.into_iter().map(|r| r.rule).collect::<Vec<_>>();
 
     if !recipient_norm.is_empty() && crate::db::voice_profiles_recipient::preference(
         conn, account_id, &recipient_norm,
     ).map(|p| p.0).unwrap_or(true) {
-        let rules = crate::db::voice_pinned_rules::list_effective(conn, account_id, &recipient_norm)
-            .ok()?.into_iter().map(|r| r.rule).collect::<Vec<_>>();
-        return build_voice_context_full("{}", "[]", None, None, &[], &[], &rules);
+        let rules = texts(guidance::list_effective(conn, account_id, &recipient_norm, Kind::Rule).ok()?);
+        let suggestions =
+            texts(guidance::list_effective(conn, account_id, &recipient_norm, Kind::Suggestion).unwrap_or_default());
+        return build_voice_context_full("{}", "[]", None, None, &[], &[], &rules, &suggestions);
     }
     let account_profile = crate::db::voice_profiles::get_by_account(conn, account_id)
         .ok()
@@ -794,15 +826,18 @@ pub fn build_voice_ctx_for_recipient(
 
     // Pinned rules apply even with no recipient in hand — an account-scoped rule
     // ("never open with 'Hope you're well'") governs every outgoing message.
-    let pinned: Vec<String> = if recipient_norm.is_empty() {
-        crate::db::voice_pinned_rules::list_account_scoped(conn, account_id).unwrap_or_default()
-    } else {
-        crate::db::voice_pinned_rules::list_effective(conn, account_id, &recipient_norm)
-            .unwrap_or_default()
-    }
-    .into_iter()
-    .map(|r| r.rule)
-    .collect();
+    let guidance_for = |kind: Kind| -> Vec<String> {
+        texts(
+            if recipient_norm.is_empty() {
+                guidance::list_account_scoped(conn, account_id, kind)
+            } else {
+                guidance::list_effective(conn, account_id, &recipient_norm, kind)
+            }
+            .unwrap_or_default(),
+        )
+    };
+    let pinned = guidance_for(Kind::Rule);
+    let suggestions = guidance_for(Kind::Suggestion);
 
     let (account_profile_json, account_examples_json) = match &account_profile {
         Some(p) => (
@@ -818,6 +853,7 @@ pub fn build_voice_ctx_for_recipient(
         && recipient_examples.is_empty()
         && learned.is_empty()
         && pinned.is_empty()
+        && suggestions.is_empty()
     {
         return None;
     }
@@ -830,6 +866,7 @@ pub fn build_voice_ctx_for_recipient(
         &recipient_examples,
         &learned,
         &pinned,
+        &suggestions,
     )
 }
 
@@ -889,7 +926,7 @@ mod tests {
         let account = r#"{"summary": "ACCOUNT-LEVEL profile.", "tone": "neutral"}"#;
         let recipient = r#"{"summary": "RECIPIENT-SPECIFIC profile.", "tone": "warm and casual"}"#;
         let ctx =
-            build_voice_context_full(account, "[]", Some(recipient), None, &[], &[], &[]).unwrap();
+            build_voice_context_full(account, "[]", Some(recipient), None, &[], &[], &[], &[]).unwrap();
         assert!(ctx.contains("RECIPIENT-SPECIFIC"));
         assert!(!ctx.contains("ACCOUNT-LEVEL"));
         assert!(ctx.contains("warm and casual"));
@@ -900,7 +937,7 @@ mod tests {
         let account = r#"{"summary": "ACCOUNT", "tone": "neutral"}"#;
         let archetype = r#"{"summary": "ARCHETYPE warm-personal", "tone": "warm"}"#;
         let ctx =
-            build_voice_context_full(account, "[]", None, Some(archetype), &[], &[], &[]).unwrap();
+            build_voice_context_full(account, "[]", None, Some(archetype), &[], &[], &[], &[]).unwrap();
         assert!(ctx.contains("ARCHETYPE warm-personal"));
         assert!(!ctx.contains("ACCOUNT"));
     }
@@ -908,7 +945,7 @@ mod tests {
     #[test]
     fn build_voice_context_full_falls_back_to_account_when_neither_present() {
         let account = r#"{"summary": "ACCOUNT only", "tone": "neutral"}"#;
-        let ctx = build_voice_context_full(account, "[]", None, None, &[], &[], &[]).unwrap();
+        let ctx = build_voice_context_full(account, "[]", None, None, &[], &[], &[], &[]).unwrap();
         assert!(ctx.contains("ACCOUNT only"));
     }
 
@@ -926,6 +963,7 @@ mod tests {
             Some(recipient),
             None,
             &examples,
+            &[],
             &[],
             &[],
         )
@@ -949,6 +987,7 @@ mod tests {
             &["a raw sample".to_string()],
             &["a learned preference".to_string()],
             &["Always address as \"Bro. Ellis\", never \"Sam\".".to_string()],
+            &["Short is often best.".to_string()],
         )
         .unwrap();
 
@@ -957,7 +996,12 @@ mod tests {
         assert!(ctx.to_uppercase().contains("ABSOLUTE"));
         assert!(ctx.contains("OVERRIDE"));
         let pinned_at = ctx.find("Bro. Ellis").unwrap();
-        for later in ["<recent-replies-to-this-recipient>", "<voice-profile>", "<learned-preferences>"] {
+        for later in [
+            "<style-suggestions>",
+            "<recent-replies-to-this-recipient>",
+            "<voice-profile>",
+            "<learned-preferences>",
+        ] {
             assert!(
                 ctx.find(later).unwrap() > pinned_at,
                 "{later} must come after the pinned rules: {ctx}"
@@ -977,6 +1021,7 @@ mod tests {
             &[],
             &[],
             &["Never open with \"Hope you're well\".".to_string()],
+            &[],
         )
         .expect("a pinned rule is reason enough to build a context");
         assert!(ctx.contains("Hope you're well"));
@@ -986,7 +1031,7 @@ mod tests {
     #[test]
     fn no_pinned_rules_emits_no_block() {
         let ctx =
-            build_voice_context_full(r#"{"summary": "x"}"#, "[]", None, None, &[], &[], &[]).unwrap();
+            build_voice_context_full(r#"{"summary": "x"}"#, "[]", None, None, &[], &[], &[], &[]).unwrap();
         assert!(!ctx.contains("<pinned-rules>"));
     }
 
@@ -1002,9 +1047,67 @@ mod tests {
             &[],
             &[],
             &["   ".to_string()],
+            &["   ".to_string()],
         )
         .unwrap();
         assert!(!ctx.contains("<pinned-rules>"), "got: {ctx}");
+        assert!(!ctx.contains("<style-suggestions>"), "got: {ctx}");
+    }
+
+    /// A suggestion must reach the writer as something to weigh. Inside the rules
+    /// block, or under the word "absolute", it is a rule whatever its text says.
+    #[test]
+    fn suggestions_have_their_own_block_and_leave_the_choice_open() {
+        let ctx = build_voice_context_full(
+            r#"{"summary": "ACCOUNT"}"#,
+            "[]",
+            None,
+            None,
+            &[],
+            &[],
+            &["No em-dashes.".to_string()],
+            &["Short is often best.".to_string()],
+        )
+        .unwrap();
+        let (rules, rest) = ctx.split_once("</pinned-rules>").unwrap();
+        assert!(!rules.contains("Short is often best."), "got: {rules}");
+        let block = rest.split_once("</style-suggestions>").unwrap().0;
+        assert!(block.contains("Short is often best."));
+        assert!(block.contains("use your judgment"));
+        assert!(!block.to_uppercase().contains("ABSOLUTE"), "got: {block}");
+        assert!(rest.find("Short is often best.") < rest.find("<voice-profile>"));
+
+        // On its own it is still worth sending.
+        let alone =
+            build_voice_context_full("not json", "[]", None, None, &[], &[], &[], &["Be brief.".to_string()])
+                .unwrap();
+        assert!(alone.starts_with("<style-suggestions>"), "got: {alone}");
+    }
+
+    /// From the database to the prompt, including for someone excluded from
+    /// voice learning: what the user wrote is not learned from anyone's mail.
+    #[test]
+    fn stored_suggestions_reach_the_prompt_as_suggestions() {
+        use crate::db::voice_pinned_rules::{add, Kind, Scope};
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        crate::db::schema::initialize(&conn).unwrap();
+        conn.execute_batch(
+            "INSERT INTO accounts (id, email, provider, imap_host, smtp_host)
+             VALUES ('a', 'writer@outbox.example', 'imap', 'imap.outbox.example', 'smtp.outbox.example');",
+        )
+        .unwrap();
+        add(&conn, "a", Scope::Account, "", Kind::Suggestion, "Short is often best.").unwrap();
+        add(&conn, "a", Scope::Recipient, "sam@inbox.example", Kind::Suggestion, "Sam likes a joke.").unwrap();
+
+        for recipient in ["", "sam@inbox.example"] {
+            let ctx = build_voice_ctx_for_recipient(&conn, "a", recipient).unwrap();
+            assert!(ctx.starts_with("<style-suggestions>"), "got: {ctx}");
+            assert!(!ctx.contains("<pinned-rules>"), "got: {ctx}");
+            assert_eq!(ctx.contains("Sam likes a joke."), !recipient.is_empty());
+        }
+        crate::db::voice_profiles_recipient::set_preference(&conn, "a", "sam@inbox.example", true).unwrap();
+        let excluded = build_voice_ctx_for_recipient(&conn, "a", "sam@inbox.example").unwrap();
+        assert!(excluded.contains("Sam likes a joke."), "got: {excluded}");
     }
 
     /* ── truncate ───────────────────────────────────────────── */

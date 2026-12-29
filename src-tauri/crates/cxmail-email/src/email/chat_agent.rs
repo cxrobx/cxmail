@@ -345,7 +345,8 @@ they decline, accept it and do not retry.\n\n\
 3. resolve_project_repo on that message, then read the project's CLAUDE.md and whatever \
 docs bear on the thread. \"unmapped\" means ask the user which project it is.\n\
 4. list_voice_rules and get_voice_profile for the recipient (extract_recipient_profile if \
-there is none yet). Pinned rules are absolute.\n\
+there is none yet). Pinned rules are absolute. Suggestions are preferences: weigh them and \
+use your judgment.\n\
 5. compose_draft as a reply (reply_to_folder + reply_to_uid), or edit_draft to revise one \
 you already wrote — never a second compose_draft for the same email.\n\
 6. Say in one or two lines what you drafted and that it is in Drafts.\n\n\

@@ -95,7 +95,6 @@ export function VoiceScope({
 }) {
   const [controls, setControls] = useState<VoiceControls | null>(null);
   const [provider, setProvider] = useState("");
-  const [rule, setRule] = useState("");
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
@@ -125,8 +124,9 @@ export function VoiceScope({
     };
   }, [accountId, recipient]);
 
+  /** True once the change is saved. */
   const change = async (op: VoiceChange | { kind: "build" }) => {
-    if (busy) return;
+    if (busy) return false;
     setBusy(true);
     setError("");
     setMessage("");
@@ -157,9 +157,10 @@ export function VoiceScope({
         op.kind === "build" ? undefined : op,
       );
       setControls(data);
-      if (op.kind === "pin") setRule("");
+      return true;
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
+      return false;
     } finally {
       setBusy(false);
     }
@@ -179,56 +180,19 @@ export function VoiceScope({
                 ? `Saved locally · ${controls.sample_count} messages represented${controls.model ? " · " + controls.model : ""}`
                 : "No saved profile for this scope"}
           </p>
-          <div className="border-y border-border-subtle py-2">
-            <div className="mb-1 font-medium text-content">
-              Pinned writing rules
-            </div>
-            {controls.rules.map((r) => (
-              <div key={r.id} className="flex items-center gap-2 py-1">
-                <span className="min-w-0 flex-1 whitespace-pre-wrap">
-                  {r.text}
-                </span>
-                {r.recipient === recipient ? (
-                  <button
-                    type="button"
-                    disabled={busy}
-                    className={action}
-                    onClick={() => change({ kind: "unpin", id: r.id })}
-                  >
-                    Remove
-                  </button>
-                ) : (
-                  <span className="text-[11px] text-content-muted">
-                    Account
-                  </span>
+          <div className="space-y-3 border-y border-border-subtle py-2">
+            {[false, true].map((suggestion) => (
+              <Guidance
+                key={String(suggestion)}
+                suggestion={suggestion}
+                entries={controls.rules.filter(
+                  (r) => r.suggestion === suggestion,
                 )}
-              </div>
-            ))}
-            <div className="flex gap-1.5">
-              <input
-                className={field}
-                aria-label="New writing rule"
-                maxLength={500}
-                placeholder="Keep the greeting"
-                value={rule}
-                onChange={(e) => setRule(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    if (rule.trim()) void change({ kind: "pin", text: rule });
-                  }
-                }}
+                recipient={recipient}
+                busy={busy}
+                change={change}
               />
-              <button
-                type="button"
-                className={action}
-                disabled={!rule.trim() || busy}
-                onClick={() => change({ kind: "pin", text: rule })}
-              >
-                Pin rule
-              </button>
-            </div>
+            ))}
           </div>
           {!controls.excluded && (
             <p>
@@ -278,7 +242,7 @@ export function VoiceScope({
               <p>
                 {confirm === "exclude"
                   ? "Erase this contact’s profile and edit history, and skip future samples? Existing account profiles stay in place."
-                  : "Erase this profile? Pinned rules and sent mail will stay in place."}
+                  : "Erase this profile? Your rules, suggestions and sent mail will stay in place."}
               </p>
               <button
                 type="button"
@@ -325,6 +289,96 @@ export function VoiceScope({
         </p>
       )}
       {(busy || message) && <p role="status">{busy ? "Updating…" : message}</p>}
+    </div>
+  );
+}
+
+/** One of the two lists: rules, which are absolute, or suggestions, which the
+ * writer may set aside. The line under each title is what tells them apart. */
+function Guidance({
+  suggestion,
+  entries,
+  recipient,
+  busy,
+  change,
+}: {
+  suggestion: boolean;
+  entries: VoiceControls["rules"];
+  recipient: string;
+  busy: boolean;
+  change: (op: VoiceChange) => Promise<boolean>;
+}) {
+  const [text, setText] = useState("");
+  const add = async () => {
+    if (text.trim() && (await change({ kind: "pin", text, suggestion })))
+      setText("");
+  };
+  return (
+    <div>
+      <div className="font-medium text-content">
+        {suggestion ? "Style suggestions" : "Pinned writing rules"}
+      </div>
+      <p className="mb-1 text-content-muted">
+        {suggestion
+          ? "The writer weighs these and decides for each email."
+          : "Followed in every email."}
+      </p>
+      {entries.map((r) => (
+        <div key={r.id} className="py-1">
+          <p className="whitespace-pre-wrap">{r.text}</p>
+          {r.recipient === recipient ? (
+            <div className="-ml-1.5 flex flex-wrap">
+              <button
+                type="button"
+                disabled={busy}
+                className={action}
+                onClick={() =>
+                  change({ kind: "move", id: r.id, suggestion: !suggestion })
+                }
+              >
+                {suggestion ? "Make it a rule" : "Make it a suggestion"}
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                className={action}
+                onClick={() => change({ kind: "unpin", id: r.id })}
+              >
+                Remove
+              </button>
+            </div>
+          ) : (
+            <span className="text-[11px] text-content-muted">Account</span>
+          )}
+        </div>
+      ))}
+      <div className="flex gap-1.5">
+        <input
+          className={field}
+          aria-label={suggestion ? "New style suggestion" : "New writing rule"}
+          maxLength={500}
+          placeholder={
+            suggestion ? "Short replies often work best" : "Keep the greeting"
+          }
+          value={text}
+          onChange={(e) => setText(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              e.stopPropagation();
+              void add();
+            }
+          }}
+        />
+        <button
+          type="button"
+          className={action}
+          disabled={!text.trim() || busy}
+          onClick={add}
+        >
+          {suggestion ? "Add" : "Pin rule"}
+        </button>
+      </div>
     </div>
   );
 }

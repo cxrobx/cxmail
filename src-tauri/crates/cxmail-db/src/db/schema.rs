@@ -1,7 +1,7 @@
 use chrono::{DateTime, FixedOffset, Utc};
 use rusqlite::{Connection, Result};
 
-const CURRENT_VERSION: i32 = 84;
+const CURRENT_VERSION: i32 = 85;
 
 /// Initialize the database, creating tables if needed and running migrations.
 pub fn initialize(conn: &Connection) -> Result<()> {
@@ -309,6 +309,9 @@ pub fn initialize(conn: &Connection) -> Result<()> {
     if version < 84 {
         // Why an agent suggested an edit. Additive.
         super::campaigns::edits::migrate_reason(conn)?;
+    }
+    if version < 85 {
+        migrate_v85_voice_suggestions(conn)?;
     }
     set_schema_version(conn, CURRENT_VERSION)?;
     // Every start, not just the migration: an older binary still running during
@@ -1035,6 +1038,31 @@ fn migrate_v51_voice_pinned_rules(conn: &Connection) -> Result<()> {
         CREATE INDEX IF NOT EXISTS idx_voice_pinned_rules_lookup
             ON voice_pinned_rules(account_id, scope, recipient_email);",
     )
+}
+
+/// v85: `voice_pinned_rules.kind`, so a preference can be stored as a suggestion
+/// and not as an absolute. Everything already there was pinned as a rule and
+/// stays one: only the user knows which of them were taste.
+///
+/// An older binary still running reads both kinds as rules, which is what it did
+/// before. It also puts the schema version back, so this has to be safe to repeat,
+/// and the app and the MCP can both get here at once, so losing the race to add
+/// the column is not an error.
+fn migrate_v85_voice_suggestions(conn: &Connection) -> Result<()> {
+    if !table_has_column(conn, "voice_pinned_rules", "rule")?
+        || table_has_column(conn, "voice_pinned_rules", "kind")?
+    {
+        return Ok(());
+    }
+    if let Err(e) = conn.execute_batch(
+        "ALTER TABLE voice_pinned_rules ADD COLUMN kind TEXT NOT NULL DEFAULT 'rule'
+            CHECK(kind IN ('rule','suggestion'));",
+    ) {
+        if !table_has_column(conn, "voice_pinned_rules", "kind")? {
+            return Err(e);
+        }
+    }
+    Ok(())
 }
 
 /// v48: one-time repair of threads fragmented by missing `In-Reply-To`.
@@ -2910,6 +2938,33 @@ mod tests {
             )
             .unwrap();
         assert!(fks > 0, "a verdict must die with its message");
+    }
+
+    /// Rules pinned before v85 stay rules, and a suggestion survives an older
+    /// binary putting the version back and the migration running again.
+    #[test]
+    fn migrate_v85_keeps_old_rules_and_is_safe_to_repeat() {
+        use crate::db::voice_pinned_rules::{self as rules, Kind, Scope};
+        let conn = Connection::open_in_memory().unwrap();
+        initialize(&conn).unwrap();
+        conn.execute_batch(
+            "ALTER TABLE voice_pinned_rules DROP COLUMN kind;
+             INSERT INTO accounts (id, email, provider, imap_host, smtp_host)
+             VALUES ('a', 'writer@outbox.example', 'imap', 'imap.outbox.example', 'smtp.outbox.example');
+             INSERT INTO voice_pinned_rules (account_id, scope, rule) VALUES ('a', 'account', 'No em-dashes.');",
+        ).unwrap();
+        set_schema_version(&conn, 84).unwrap();
+        initialize(&conn).unwrap();
+        assert_eq!(get_schema_version(&conn).unwrap(), super::CURRENT_VERSION);
+        assert_eq!(rules::list_all(&conn, "a", Kind::Rule).unwrap()[0].rule, "No em-dashes.");
+
+        rules::add(&conn, "a", Scope::Account, "", Kind::Suggestion, "Short is often best.").unwrap();
+        // What an older binary writes: no kind at all.
+        conn.execute("INSERT INTO voice_pinned_rules (account_id, scope, rule) VALUES ('a', 'account', 'Old app.')", []).unwrap();
+        set_schema_version(&conn, 84).unwrap();
+        initialize(&conn).unwrap();
+        assert_eq!(rules::list_all(&conn, "a", Kind::Rule).unwrap().len(), 2);
+        assert_eq!(rules::list_all(&conn, "a", Kind::Suggestion).unwrap().len(), 1);
     }
 
     #[test]

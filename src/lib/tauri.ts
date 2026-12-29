@@ -208,15 +208,17 @@ export interface AgentModeActivity {
 }
 
 export interface VoiceControls {
-  rules: {id:number; recipient:string; text:string}[];
+  /** Rules and suggestions together, rules first. */
+  rules: {id:number; recipient:string; text:string; suggestion:boolean}[];
   excluded:boolean;
   exclusions:string[];
   sample_count:number;
   model:string | null;
 }
 export type VoiceChange =
-  | { kind: "pin"; text:string }
+  | { kind: "pin"; text:string; suggestion:boolean }
   | { kind: "unpin"; id:number }
+  | { kind: "move"; id:number; suggestion:boolean }
   | { kind: "exclude"; enabled:boolean }
   | { kind: "reset" };
 

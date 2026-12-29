@@ -241,6 +241,7 @@ mod preference_tests {
             "a",
             rules::Scope::Recipient,
             "sam@example.org",
+            rules::Kind::Rule,
             "Skip the greeting",
         )
         .unwrap();
@@ -260,7 +261,7 @@ mod preference_tests {
         );
         assert!(get(&conn, "b", "sam@example.org").unwrap().is_some());
         assert_eq!(
-            rules::list_effective(&conn, "a", "sam@example.org")
+            rules::list_effective(&conn, "a", "sam@example.org", rules::Kind::Rule)
                 .unwrap()
                 .len(),
             1
