@@ -6,12 +6,14 @@
 //! row, whose id is never used again, and compared with the server right before
 //! anything happens to it.
 
+use crate::email::message_id::message_id_match_variants;
 use crate::email::{imap, sync};
 use crate::error::AppError;
 use crate::LockExt;
 use rusqlite::{params, Connection, OptionalExtension};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Mutex;
+use std::time::Duration;
 
 /// A UID and the id of the row it was stored in when the email was chosen.
 pub type Chosen = (u32, i64);
@@ -58,7 +60,7 @@ pub fn asked(
     Ok(Asked { uids, rows, picked })
 }
 
-type Row = (u32, i64, Option<String>);
+pub type Row = (u32, i64, Option<String>);
 
 /// UID, row id and Message-ID of the emails stored at `uids`.
 fn rows(conn: &Connection, account_id: &str, folder: &str, uids: &[u32]) -> Result<Vec<Row>, AppError> {
@@ -128,9 +130,113 @@ async fn check<S: imap::ImapIo>(
     Ok(checked)
 }
 
-fn forget(db: &Mutex<Connection>, folder: &str, row: i64) -> Result<(), AppError> {
+pub(crate) fn forget(db: &Mutex<Connection>, folder: &str, row: i64) -> Result<(), AppError> {
     db.safe_lock().execute("DELETE FROM messages WHERE id = ?1 AND folder_name = ?2", params![row, folder])?;
     Ok(())
+}
+
+/// How long a delete may spend on [`forget_copies`]. The email itself is already
+/// in the Trash by then, and a copy that is left is only one too many here.
+pub const COPIES_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// Stored copies of the emails `ids` in the account's other folders, by folder.
+///
+/// Gmail has one email in INBOX or Sent, in All Mail and under every label, and
+/// a search stores what it finds in All Mail. Trashing it takes it out of all of
+/// them there, and no regular sync looks at those folders again.
+///
+/// Not in Drafts, whose rows go only through `draft_revisions` (gotcha #75), nor
+/// in the Trash, where the email is now, nor in an old folder, which no server has.
+pub fn copies(
+    conn: &Connection,
+    account_id: &str,
+    folder: &str,
+    ids: &[String],
+) -> Result<BTreeMap<String, Vec<Row>>, AppError> {
+    let mut stmt = conn.prepare(
+        "SELECT m.folder_name, m.uid, m.id, m.message_id FROM messages m
+          WHERE m.message_id IN (?1, ?2) AND m.account_id = ?3 AND m.folder_name <> ?4
+            AND NOT EXISTS (SELECT 1 FROM folders f WHERE f.account_id = m.account_id AND f.name = m.folder_name
+                             AND f.folder_type IN ('drafts', 'trash'))",
+    )?;
+    let mut found: BTreeMap<String, Vec<Row>> = BTreeMap::new();
+    for (bracketed, bare) in ids.iter().filter_map(|id| message_id_match_variants(id)) {
+        let rows = stmt.query_map(params![bracketed, bare, account_id, folder], |r| {
+            Ok((r.get::<_, String>(0)?, (r.get(1)?, r.get(2)?, r.get(3)?)))
+        })?;
+        for row in rows {
+            let (name, row) = row?;
+            if !crate::db::old_mail::is_old(&name) {
+                found.entry(name).or_default().push(row);
+            }
+        }
+    }
+    Ok(found)
+}
+
+/// Drop the stored [`copies`] of emails that were just deleted from `folder`,
+/// each only when the server has nothing there any more in the same mailbox.
+/// Elsewhere than on Gmail a copy is an email of its own, is still there, and
+/// stays. Never an error: the delete went well whatever becomes of this.
+async fn forget_copies<S: imap::ImapIo>(
+    session: &mut async_imap::Session<S>,
+    db: &Mutex<Connection>,
+    account_id: &str,
+    folder: &str,
+    ids: &[String],
+) {
+    let work = async {
+        let copies = copies(&db.safe_lock(), account_id, folder, ids)?;
+        for (name, rows) in copies {
+            if let Err(e) = forget_absent(session, db, account_id, &name, &rows).await {
+                // A label that was removed since, say. The others may still answer.
+                log::warn!("copies of a deleted email in {name} were left: {e}");
+            }
+        }
+        Ok::<(), AppError>(())
+    };
+    match tokio::time::timeout(COPIES_TIMEOUT, work).await {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => log::warn!("copies of a deleted email were left: {e}"),
+        Err(_) => log::warn!("copies of a deleted email were left: the server took too long"),
+    }
+}
+
+async fn forget_absent<S: imap::ImapIo>(
+    session: &mut async_imap::Session<S>,
+    db: &Mutex<Connection>,
+    account_id: &str,
+    folder: &str,
+    rows: &[Row],
+) -> Result<(), AppError> {
+    imap::select_folder(session, folder).await?;
+    let stored: Vec<_> = rows.iter().map(|(uid, _, id)| (*uid, id.clone())).collect();
+    let there = imap::compare_emails(session, &stored).await?;
+    if there.absent.is_empty() || !sync::is_same_mailbox(session, db, account_id, folder).await? {
+        return Ok(());
+    }
+    for (_, row, _) in rows.iter().filter(|(uid, ..)| there.absent.contains(uid)) {
+        forget(db, folder, *row)?;
+    }
+    Ok(())
+}
+
+/// The Message-IDs of stored rows, noted before the rows go.
+fn ids_of(conn: &Connection, chosen: &[Chosen]) -> Result<Vec<String>, AppError> {
+    let mut stmt = conn.prepare("SELECT message_id FROM messages WHERE id = ?1")?;
+    let mut ids = Vec::new();
+    for (_, row) in chosen {
+        ids.extend(stmt.query_row([row], |r| r.get::<_, Option<String>>(0)).optional()?.flatten());
+    }
+    Ok(ids)
+}
+
+fn is_trash(conn: &Connection, account_id: &str, folder: &str) -> Result<bool, AppError> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM folders WHERE account_id = ?1 AND name = ?2 AND folder_type = 'trash')",
+        [account_id, folder],
+        |r| r.get(0),
+    )?)
 }
 
 /// Move what was `asked` for from `folder` to `destination` on the server and
@@ -148,6 +254,10 @@ pub async fn move_stored<S: imap::ImapIo>(
     if !checked.others.is_empty() || !(asked.picked.is_empty() || asked.picked.iter().any(here)) {
         return Err(gone());
     }
+    let deleted = {
+        let conn = db.safe_lock();
+        if is_trash(&conn, account_id, destination)? { ids_of(&conn, &checked.ours)? } else { Vec::new() }
+    };
     for (uid, row) in checked.ours {
         imap::move_message(session, uid, destination).await?;
         forget(db, folder, row)?;
@@ -155,6 +265,7 @@ pub async fn move_stored<S: imap::ImapIo>(
     for (_, row) in checked.left {
         forget(db, folder, row)?;
     }
+    forget_copies(session, db, account_id, folder, &deleted).await;
     Ok(())
 }
 
@@ -182,7 +293,9 @@ pub async fn remove_many<S: imap::ImapIo>(
     if !checked.others.is_empty() {
         removed.problems.push(format!("{} are other emails on the server now and were left alone", checked.others.len()));
     }
+    let mut deleted = Vec::new();
     for batch in checked.ours.chunks(AT_ONCE) {
+        let ids = ids_of(&db.safe_lock(), batch)?;
         let uids: Vec<u32> = batch.iter().map(|(uid, _)| *uid).collect();
         let done = match trash {
             Some(trash) => imap::move_messages(session, &uids, trash).await,
@@ -194,6 +307,7 @@ pub async fn remove_many<S: imap::ImapIo>(
                     forget(db, folder, *row)?;
                 }
                 removed.uids.extend(uids);
+                deleted.extend(ids);
             }
             Err(e) => removed.problems.push(e.to_string()),
         }
@@ -202,6 +316,7 @@ pub async fn remove_many<S: imap::ImapIo>(
         forget(db, folder, row)?;
         removed.uids.push(uid);
     }
+    forget_copies(session, db, account_id, folder, &deleted).await;
     Ok(removed)
 }
 
@@ -506,5 +621,125 @@ mod tests {
         let (sent, removed, left) = remove(None, "UID STORE").await;
         assert_eq!(sent.len(), 1, "{sent:?}");
         assert_eq!((removed.uids, removed.problems.len(), left), (vec![], 2, vec![1, 2, 3]));
+    }
+
+    const ALL: &str = "[Gmail]/All Mail";
+
+    /// `mac`, whose emails 1 to 3 were also found by a search: 1 and 2 in All
+    /// Mail as 51 and 52, 1 under a label, in Drafts and in an old folder.
+    fn searched() -> Mutex<Connection> {
+        let db = mac();
+        let conn = db.safe_lock();
+        for (name, kind) in [(TRASH, "trash"), (ALL, "archive"), ("Clients", "other"), ("[Gmail]/Drafts", "drafts"), ("CXMail old mail 1", "old")] {
+            conn.execute("INSERT INTO folders (account_id, name, folder_type) VALUES ('a', ?1, ?2)", [name, kind]).unwrap();
+        }
+        for (name, uid, of) in [(ALL, 51, 1), (ALL, 52, 2), ("Clients", 61, 1), ("[Gmail]/Drafts", 71, 1), ("CXMail old mail 1", 81, 1)] {
+            conn.execute(
+                "INSERT INTO messages (account_id, folder_name, uid, date, message_id) VALUES ('a', ?1, ?2, '2026-07-09T10:00:00Z', ?3)",
+                params![name, uid, id("old", of)],
+            )
+            .unwrap();
+        }
+        drop(conn);
+        db
+    }
+
+    fn at(db: &Mutex<Connection>, folder: &str) -> Vec<u32> {
+        let mut uids = db::messages::get_uids_for_folder(&db.safe_lock(), "a", folder).unwrap();
+        uids.sort_unstable();
+        uids
+    }
+
+    /// A server with several folders: who is at which UID in each.
+    async fn folders(
+        mail: &'static [(&'static str, &'static [(u32, &'static str, u32)])],
+        no_select: &'static str,
+    ) -> async_imap::Session<impl imap::ImapIo> {
+        let selected: Mutex<&'static [(u32, &'static str, u32)]> = Mutex::new(&[]);
+        wire(move |cmd| {
+            let mut out: Vec<String> = Vec::new();
+            let open = *selected.lock().unwrap();
+            if let Some(name) = cmd.strip_prefix("SELECT ") {
+                let name = name.trim_matches('"');
+                if name == no_select {
+                    return vec!["{tag} NO no such mailbox".into()];
+                }
+                *selected.lock().unwrap() = mail.iter().find(|(n, _)| *n == name).map(|(_, m)| *m).unwrap_or(&[]);
+                out.push("* OK [UIDVALIDITY 1] ok".into());
+                out.push("* OK [UIDNEXT 99] ok".into());
+            } else if let Some(rest) = cmd.strip_prefix("UID FETCH ") {
+                let set = rest.split(' ').next().unwrap();
+                let asked = |uid: u32| {
+                    set.split(',').any(|part| {
+                        let (a, b) = part.split_once(':').unwrap_or((part, part));
+                        (a.parse().unwrap()..=b.parse().unwrap()).contains(&uid)
+                    })
+                };
+                for (uid, who, n) in open.iter().filter(|(uid, ..)| asked(*uid)) {
+                    let head = format!("Message-ID: {}\r\n\r\n", id(who, *n));
+                    out.push(format!("* {uid} FETCH (UID {uid} BODY[HEADER.FIELDS (MESSAGE-ID)] {{{}}}\r\n{head})", head.len()));
+                }
+            } else if let Some(rest) = cmd.strip_prefix("UID SEARCH UID ") {
+                let hits: String = open.iter().filter(|(uid, ..)| rest.split(',').any(|r| r == uid.to_string())).map(|(uid, ..)| format!(" {uid}")).collect();
+                out.push(format!("* SEARCH{hits}"));
+            } else if let Some(rest) = cmd.strip_prefix("UID SEARCH HEADER Message-ID ") {
+                let hits: String = open.iter().filter(|(_, who, n)| id(who, *n) == rest.trim_matches('"')).map(|(uid, ..)| format!(" {uid}")).collect();
+                out.push(format!("* SEARCH{hits}"));
+            }
+            out.push("{tag} OK done".into());
+            out
+        })
+        .await
+        .0
+    }
+
+    const OLD_INBOX: (&str, &[(u32, &str, u32)]) = ("INBOX", &[(1, "old", 1), (2, "old", 2), (3, "old", 3)]);
+
+    /// Gmail takes a trashed email out of All Mail and every label.
+    #[tokio::test]
+    async fn a_deleted_email_takes_its_stored_copies_along() {
+        let db = searched();
+        let mut session = folders(&[OLD_INBOX, (ALL, &[(52, "old", 2)])], "").await;
+        move_stored(&mut session, &db, "a", INBOX, TRASH, &ask(&db, &[1], &[])).await.unwrap();
+        assert_eq!((at(&db, INBOX), at(&db, ALL), at(&db, "Clients")), (vec![2, 3], vec![52], vec![]));
+        assert_eq!((at(&db, "[Gmail]/Drafts"), at(&db, "CXMail old mail 1")), (vec![71], vec![81]), "never from here");
+
+        let db = searched();
+        let mut session = folders(&[OLD_INBOX, (ALL, &[])], "Clients").await;
+        remove_many(&mut session, &db, "a", INBOX, Some(TRASH), &ask(&db, &[1, 2], &[])).await.unwrap();
+        assert_eq!((at(&db, INBOX), at(&db, ALL)), (vec![3], vec![]), "the only two rows in All Mail");
+        assert_eq!(at(&db, "Clients"), [61], "that folder gave no answer, and the delete still went well");
+    }
+
+    /// What was found on a search is often one single row.
+    #[tokio::test]
+    async fn the_only_stored_copy_in_all_mail_goes_too() {
+        let db = searched();
+        db::messages::delete_uids(&db.safe_lock(), "a", ALL, &[52]).unwrap();
+        let mut session = folders(&[OLD_INBOX, (ALL, &[(40, "other", 1)])], "").await;
+        move_stored(&mut session, &db, "a", INBOX, TRASH, &ask(&db, &[1], &[])).await.unwrap();
+        assert_eq!(at(&db, ALL), Vec::<u32>::new());
+    }
+
+    #[tokio::test]
+    async fn a_copy_stays_when_the_server_still_has_it_or_cannot_be_believed() {
+        // Not Gmail: the copy is an email of its own.
+        let there = folders(&[OLD_INBOX, (ALL, &[(51, "old", 1), (52, "old", 2)]), ("Clients", &[(61, "old", 1)])], "").await;
+        // Another email has the number now.
+        let taken = folders(&[OLD_INBOX, (ALL, &[(51, "new", 1), (52, "old", 2)]), ("Clients", &[(61, "new", 1)])], "").await;
+        for mut session in [there, taken] {
+            let db = searched();
+            move_stored(&mut session, &db, "a", INBOX, TRASH, &ask(&db, &[1], &[])).await.unwrap();
+            assert_eq!((at(&db, INBOX), at(&db, ALL), at(&db, "Clients")), (vec![2, 3], vec![51, 52], vec![61]));
+        }
+    }
+
+    /// Archiving takes an email out of INBOX only, so nobody is asked.
+    #[tokio::test]
+    async fn archiving_leaves_the_copy_in_all_mail() {
+        let db = searched();
+        let mut session = folders(&[OLD_INBOX, (ALL, &[])], "").await;
+        move_stored(&mut session, &db, "a", INBOX, ALL, &ask(&db, &[1], &[])).await.unwrap();
+        assert_eq!((at(&db, INBOX), at(&db, ALL)), (vec![2, 3], vec![51, 52]));
     }
 }

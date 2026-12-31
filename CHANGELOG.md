@@ -40,6 +40,7 @@ All notable changes to CXMail are documented here.
 - **Paper-toned light mode on iPhone.** The inbox, reader, chat and composer use a warm paper canvas (#F4F1EC) with lighter cards (#FAF8F4) instead of a near-white.
 
 ### Fixed
+- **A deleted Gmail email no longer lingers in search.** A search can save Gmail's All Mail copy of an email, and deleting the email left that copy behind in CXMail. It now goes too, once Gmail confirms it's gone.
 - **Mail from your other addresses is signed for their own domain.** If Gmail sends one of your addresses through its own mail server, CXMail now does too. Before, that mail went out unsigned for the address's domain, so it could land in spam or be refused. If CXMail can't check with Gmail, it sends nothing and says so.
 - **Your writing voice is learned from your words only.** Replies written in CXMail quote the other person under "Name wrote on …", which the voice profile didn't recognise, so it studied their writing as yours. It now stops at that line. Short emails count too: anything under 500 characters used to be skipped, now the floor is 200. Rebuild a profile to pick this up.
 - **Verified Outlook mail is recognised.** Mail from some companies' Outlook carries a header with an underscore in its name, which made CXMail read the sender check as "unknown". Pictures stayed blocked and Agent Mode never started for those senders. The check now reads them.

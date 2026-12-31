@@ -7142,6 +7142,11 @@ impl CxMailMcp {
                 rusqlite::params![id, message_id, params.folder],
             )
             .map_err(|e| McpError::internal_error(format!("DB cleanup failed: {}", e), None))?;
+            // Gmail's other copies of it here, like the one in All Mail.
+            if let Some(message_id) = message_id.filter(|_| done) {
+                let conn = std::sync::Mutex::new(conn);
+                crate::email::body_fetch::shared().forget_copies(&conn, &account, &params.folder, &message_id).await;
+            }
         }
 
         notify(

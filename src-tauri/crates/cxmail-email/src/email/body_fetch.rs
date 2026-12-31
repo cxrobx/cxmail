@@ -29,8 +29,8 @@
 //!   the request is cancelled mid-command, the session is dropped (closed and
 //!   counted by `Held`'s `Drop`), never put back half-read.
 
-use super::{body_store, imap, parser, sync};
-use crate::{db, error::AppError};
+use super::{body_store, imap, moving, parser, sync};
+use crate::{db, error::AppError, LockExt};
 use async_imap::error::Error as ImapError;
 use std::collections::HashMap;
 use std::path::Path;
@@ -292,6 +292,44 @@ impl BodyFetcher {
         match run_in_slot(&mut slot, account, At { folder, uid: 0, expect: None }, op).await? {
             Out::Same(same) => Ok(same),
             _ => Err(AppError::Imap("The mailbox check returned nothing".into())),
+        }
+    }
+
+    /// [`moving::copies`] of an email that was just deleted from `folder`, dropped
+    /// when the server says they are gone too. The held-session form of what
+    /// `moving` does after its own deletes, by the same rules.
+    pub async fn forget_copies(
+        &'static self,
+        db: &StdMutex<rusqlite::Connection>,
+        account: &db::accounts::Account,
+        folder: &str,
+        message_id: &str,
+    ) {
+        // Looked at between requests, never by dropping one: that would leave its
+        // answer unread on the held session.
+        let started = Instant::now();
+        let ids = [message_id.to_string()];
+        let copies = match moving::copies(&db.safe_lock(), &account.id, folder, &ids) {
+            Ok(copies) => copies,
+            Err(e) => return log::warn!("copies of a deleted email were left: {e}"),
+        };
+        for (name, rows) in copies {
+            for (uid, row, _) in rows {
+                if started.elapsed() > moving::COPIES_TIMEOUT {
+                    return log::warn!("copies of a deleted email were left: the server took too long");
+                }
+                let left = async {
+                    if self.message_id_at(account, &name, uid).await?.is_none()
+                        && self.is_same_mailbox(db, account, &name).await?
+                    {
+                        moving::forget(db, &name, row)?;
+                    }
+                    Ok::<(), AppError>(())
+                };
+                if let Err(e) = left.await {
+                    log::warn!("a copy of a deleted email in {name} was left: {e}");
+                }
+            }
         }
     }
 
