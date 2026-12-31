@@ -1,6 +1,6 @@
 //! Local writing voice preferences. No status or rule operation calls a model.
 use crate::db::{
-    accounts, voice_pinned_rules as rules, voice_profiles, voice_profiles_recipient as profiles,
+    accounts, voice_edits, voice_pinned_rules as rules, voice_profiles, voice_profiles_recipient as profiles,
 };
 use crate::{error::AppError, AppState, LockExt};
 use rusqlite::Connection;
@@ -25,6 +25,8 @@ pub enum Change {
     },
     Exclude { enabled: bool },
     Reset,
+    /// Answer a pattern CXMail noticed. Kept ones become style suggestions.
+    Lesson { id: i64, keep: bool },
 }
 
 #[derive(Serialize)]
@@ -34,6 +36,12 @@ pub struct VoiceControls {
     exclusions: Vec<String>,
     sample_count: i64,
     model: Option<String>,
+    /// Patterns waiting for an answer. For the account, everyone's.
+    lessons: Vec<voice_edits::Lesson>,
+    /// Emails changed between first draft and sent, to look for patterns in.
+    changed_emails: i64,
+    /// Average rounds of changes: the latest ten emails, and the ten before.
+    rounds: Option<(f64, f64)>,
 }
 
 #[derive(Serialize)]
@@ -139,6 +147,31 @@ fn controls(
             }
             profiles::set_preference(conn, account, &recipient, enabled)?;
         }
+        Some(Change::Lesson { id, keep }) => {
+            let tx = conn.unchecked_transaction()?;
+            let lesson = voice_edits::list_lessons(&tx, account, "proposed")?
+                .into_iter()
+                .find(|l| l.id == id)
+                .ok_or_else(|| AppError::NotFound("This pattern was already answered.".into()))?;
+            if keep {
+                let scope = if lesson.recipient.is_empty() {
+                    rules::Scope::Account
+                } else {
+                    rules::Scope::Recipient
+                };
+                // `add` moves an entry with the same words between the two lists.
+                // Keeping a pattern must never soften a rule the user wrote.
+                let already = rules::list_effective(&tx, account, &lesson.recipient, rules::Kind::Rule)?
+                    .iter()
+                    .any(|r| r.rule.eq_ignore_ascii_case(&lesson.text));
+                if !already {
+                    has_room(&tx, account, scope, &lesson.recipient, rules::Kind::Suggestion)?;
+                    rules::add(&tx, account, scope, &lesson.recipient, rules::Kind::Suggestion, &lesson.text)?;
+                }
+            }
+            voice_edits::answer_lesson(&tx, id, keep)?;
+            tx.commit()?;
+        }
         Some(Change::Reset) => {
             let excluded = profiles::preference(conn, account, &recipient)?.0;
             profiles::set_preference(conn, account, &recipient, excluded)?;
@@ -166,7 +199,14 @@ fn controls(
         })
         .collect();
     let (sample_count, model) = profile.unwrap_or_default();
+    let lessons = voice_edits::list_lessons(conn, account, "proposed")?
+        .into_iter()
+        .filter(|l| recipient.is_empty() || l.recipient == recipient)
+        .collect();
     Ok(VoiceControls {
+        lessons,
+        changed_emails: voice_edits::count_changed_edits(conn, account)?,
+        rounds: voice_edits::rounds_trend(conn, account)?,
         rules,
         excluded: exclusions.contains(&recipient),
         exclusions,
@@ -269,5 +309,32 @@ mod tests {
             controls(&c, "a", "", None).unwrap().exclusions,
             ["sam@example.org"]
         );
+    }
+
+    #[test]
+    fn a_pattern_waits_for_an_answer_and_never_softens_a_rule() {
+        let c = Connection::open_in_memory().unwrap();
+        crate::db::schema::initialize(&c).unwrap();
+        c.execute("INSERT INTO accounts(id,email,provider,imap_host,smtp_host) VALUES('a','me@example.org','imap','example.org','example.org')",[]).unwrap();
+        let act = |change| controls(&c, "a", "", change);
+        act(Some(Change::Pin { text: "Close warmly.".into(), suggestion: false })).unwrap();
+        for (text, to) in [("Close warmly.", ""), ("Skip background.", ""), ("Lead with dates.", "sam@example.org")] {
+            assert!(voice_edits::propose_lesson(&c, "a", text, to, 4, 2).unwrap());
+        }
+        let before = act(None).unwrap();
+        assert_eq!((before.lessons.len(), before.rules.len()), (3, 1));
+        let id = |text: &str| before.lessons.iter().find(|l| l.text == text).unwrap().id;
+
+        act(Some(Change::Lesson { id: id("Close warmly."), keep: true })).unwrap();
+        act(Some(Change::Lesson { id: id("Skip background."), keep: false })).unwrap();
+        let after = act(Some(Change::Lesson { id: id("Lead with dates."), keep: true })).unwrap();
+        assert!(after.lessons.is_empty());
+        assert_eq!(after.rules.len(), 1);
+        assert!(!after.rules[0].suggestion);
+        let sam = controls(&c, "a", "sam@example.org", None).unwrap();
+        assert!(sam.rules.iter().any(|r| r.text == "Lead with dates." && r.suggestion));
+        // Answered once is answered for good.
+        assert!(act(Some(Change::Lesson { id: id("Skip background."), keep: true })).is_err());
+        assert!(!voice_edits::propose_lesson(&c, "a", "Skip background.", "", 9, 3).unwrap());
     }
 }

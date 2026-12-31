@@ -181,8 +181,16 @@ pub fn set_preference(
                 "DELETE FROM ai_draft_origins WHERE account_id=?1 AND recipient_email=?2",
                 params![account, recipient],
             )?;
+            for table in ["ai_draft_edits", "ai_draft_revisions"] {
+                tx.execute(
+                    &format!("DELETE FROM {table} WHERE account_id=?1 AND recipient_email=?2"),
+                    params![account, recipient],
+                )?;
+            }
+            // An unanswered lesson about this person was learned from their mail.
             tx.execute(
-                "DELETE FROM ai_draft_edits WHERE account_id=?1 AND recipient_email=?2",
+                "DELETE FROM voice_learning_insights
+                 WHERE account_id=?1 AND recipient_email=?2 AND status='proposed'",
                 params![account, recipient],
             )?;
         }
@@ -234,6 +242,7 @@ mod preference_tests {
                 Some("sam@example.org"),
             )
             .unwrap();
+            crate::db::voice_edits::fill_cleaned(&conn).unwrap();
         }
         use crate::db::voice_pinned_rules as rules;
         rules::add(
@@ -252,11 +261,11 @@ mod preference_tests {
         );
         assert!(get(&conn, "a", "sam@example.org").unwrap().is_none());
         assert_eq!(
-            crate::db::voice_edits::count_pending_edits(&conn, "a").unwrap(),
+            crate::db::voice_edits::count_changed_edits(&conn, "a").unwrap(),
             0
         );
         assert_eq!(
-            crate::db::voice_edits::count_pending_edits(&conn, "b").unwrap(),
+            crate::db::voice_edits::count_changed_edits(&conn, "b").unwrap(),
             1
         );
         assert!(get(&conn, "b", "sam@example.org").unwrap().is_some());

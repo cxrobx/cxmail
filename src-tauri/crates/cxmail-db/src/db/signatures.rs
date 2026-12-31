@@ -725,6 +725,70 @@ pub fn resolve(
     }
 }
 
+/// Fewest letters and digits a signature needs before it is matched in sent
+/// text. Below this ("Chris", "Thanks, Sam") it could be the closing the user
+/// typed, which is exactly what voice learning must keep.
+const MIN_SIGNATURE_CHARS: usize = 20;
+
+/// Letters and digits only, lower-cased. Sent copies lose the signature's line
+/// breaks and run its cells together, so spacing can't be part of the match.
+fn letters(text: &str) -> Vec<(usize, char)> {
+    text.char_indices()
+        .filter(|(_, c)| c.is_alphanumeric())
+        .flat_map(|(i, c)| c.to_lowercase().map(move |l| (i, l)))
+        .collect()
+}
+
+/// Every signature this account can add to a message, ready for
+/// [`cut_signature`].
+pub fn match_keys(conn: &Connection, account_id: &str) -> Vec<Vec<char>> {
+    let mut stmt = match conn.prepare(
+        "SELECT html FROM signatures WHERE account_id = ?1
+         UNION SELECT signature_html FROM identities
+         WHERE account_id = ?1 AND signature_html IS NOT NULL",
+    ) {
+        Ok(stmt) => stmt,
+        Err(_) => return Vec::new(),
+    };
+    let Ok(rows) = stmt.query_map(params![account_id], |row| row.get::<_, String>(0)) else {
+        return Vec::new();
+    };
+    let mut keys: Vec<Vec<char>> = rows
+        .flatten()
+        .map(|html| {
+            letters(&cxmail_core::mail::text::html_to_plain_text(&html))
+                .into_iter()
+                .map(|(_, c)| c)
+                .collect()
+        })
+        .filter(|key: &Vec<char>| key.len() >= MIN_SIGNATURE_CHARS)
+        .collect();
+    // Longest first, so a short preset can't cut a longer one in half.
+    keys.sort_by_key(|key| std::cmp::Reverse(key.len()));
+    keys
+}
+
+/// Cut `text` where one of the account's own signatures starts. What follows a
+/// signature is quoted history, so it goes too; a message that is only a
+/// signature leaves nothing. An edited or unknown signature
+/// matches nothing and the text is returned whole: leaving a signature in is a
+/// smaller mistake than deleting something the user wrote.
+pub fn cut_signature<'a>(text: &'a str, keys: &[Vec<char>]) -> &'a str {
+    if keys.is_empty() {
+        return text;
+    }
+    let body = letters(text);
+    for key in keys {
+        let found = body
+            .windows(key.len())
+            .position(|w| w.iter().map(|(_, c)| c).eq(key.iter()));
+        if let Some(at) = found {
+            return text[..body[at].0].trim_end();
+        }
+    }
+    text
+}
+
 /// Concise human/agent-readable summary for MCP `list_accounts`.
 ///
 /// Examples:
@@ -1036,6 +1100,44 @@ mod tests {
         assert_eq!(
             describe_for_account(&conn, "acct", &from),
             "new=Full, reply=Short, styled=none; other presets: Formal"
+        );
+    }
+
+    #[test]
+    fn cuts_only_the_accounts_own_signature() {
+        let conn = setup_db();
+        let account: String =
+            conn.query_row("SELECT id FROM accounts LIMIT 1", [], |r| r.get(0)).unwrap();
+        for (name, html) in [
+            ("Full", "<div>Fixture Co</div><b>Sam Fixture</b><br>+1 (555) 010-0199 | sam@outbox.example"),
+            ("Short", "Sam"),
+        ] {
+            conn.execute(
+                "INSERT INTO signatures (account_id, name, html) VALUES (?1, ?2, ?3)",
+                params![account, name, html],
+            )
+            .unwrap();
+        }
+        let keys = match_keys(&conn, &account);
+        // A sent copy runs the cells together and the quote straight on.
+        assert_eq!(
+            cut_signature(
+                "Hi Pat,\nWorks for me.\nThanks!\n Fixture CoSam Fixture +1 (555) 010-0199 | sam@outbox.examplePat wrote on 1/2/2026, 3:04 PM:Old text",
+                &keys
+            ),
+            "Hi Pat,\nWorks for me.\nThanks!"
+        );
+        // "Sam" alone is too short to be told apart from a typed closing, and an
+        // edited signature isn't ours to cut.
+        for kept in [
+            "See you then.\nThanks,\nSam",
+            "Works for me.\nFixture Co\nSam Fixture\n+1 (555) 010-0142",
+        ] {
+            assert_eq!(cut_signature(kept, &keys), kept);
+        }
+        assert_eq!(
+            cut_signature("Fixture Co Sam Fixture +1 (555) 010-0199 | sam@outbox.example", &keys),
+            ""
         );
     }
 }

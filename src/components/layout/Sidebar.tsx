@@ -232,18 +232,20 @@ export default function Sidebar() {
   const handleLearnFromEdits = useCallback(async (accountId: string) => {
     setLearningEditsId(accountId);
     setAccountContextMenu(null);
-    addToast({ message: "Analyzing your edits to learn preferences…", type: "info" });
+    addToast({ message: "Looking for patterns in your changes…", type: "info" });
     try {
       const result = await api.ai.learnFromEdits(accountId);
       const status = await api.ai.getInsightStatus(accountId);
       setInsightStatuses((prev) => ({ ...prev, [accountId]: status }));
       addToast({
-        message: `Found ${result.extracted} patterns, ${result.activated} activated`,
+        message: result.extracted
+          ? `Found ${result.extracted} to review in Settings → Writing voice`
+          : "Nothing repeats often enough yet",
         type: "success",
       });
     } catch (e: unknown) {
       const msg = e instanceof Error ? e.message : String(e);
-      addToast({ message: `Learning failed: ${msg}`, type: "error" });
+      addToast({ message: `Couldn't look for patterns: ${msg}`, type: "error" });
     } finally {
       setLearningEditsId(null);
     }
@@ -1032,7 +1034,7 @@ export default function Sidebar() {
               </>
             );
           })()}
-          {/* Learn from edits — only show when there's enough data */}
+          {/* Look for patterns in changed drafts — only when there's enough data */}
           {(() => {
             const id = accountContextMenu.accountId;
             const insight = insightStatuses[id];
@@ -1051,7 +1053,7 @@ export default function Sidebar() {
                     ) : (
                       <BookOpen className="h-3.5 w-3.5" />
                     )}
-                    Learn from edits ({insight.pending_edits})
+                    Look for patterns ({insight.pending_edits})
                   </span>
                   {insight.active_insights > 0 && (
                     <span className="pl-5 text-xs text-content-muted">

@@ -1,7 +1,7 @@
 use chrono::{DateTime, FixedOffset, Utc};
 use rusqlite::{Connection, Result};
 
-const CURRENT_VERSION: i32 = 85;
+const CURRENT_VERSION: i32 = 86;
 
 /// Initialize the database, creating tables if needed and running migrations.
 pub fn initialize(conn: &Connection) -> Result<()> {
@@ -312,6 +312,9 @@ pub fn initialize(conn: &Connection) -> Result<()> {
     }
     if version < 85 {
         migrate_v85_voice_suggestions(conn)?;
+    }
+    if version < 86 {
+        migrate_v86_voice_history(conn)?;
     }
     set_schema_version(conn, CURRENT_VERSION)?;
     // Every start, not just the migration: an older binary still running during
@@ -1063,6 +1066,53 @@ fn migrate_v85_voice_suggestions(conn: &Connection) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// v86: keep every draft version and what the user asked to change, and let a
+/// learned pattern wait for the user's answer. Additive and idempotent. The
+/// original `ai_draft` / `sent_body` pairs are never rewritten: the cleaned
+/// copies sit beside them and are filled by `voice_edits::fill_cleaned`, so an
+/// older binary can keep writing rows and a downgrade loses nothing.
+fn migrate_v86_voice_history(conn: &Connection) -> Result<()> {
+    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS ai_draft_revisions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            draft_id TEXT NOT NULL,
+            account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+            recipient_email TEXT NOT NULL,
+            n INTEGER NOT NULL,
+            ai_text TEXT NOT NULL,
+            user_request TEXT,
+            created_at TEXT NOT NULL DEFAULT (datetime('now')),
+            UNIQUE(draft_id, n)
+        );",
+    )?;
+    for (table, column, kind) in [
+        ("ai_draft_edits", "first_draft", "TEXT"),
+        ("ai_draft_edits", "sent_clean", "TEXT"),
+        ("ai_draft_edits", "requests", "TEXT"),
+        ("ai_draft_edits", "rounds", "INTEGER"),
+        ("ai_draft_edits", "changed", "INTEGER"),
+        ("voice_learning_insights", "status", "TEXT"),
+        ("voice_learning_insights", "recipient_email", "TEXT"),
+        ("voice_learning_insights", "contacts", "INTEGER"),
+    ] {
+        if table_has_column(&tx, table, "account_id")? && !table_has_column(&tx, table, column)? {
+            tx.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} {kind};"))?;
+        }
+    }
+    // A draft still waiting to be sent keeps its first version only when it was
+    // never revised. Otherwise the first version is already gone.
+    if table_has_column(&tx, "ai_draft_origins", "ai_text")? {
+        tx.execute_batch(
+            "INSERT OR IGNORE INTO ai_draft_revisions
+                (draft_id, account_id, recipient_email, n, ai_text, created_at)
+             SELECT draft_id, account_id, recipient_email, 1, ai_text, created_at
+             FROM ai_draft_origins WHERE revisions = 1;",
+        )?;
+    }
+    tx.commit()
 }
 
 /// v48: one-time repair of threads fragmented by missing `In-Reply-To`.
@@ -2984,7 +3034,7 @@ mod tests {
         initialize(&conn).unwrap();
         assert_eq!(get_schema_version(&conn).unwrap(), super::CURRENT_VERSION);
         super::super::voice_origins::record(
-            &conn, "draft", "a", "reader@inbox.example", "Subject", "new draft",
+            &conn, "draft", "a", "reader@inbox.example", "Subject", "new draft", None,
         ).unwrap();
         super::migrate_v69_voice_origins(&conn).unwrap();
         let legacy: (String, String, Option<String>) = conn.query_row(

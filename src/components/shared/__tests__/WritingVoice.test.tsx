@@ -20,7 +20,11 @@ vi.mock("@/lib/tauri", () => ({
         exclusions: [],
         rules: [],
         model: null,
+        lessons: [],
+        changed_emails: 0,
+        rounds: null,
       })),
+      learnFromEdits: vi.fn(async () => ({ extracted: 0, activated: 0 })),
       getRecipientProfile: vi.fn(),
       refreshRecipientProfile: vi.fn(async () => ({ status: "fresh" })),
       extractVoiceProfile: vi.fn(),
@@ -109,6 +113,9 @@ it("lists suggestions apart from rules and moves an entry between them", async (
     exclusions: [],
     rules: [rule, taste],
     model: null,
+    lessons: [{ id: 7, text: "Often closes warmly", recipient: "", emails: 6, contacts: 3 }],
+    changed_emails: 9,
+    rounds: [1.2, 2.4],
   });
   useAccountStore.setState({
     accounts: [{ id: "a", email: "a@example.org" }] as Account[],
@@ -134,4 +141,18 @@ it("lists suggestions apart from rules and moves an entry between them", async (
   fireEvent.click(within(suggestions).getByText("Add"));
   await saved({ kind: "pin", text: "Plain words", suggestion: true });
   expect(input.value).toBe("");
+
+  // A noticed pattern sits apart from both lists until it's answered, and
+  // looking for more is the only thing here that calls the provider.
+  expect(within(suggestions).queryByText("Often closes warmly")).toBeNull();
+  expect(screen.getByText("6 emails, 3 people")).toBeTruthy();
+  expect(screen.getByText(/1\.2 lately, 2\.4 before/)).toBeTruthy();
+  expect(api.ai.learnFromEdits).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByText("Keep as a suggestion"));
+  await saved({ kind: "lesson", id: 7, keep: true });
+  fireEvent.click(screen.getByText("Dismiss"));
+  await saved({ kind: "lesson", id: 7, keep: false });
+  fireEvent.click(screen.getByText("Look for patterns (9 emails)"));
+  expect(await screen.findByText("Nothing repeats often enough yet.")).toBeTruthy();
+  expect(api.ai.learnFromEdits).toHaveBeenCalledWith("a");
 });

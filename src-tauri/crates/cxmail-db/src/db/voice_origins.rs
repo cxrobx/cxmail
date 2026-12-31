@@ -6,6 +6,13 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::Deserialize;
 use std::sync::OnceLock;
 
+/// Longest change request kept with a draft version.
+const MAX_REQUEST_CHARS: usize = 500;
+
+/// Remember what the agent wrote. `ai_draft_origins` holds the latest version;
+/// `ai_draft_revisions` keeps all of them, because most changes are asked for
+/// in chat and reach the sent email through a new version. With only the last
+/// one, the draft always looked as if the user had changed nothing.
 pub fn record(
     conn: &Connection,
     draft_id: &str,
@@ -13,11 +20,13 @@ pub fn record(
     recipient_email: &str,
     subject: &str,
     ai_text: &str,
+    user_request: Option<&str>,
 ) -> Result<(), AppError> {
     if super::voice_profiles_recipient::preference(conn, account_id, recipient_email)?.0 {
         return Ok(());
     }
-    conn.execute(
+    let tx = conn.unchecked_transaction()?;
+    let saved = tx.execute(
         "INSERT INTO ai_draft_origins (draft_id, account_id, recipient_email, subject, ai_text)
          VALUES (?1, ?2, ?3, ?4, ?5)
          ON CONFLICT(draft_id) DO UPDATE SET
@@ -35,6 +44,22 @@ pub fn record(
             ai_text
         ],
     )?;
+    if saved > 0 {
+        let request = user_request
+            .map(str::trim)
+            .filter(|r| !r.is_empty())
+            .map(|r| r.chars().take(MAX_REQUEST_CHARS).collect::<String>());
+        // `n` is the draft's own version number, so a missing n = 1 says the
+        // first version was written before versions were kept.
+        tx.execute(
+            "INSERT OR IGNORE INTO ai_draft_revisions
+                (draft_id, account_id, recipient_email, n, ai_text, user_request)
+             SELECT draft_id, account_id, recipient_email, revisions, ai_text, ?2
+             FROM ai_draft_origins WHERE draft_id = ?1",
+            params![draft_id, request],
+        )?;
+    }
+    tx.commit()?;
     Ok(())
 }
 
@@ -79,7 +104,7 @@ fn normalized_subject(subject: &str) -> String {
     rest.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-fn trim_sent_text(text: &str) -> String {
+pub(super) fn trim_sent_text(text: &str) -> String {
     static QUOTE_HEADERS: OnceLock<Regex> = OnceLock::new();
     static FOLDED_GMAIL_HEADER: OnceLock<Regex> = OnceLock::new();
     let quote_header = QUOTE_HEADERS.get_or_init(|| {
@@ -135,6 +160,7 @@ pub fn reconcile(conn: &Connection) -> Result<ReconcileStats, AppError> {
         rows.collect::<rusqlite::Result<Vec<_>>>()?
     };
     let mut stats = ReconcileStats::default();
+    voice_edits::fill_cleaned(conn)?;
     for id in ids {
         let tx = conn.unchecked_transaction()?;
         let origin = tx
@@ -240,6 +266,9 @@ pub fn reconcile(conn: &Connection) -> Result<ReconcileStats, AppError> {
         tx.commit()?;
         stats.matched += 1;
     }
+    if stats.matched > 0 {
+        voice_edits::fill_cleaned(conn)?;
+    }
     Ok(stats)
 }
 
@@ -262,7 +291,7 @@ mod tests {
     }
 
     fn origin(conn: &Connection, id: &str, text: &str) {
-        record(conn, id, "a", RECIPIENT, "Re: Project  update", text).unwrap();
+        record(conn, id, "a", RECIPIENT, "Re: Project  update", text, None).unwrap();
     }
 
     fn message(conn: &Connection, uid: u32, recipient: &str, body: Option<&str>) {
@@ -350,6 +379,7 @@ mod tests {
             "NEXT@INBOX.EXAMPLE",
             "New subject",
             "  latest\n\n",
+            None,
         )
         .unwrap();
         let row = conn.query_row(
@@ -491,5 +521,82 @@ mod tests {
             }
         );
         assert!(edits(&conn).is_empty());
+    }
+
+    #[test]
+    fn keeps_the_first_draft_and_what_was_asked() {
+        let conn = setup();
+        conn.execute(
+            "INSERT INTO signatures (account_id, name, html)
+             VALUES ('a', 'Full', 'Sam Fixture<br>writer@outbox.example')",
+            [],
+        )
+        .unwrap();
+        origin(&conn, "d", "Hi, the long first draft with background.\n\nBest,");
+        for (text, request) in [
+            ("Hi, the short draft.\n\nBest,", "drop the background"),
+            ("Hi, the short draft.\n\nThanks!", "just say Thanks!"),
+        ] {
+            record(&conn, "d", "a", RECIPIENT, "Re: Project update", text, Some(request)).unwrap();
+        }
+        message(
+            &conn,
+            1,
+            RECIPIENT,
+            Some("Hi, the short draft.\nThanks!\nSam Fixturewriter@outbox.example"),
+        );
+        assert_eq!(reconcile(&conn).unwrap().matched, 1);
+        let edits = voice_edits::list_approved_edits(&conn, "a").unwrap();
+        assert_eq!(edits.len(), 1);
+        assert!(edits[0].first_draft.as_ref().unwrap().contains("background"));
+        assert_eq!(edits[0].requests, ["drop the background", "just say Thanks!"]);
+        assert_eq!(edits[0].sent, "Hi, the short draft.\nThanks!");
+        // Two versions asked for, none typed by hand: spacing and the signature
+        // are not changes.
+        let rounds: i64 = conn
+            .query_row("SELECT rounds FROM ai_draft_edits", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(rounds, 2);
+    }
+
+    /// A pair whose first version was never kept can't say what changed, and an
+    /// email sent as first written didn't change.
+    #[test]
+    fn unknown_first_drafts_and_unchanged_emails_teach_nothing() {
+        let conn = setup();
+        origin(&conn, "old", "Second version");
+        conn.execute("DELETE FROM ai_draft_revisions", []).unwrap();
+        conn.execute("UPDATE ai_draft_origins SET revisions = 2", []).unwrap();
+        message(&conn, 1, RECIPIENT, Some("Something else entirely"));
+        conn.execute(
+            "INSERT INTO ai_draft_edits (account_id, ai_draft, sent_body)
+             VALUES ('a', '- Same words', 'Same  words')",
+            [],
+        )
+        .unwrap();
+        assert_eq!(reconcile(&conn).unwrap().matched, 1);
+        assert_eq!(voice_edits::count_changed_edits(&conn, "a").unwrap(), 0);
+        let filled: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM ai_draft_edits WHERE sent_clean IS NOT NULL",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(filled, 2);
+
+        // What the user asked for still counts when the first version is gone.
+        conn.execute_batch(
+            "INSERT INTO ai_draft_revisions (draft_id, account_id, recipient_email, n, ai_text, user_request)
+             SELECT draft_id, account_id, recipient_email, 2, ai_text, 'cut the last line'
+             FROM ai_draft_origins WHERE draft_id = 'old';
+             UPDATE ai_draft_edits SET sent_clean = NULL;",
+        )
+        .unwrap();
+        voice_edits::fill_cleaned(&conn).unwrap();
+        let edits = voice_edits::list_approved_edits(&conn, "a").unwrap();
+        let known: Vec<_> = edits.iter().filter(|e| e.changed).collect();
+        assert_eq!(known.len(), 1);
+        assert_eq!((&known[0].first_draft, known[0].requests.len()), (&None, 1));
     }
 }

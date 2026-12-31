@@ -64,7 +64,7 @@ entry there, then add its one line here.
 - **#26** FTS5 by triggers: never `recursive_triggers`, `messages` stays INSERT OR IGNORE, never write `messages_fts` directly, keywords through `build_match_expr`.
 - **#30** `message_id` exists in three spellings — match `IN (variants)`, never `trim()` on the column; nothing fallible after the APPEND; don't touch `format_quoted_history`; check `EXPLAIN QUERY PLAN` uses the lookup's own key.
 - **#40** Subject-fallback threading requires a reply prefix; verify with the GROUP BY top-10 query on real data.
-- **#43** Pinned voice rules are separate from `profile_json` and have no FK to profiles.
+- **#43** Pinned voice rules are separate from `profile_json` and have no FK to profiles. Voice learning compares the *first* draft with what was sent; a pattern needs 3 emails on 3 days and the user's yes, and only ever becomes a suggestion.
 - **#50** Google has no "invitation sent" fact — `invite_notifications` records it after the 2xx; never label `sent` as "received"; cancellations need an explicit `notify`.
 - **#54** Hidden accounts: every aggregate embeds `visible_in_aggregates_sql`; don't pre-filter ids in the frontend (`[]`→`undefined` means all).
 - **#61** Thread members span folders: dedupe by rank (it orders, never filters); drafts counted separately (`thread_draft_count`).

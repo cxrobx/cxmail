@@ -225,7 +225,7 @@ pub async fn ai_get_insight_status(
     account_id: String,
 ) -> Result<InsightStatus, AppError> {
     let conn = state.db.safe_lock();
-    let pending_edits = db::voice_edits::count_pending_edits(&conn, &account_id)?;
+    let pending_edits = db::voice_edits::count_changed_edits(&conn, &account_id)?;
     let all = db::voice_edits::list_all_insights(&conn, &account_id)?;
     let active = all.iter().filter(|i| i.is_active).count() as i64;
     Ok(InsightStatus {
@@ -235,62 +235,64 @@ pub async fn ai_get_insight_status(
     })
 }
 
+/// Look for what the user keeps changing between first draft and sent email.
+/// Whatever turns up is a proposal: it reaches no draft until they keep it.
 #[tauri::command]
 pub async fn ai_learn_from_edits(
     state: State<'_, AppState>,
     account_id: String,
 ) -> Result<LearnResult, AppError> {
-    let (edits, revision) = {
+    use db::voice_pinned_rules::Kind;
+    let (edits, answered, revision) = {
         let conn = state.db.safe_lock();
-        (db::voice_edits::list_recent_edits(&conn, &account_id, 50)?,
-         db::voice_profiles_recipient::revision(&conn,&account_id)?)
+        db::voice_origins::reconcile(&conn)?;
+        let mut answered = Vec::new();
+        for status in ["kept", "dismissed"] {
+            answered.extend(
+                db::voice_edits::list_lessons(&conn, &account_id, status)?.into_iter().map(|l| l.text),
+            );
+        }
+        // What the user already told CXMail in their own words needs no proposal.
+        for kind in [Kind::Rule, Kind::Suggestion] {
+            answered.extend(
+                db::voice_pinned_rules::list_account_scoped(&conn, &account_id, kind)?
+                    .into_iter()
+                    .map(|r| r.rule),
+            );
+        }
+        (
+            db::voice_edits::list_approved_edits(&conn, &account_id)?,
+            answered,
+            db::voice_profiles_recipient::revision(&conn, &account_id)?,
+        )
     };
-    if edits.len() < 3 {
+    let needed = email::voice::PATTERN_MIN_EMAILS;
+    let changed = edits.iter().filter(|e| e.changed).count();
+    if changed < needed {
         return Err(AppError::AiService(format!(
-            "Need at least 3 edited drafts to learn from. Found {}.",
-            edits.len()
+            "A pattern needs at least {needed} emails you changed before sending. Found {changed}."
         )));
     }
 
     let client = get_client()?;
-    let insights = email::voice::extract_learning_insights(&client, &edits).await?;
+    let patterns = email::voice::find_patterns(&client, &edits, &answered).await?;
 
-    let (extracted, activated) = {
-        let conn = state.db.safe_lock();
-        ensure_current(&conn, &account_id, revision)?;
-        let mut extracted = 0i64;
-        let mut activated = 0i64;
-        for ins in &insights {
-            if ins.source_edit_count < 2 || ins.source_edit_count > edits.len() as i64 {
-                continue;
-            }
-            let dedupe_key: String = ins
-                .prompt_addition
-                .chars()
-                .take(80)
-                .collect::<String>()
-                .to_lowercase();
-            let will_activate = ins.source_edit_count >= 5 && ins.confidence >= 0.8;
-            db::voice_edits::upsert_insight(
-                &conn,
-                &account_id,
-                &ins.insight,
-                &ins.prompt_addition,
-                ins.source_edit_count,
-                ins.confidence,
-                &dedupe_key,
-            )?;
+    let conn = state.db.safe_lock();
+    ensure_current(&conn, &account_id, revision)?;
+    let mut extracted = 0i64;
+    for p in &patterns {
+        if db::voice_edits::propose_lesson(
+            &conn,
+            &account_id,
+            &p.text,
+            &p.recipient,
+            p.emails as i64,
+            p.contacts as i64,
+        )? {
             extracted += 1;
-            if will_activate {
-                activated += 1;
-            }
         }
-        (extracted, activated)
-    };
-    Ok(LearnResult {
-        extracted,
-        activated,
-    })
+    }
+    Ok(LearnResult { extracted, activated: 0 })
 }
 
 #[tauri::command]

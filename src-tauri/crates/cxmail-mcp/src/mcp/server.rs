@@ -311,6 +311,10 @@ pub struct EditDraftParams {
         description = "Optional absolute file paths to attach. Each file is read from disk and embedded in the draft (replacing any attachments on the prior draft). Per-file 25 MB cap. Paths must be absolute and stay inside your home directory."
     )]
     pub attachments: Option<Vec<String>>,
+    #[schemars(
+        description = "What the USER asked you to change in this version, close to their own words (\"don't mention the January call\", \"make it friendlier\"). It is kept on this Mac with the draft's versions, so later first drafts can need fewer rounds. Omit it when the change is your own correction. Never quote an email here."
+    )]
+    pub user_request: Option<String>,
 }
 
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
@@ -3278,6 +3282,7 @@ fn record_draft_origin(
     subject: &str,
     body: &str,
     is_html: Option<bool>,
+    user_request: Option<&str>,
 ) {
     let Some(recipient) = to.first() else {
         return;
@@ -3289,7 +3294,7 @@ fn record_draft_origin(
     } else {
         body
     };
-    if let Err(e) = db::voice_origins::record(conn, draft_id, account_id, recipient, subject, text) {
+    if let Err(e) = db::voice_origins::record(conn, draft_id, account_id, recipient, subject, text, user_request) {
         log::warn!("MCP draft origin: capture failed for {}: {}", draft_id, e);
     }
 }
@@ -5439,6 +5444,7 @@ impl CxMailMcp {
                 &email.subject,
                 &body,
                 params.is_html,
+                None,
             );
         }
 
@@ -6024,6 +6030,7 @@ impl CxMailMcp {
                 &params.subject,
                 &body,
                 params.is_html,
+                params.user_request.as_deref(),
             );
         }
 

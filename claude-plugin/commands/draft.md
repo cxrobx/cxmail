@@ -22,7 +22,7 @@ If the user asks for a change to a draft you already created — a reworded line
 
 1. Re-read the draft **as it stands now**: `mcp__cxmail__preview_email_html` for designed HTML, `mcp__cxmail__read_email` for ordinary prose. Do this even when you remember what you wrote — the user may have edited it in the compose window in the meantime, and rebuilding from your own last body throws their edits away without a trace.
 2. Apply the requested change to *that* text.
-3. Call `mcp__cxmail__edit_draft` with the draft's current UID.
+3. Call `mcp__cxmail__edit_draft` with the draft's current UID. Pass `user_request` with what the user asked for, in their words. CXMail compares first drafts with what was sent to spot changes that keep coming up; one request on its own never becomes a habit.
 4. Note the **new** UID from the result line (`Draft UID N replaced with UID M`) — it changes on every edit.
 
 **If the UID is not found**, it went stale: `edit_draft` deletes and re-appends, and the user saving in compose does the same. Recover with `mcp__cxmail__search_emails` on the subject, take the newest Drafts UID, and confirm it with `preview_email_html` — a stale local search row fails that fetch, which is how you tell a live draft from an expunged one.

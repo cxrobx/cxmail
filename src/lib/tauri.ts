@@ -214,13 +214,20 @@ export interface VoiceControls {
   exclusions:string[];
   sample_count:number;
   model:string | null;
+  /** Patterns CXMail noticed, waiting for an answer. Everyone's, for the account. */
+  lessons: {id:number; text:string; recipient:string; emails:number; contacts:number}[];
+  /** Emails you changed between first draft and sent. */
+  changed_emails:number;
+  /** Average rounds of changes: latest ten emails, and the ten before. */
+  rounds:[number, number] | null;
 }
 export type VoiceChange =
   | { kind: "pin"; text:string; suggestion:boolean }
   | { kind: "unpin"; id:number }
   | { kind: "move"; id:number; suggestion:boolean }
   | { kind: "exclude"; enabled:boolean }
-  | { kind: "reset" };
+  | { kind: "reset" }
+  | { kind: "lesson"; id:number; keep:boolean };
 
 export type AIProvider = "openai" | "anthropic" | "compatible";
 

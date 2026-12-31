@@ -125,7 +125,9 @@ export function VoiceScope({
   }, [accountId, recipient]);
 
   /** True once the change is saved. */
-  const change = async (op: VoiceChange | { kind: "build" }) => {
+  const change = async (
+    op: VoiceChange | { kind: "build" } | { kind: "learn" },
+  ) => {
     if (busy) return false;
     setBusy(true);
     setError("");
@@ -151,10 +153,18 @@ export function VoiceScope({
         }
         setMessage("Profile updated.");
       }
+      if (op.kind === "learn") {
+        const { extracted } = await api.ai.learnFromEdits(accountId);
+        setMessage(
+          extracted
+            ? `Found ${extracted} ${extracted === 1 ? "pattern" : "patterns"}.`
+            : "Nothing repeats often enough yet.",
+        );
+      }
       const data = await api.ai.writingVoice(
         accountId,
         recipient,
-        op.kind === "build" ? undefined : op,
+        op.kind === "build" || op.kind === "learn" ? undefined : op,
       );
       setControls(data);
       return true;
@@ -194,6 +204,15 @@ export function VoiceScope({
               />
             ))}
           </div>
+          {!controls.excluded && (
+            <Lessons
+              controls={controls}
+              recipient={recipient}
+              provider={provider}
+              busy={busy}
+              change={change}
+            />
+          )}
           {!controls.excluded && (
             <p>
               {provider
@@ -289,6 +308,81 @@ export function VoiceScope({
         </p>
       )}
       {(busy || message) && <p role="status">{busy ? "Updating…" : message}</p>}
+    </div>
+  );
+}
+
+/** What CXMail noticed in the changes between a first draft and the email that
+ * was sent. A pattern does nothing until it's kept, and then it's a suggestion. */
+function Lessons({
+  controls,
+  recipient,
+  provider,
+  busy,
+  change,
+}: {
+  controls: VoiceControls;
+  recipient: string;
+  provider: string;
+  busy: boolean;
+  change: (op: VoiceChange | { kind: "learn" }) => Promise<boolean>;
+}) {
+  const { lessons, changed_emails, rounds } = controls;
+  if (!lessons.length && (recipient || !changed_emails)) return null;
+  return (
+    <div className="border-b border-border-subtle pb-2">
+      <div className="font-medium text-content">Patterns in your changes</div>
+      <p className="mb-1 text-content-muted">
+        From first draft to what you sent. Seen in at least three emails on
+        different days. Nothing is used until you keep it.
+      </p>
+      {lessons.map((l) => (
+        <div key={l.id} className="py-1">
+          <p className="whitespace-pre-wrap">{l.text}</p>
+          <p className="text-[11px] text-content-muted">
+            {l.emails} emails,{" "}
+            {l.recipient ? `only to ${l.recipient}` : `${l.contacts} people`}
+          </p>
+          <div className="-ml-1.5 flex flex-wrap">
+            {[true, false].map((keep) => (
+              <button
+                type="button"
+                key={String(keep)}
+                disabled={busy}
+                className={action}
+                onClick={() => change({ kind: "lesson", id: l.id, keep })}
+              >
+                {keep ? "Keep as a suggestion" : "Dismiss"}
+              </button>
+            ))}
+          </div>
+        </div>
+      ))}
+      {!recipient && (
+        <>
+          {rounds && (
+            <p>
+              Rounds of changes per email: {rounds[0].toFixed(1)} lately,{" "}
+              {rounds[1].toFixed(1)} before.
+            </p>
+          )}
+          {provider && changed_emails >= 3 && (
+            <>
+              <p>
+                {`Looking shares up to 40 changed emails, with what you asked for, with ${provider}.`}
+              </p>
+              <button
+                type="button"
+                className={`${action} -ml-1.5`}
+                disabled={busy}
+                onClick={() => change({ kind: "learn" })}
+              >
+                {`Look for patterns (${changed_emails} emails)`}
+              </button>
+            </>
+          )}
+        </>
+      )}
     </div>
   );
 }
