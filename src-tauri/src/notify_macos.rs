@@ -273,7 +273,6 @@ pub fn show_notification(account_id: &str, folder: &str, uid: u32, title: &str, 
         let _: () = msg_send![&*user_info, setObject: &*val_uid, forKey: &*key_uid];
         let _: () = msg_send![&*content, setUserInfo: &*user_info];
 
-        // Sound
         let default_sound: Retained<AnyObject> =
             msg_send![class!(UNNotificationSound), defaultSound];
         let _: () = msg_send![&*content, setSound: &*default_sound];

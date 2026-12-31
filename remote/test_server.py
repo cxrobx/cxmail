@@ -913,7 +913,7 @@ echo '{"found":true,"timed_out":false,"checked":1,"total":2,"unreachable":[]}'
             self.assertEqual(self.j("/api/search?q=budget")["results"],[])
             self.assertEqual(len(self.j("/api/search?q=budget&account=a2")["results"]),1)
 
-    # auth --------------------------------------------------------------
+    # auth
     def test_no_login_is_refused(self):
         for path in ("/", "/api/accounts", "/api/messages", "/api/search?q=budget"):
             self.assertEqual(self.req(path, login=None)[0], 403, path)
@@ -930,7 +930,7 @@ echo '{"found":true,"timed_out":false,"checked":1,"total":2,"unreachable":[]}'
         self.assertEqual(self.req("/api/action", body, headers={"Content-Type": "text/plain"})[0], 400)
         self.assertEqual(self.req("/api/action", body, login=None)[0], 403)
 
-    # reads ---------------------------------------------------------------
+    # reads
     def test_primary_inbox_excludes_hidden_and_other_categories(self):
         rows = self.j("/api/messages?view=primary")
         self.assertEqual([(r["account"], r["uid"]) for r in rows], [("a1", 10)])
@@ -1255,7 +1255,7 @@ echo '{"found":true,"timed_out":false,"checked":1,"total":2,"unreachable":[]}'
             with self.assertRaises(sqlite3.Error):
                 c.execute("DELETE FROM messages")
 
-    # writes go through the MCP ---------------------------------------------
+    # writes go through the MCP
     def test_actions_map_to_mcp_tools(self):
         self.calls.clear()
         base = {"account": "a1", "folder": "INBOX", "uid": 10}
@@ -1293,7 +1293,7 @@ echo '{"found":true,"timed_out":false,"checked":1,"total":2,"unreachable":[]}'
         self.assertEqual(code, 502)
         self.assertEqual(len(self.j("/api/messages?view=primary")), 1)
 
-    # sending -----------------------------------------------------------------
+    # sending
     def test_drafts_tab_lists_drafts_only(self):
         rows = self.j("/api/drafts")
         self.assertEqual([(r["folder"], r["uid"], r["draft"]) for r in rows], [("[Gmail]/Drafts", 3, True)])
@@ -1644,7 +1644,7 @@ echo '{"found":true,"timed_out":false,"checked":1,"total":2,"unreachable":[]}'
     def test_body_needs_the_reviewed_digest(self):
         self.assertEqual(self.req("/api/draft-body?account=a1&folder=x&uid=3&digest=nope")[0], 404)
 
-    # chat + T3 -------------------------------------------------------------------
+    # chat + T3
     def test_chat_round_trip(self):
         cid = self.j("/api/chat/start", body={"account": "a1", "folder": "INBOX", "uid": 10})["chat"]
         r = self.j("/api/chat/events?chat=%d&after=0" % cid)

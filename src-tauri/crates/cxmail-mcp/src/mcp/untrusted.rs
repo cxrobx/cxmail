@@ -204,7 +204,7 @@ pub fn wrap_result(tool: &str, mut result: CallToolResult) -> CallToolResult {
     result
 }
 
-// ─── Filesystem limits ─────────────────────────────────────────────────────
+// Filesystem limits
 
 /// Lexically normalize `.`/`..` without touching the filesystem.
 fn normalize(p: &Path) -> PathBuf {

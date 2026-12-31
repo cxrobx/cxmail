@@ -804,10 +804,8 @@ export default function AppLayout() {
         <ChatPanel />
       </div>
 
-      {/* Status bar */}
       <StatusBar />
 
-      {/* Command palette */}
       <CommandPalette open={commandPaletteOpen} onClose={() => setCommandPaletteOpen(false)} />
 
       {/* Keyboard shortcut cheatsheet */}
@@ -816,10 +814,8 @@ export default function AppLayout() {
       {/* Appearance settings */}
       <SettingsDialog />
 
-      {/* MCP approval modal */}
       <McpApprovalModal />
 
-      {/* Undo send toast */}
       <UndoSendToast />
       <Toast />
 

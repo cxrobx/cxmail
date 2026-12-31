@@ -82,7 +82,6 @@ function MessageSmartReplies({ accountId, folder, uid, onSelectReply }: SmartRep
     );
   }
 
-  // Error state
   if (error) {
     return (
       <div className="border-t border-border-subtle px-4 py-2">

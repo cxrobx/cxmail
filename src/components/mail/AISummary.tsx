@@ -81,7 +81,6 @@ function MessageAISummary({ accountId, folder, uid }: AISummaryProps) {
     );
   }
 
-  // Error state
   if (error) {
     return (
       <div className="border-t border-border-subtle bg-ai-surface px-4 py-2.5">

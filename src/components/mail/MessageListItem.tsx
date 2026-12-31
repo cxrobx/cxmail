@@ -343,7 +343,6 @@ export default function MessageListItem({ message, isSelected, isMultiSelected, 
         )}
       </div>
 
-      {/* Avatar */}
       {avatarUrl && !avatarError ? (
         <img
           src={avatarUrl}
@@ -358,7 +357,6 @@ export default function MessageListItem({ message, isSelected, isMultiSelected, 
         </div>
       )}
 
-      {/* Content */}
       <div className="min-w-0 flex-1">
         <div className="flex items-center justify-between">
           <span

@@ -1,6 +1,6 @@
 @import "tailwindcss";
 
-/* ─── Tailwind v4 theme tokens ────────────────────────────── */
+/* Tailwind v4 theme tokens */
 /*
    Three background tokens are ALPHA-AWARE and four deliberately are not.
    `base`, `sidebar` and `surface` are *panes*: they tile the window and carry
@@ -42,17 +42,14 @@
   --color-elevated: rgb(var(--bg-elevated));
   --color-input: rgb(var(--bg-input));
 
-  /* Borders */
   --color-border: rgb(var(--border-default));
   --color-border-subtle: rgb(var(--border-subtle));
 
-  /* Text */
   --color-content: rgb(var(--text-primary));
   --color-content-secondary: rgb(var(--text-secondary));
   --color-content-muted: rgb(var(--text-muted));
   --color-content-faint: rgb(var(--text-faint));
 
-  /* Accent */
   --color-accent: rgb(var(--accent));
   --color-accent-hover: rgb(var(--accent-hover));
 
@@ -61,22 +58,18 @@
   --color-error: rgb(var(--error));
   --color-warning: rgb(var(--warning));
 
-  /* AI */
   --color-ai: rgb(var(--ai-accent));
   --color-ai-surface: rgb(var(--ai-bg));
 
-  /* Overlay */
   --color-overlay: rgb(0 0 0 / 0.5);
 
-  /* Shadows */
   --shadow-macos: 0 2px 8px rgb(var(--shadow-color) / 0.3), 0 1px 3px rgb(var(--shadow-color) / 0.2);
   --shadow-macos-lg: 0 8px 32px rgb(var(--shadow-color) / 0.4), 0 2px 8px rgb(var(--shadow-color) / 0.3);
 
-  /* Font */
   --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Helvetica Neue", Helvetica, Arial, sans-serif;
 }
 
-/* ─── Theme variables ──────────────────────────────────────── */
+/* Theme variables */
 [data-theme="dark"] {
   --bg-primary: 28 26 23;
   --bg-sidebar: 35 32 28;
@@ -211,7 +204,7 @@
   outline-offset: 2px;
 }
 
-/* ─── Density modes ────────────────────────────────────────── */
+/* Density modes */
 [data-density="comfortable"] {
   --row-padding-y: 12px;
   --row-padding-x: 16px;
@@ -239,7 +232,6 @@
   --avatar-size: 0px;
 }
 
-/* Message list items */
 .message-list-item {
   padding: var(--row-padding-y) var(--row-padding-x) !important;
   font-size: var(--font-size-list);
@@ -278,7 +270,6 @@
   display: none;
 }
 
-/* Sidebar items */
 .sidebar-item {
   padding-top: var(--sidebar-item-py) !important;
   padding-bottom: var(--sidebar-item-py) !important;
@@ -292,7 +283,7 @@
   font-size: 13px;
 }
 
-/* ─── Tooltip speech bubble arrow ─────────────────────────── */
+/* Tooltip speech bubble arrow */
 .tooltip-bubble {
   position: relative;
   /* padding-bottom creates a hoverable bridge to the trigger (margin doesn't receive pointer events) */
@@ -312,7 +303,7 @@
   filter: drop-shadow(0 1px 0 rgb(var(--border-subtle)));
 }
 
-/* ─── Base styles ──────────────────────────────────────────── */
+/* Base styles */
 * {
   box-sizing: border-box;
 }
@@ -334,13 +325,12 @@ body {
   color: inherit;
 }
 
-/* ─── Scrollbars ───────────────────────────────────────────── */
 ::-webkit-scrollbar { width: 6px; height: 6px; }
 ::-webkit-scrollbar-track { background: transparent; }
 ::-webkit-scrollbar-thumb { background: rgb(var(--border-default) / 0.5); border-radius: 3px; }
 ::-webkit-scrollbar-thumb:hover { background: rgb(var(--border-default)); }
 
-/* ─── TipTap editor ───────────────────────────────────────── */
+/* TipTap editor */
 .tiptap {
   color: rgb(var(--text-primary));
   font-family: Arial, Helvetica, sans-serif;

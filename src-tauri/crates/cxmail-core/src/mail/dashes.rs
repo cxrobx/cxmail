@@ -350,9 +350,7 @@ fn context_window(s: &str, at: usize, radius: usize) -> String {
     )
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
 // Voice-profile prose
-// ─────────────────────────────────────────────────────────────────────────────
 
 fn dash_word_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
@@ -530,7 +528,7 @@ mod tests {
         normalize_dashes(s).text
     }
 
-    // ── replacement policy ────────────────────────────────────────────────
+    // replacement policy
 
     #[test]
     fn a_spaced_em_dash_becomes_a_comma() {
@@ -600,7 +598,7 @@ mod tests {
         assert_eq!(fix("above\n————————\nbelow"), "above\n\nbelow");
     }
 
-    // ── what it must not touch ────────────────────────────────────────────
+    // what it must not touch
 
     #[test]
     fn tag_interiors_survive_byte_for_byte() {
@@ -639,7 +637,7 @@ mod tests {
         assert_eq!(fix("Hello – world"), "Hello, world");
     }
 
-    // ── entity spellings ──────────────────────────────────────────────────
+    // entity spellings
 
     #[test]
     fn html_entity_spellings_are_rewritten_too() {
@@ -660,7 +658,7 @@ mod tests {
         );
     }
 
-    // ── safety properties ─────────────────────────────────────────────────
+    // safety properties
 
     #[test]
     fn it_is_idempotent() {

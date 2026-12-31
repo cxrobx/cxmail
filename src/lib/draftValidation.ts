@@ -72,7 +72,7 @@ export interface DraftSnapshot {
   inReplyTo: string | null;
 }
 
-/* ── Address checks ─────────────────────────────────────────── */
+/* Address checks */
 
 /**
  * Deliberately permissive. This is a typo net, not an RFC 5322 parser — the
@@ -86,7 +86,7 @@ export function isPlausibleAddress(email: string): boolean {
   return ADDRESS_RE.test(email.trim());
 }
 
-/* ── Placeholder checks ─────────────────────────────────────── */
+/* Placeholder checks */
 
 /**
  * Unfilled template slots. `[Name]`, `{{company}}`, `<INSERT DATE>` and the
@@ -155,7 +155,7 @@ export function findPlaceholders(text: string): string[] {
   return hits;
 }
 
-/* ── Link checks ────────────────────────────────────────────── */
+/* Link checks */
 
 const DEAD_HREFS = new Set(["", "#", "about:blank", "http://", "https://"]);
 
@@ -190,7 +190,7 @@ export function findDeadLinks(html: string): DeadLink[] {
   return out;
 }
 
-/* ── Greeting checks ────────────────────────────────────────── */
+/* Greeting checks */
 
 const GREETING_RE =
   /^(\s*)(hi|hey|hello|dear|good\s+(?:morning|afternoon|evening))\b([ \t]*)([^\n,!]{0,60})/i;
@@ -305,7 +305,7 @@ export function greetingMatchesRecipient(
   return greetTokens.some((t) => recipientTokens.has(t));
 }
 
-/* ── Reply-prefix check ─────────────────────────────────────── */
+/* Reply-prefix check */
 
 const REPLY_PREFIX_RE = /^\s*(re|aw|antw|sv|vs|odp|res)\s*(\[\d+\])?\s*:/i;
 
@@ -313,7 +313,7 @@ export function hasReplyPrefix(subject: string): boolean {
   return REPLY_PREFIX_RE.test(subject);
 }
 
-/* ── Attachment mention ─────────────────────────────────────── */
+/* Attachment mention */
 
 /**
  * Kept byte-identical to `utils.detectAttachmentMention`, which drives the
@@ -343,7 +343,7 @@ export function attachmentMentionSentence(bodyText: string): string | null {
   return bodyText.slice(start, end).trim() || m[0];
 }
 
-/* ── The check runner ───────────────────────────────────────── */
+/* The check runner */
 
 /**
  * Every deterministic finding for a draft, ordered by severity then by
@@ -406,7 +406,6 @@ export function validateDraft(draft: DraftSnapshot): Finding[] {
     });
   }
 
-  /* Subject */
   if (!draft.subject.trim()) {
     findings.push({
       id: "empty-subject",
@@ -437,7 +436,6 @@ export function validateDraft(draft: DraftSnapshot): Finding[] {
     });
   }
 
-  /* Body */
   if (!body) {
     findings.push({
       id: "empty-body",
@@ -539,7 +537,7 @@ export function sortFindings(findings: Finding[]): Finding[] {
   });
 }
 
-/* ── The AI wave ────────────────────────────────────────────── */
+/* The AI wave */
 
 const CATEGORY_SHORT: Record<AiDraftFinding["category"], string> = {
   pinned_rule: "Pinned rule",

@@ -152,7 +152,6 @@ fn change(
     Ok(())
 }
 
-/// Store a credential.
 pub fn store_credential(account_key: &str, value: &str) -> Result<(), AppError> {
     change(&mut STORE.safe_lock(), &credential_path(), |data| {
         data.insert(account_key.to_string(), value.to_string());

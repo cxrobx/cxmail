@@ -5,7 +5,7 @@ use crate::LockExt;
 use std::path::PathBuf;
 use tauri::State;
 
-// ─── Thunderbird Import ───────────────────────────────────────────────
+// Thunderbird Import
 
 #[tauri::command]
 pub async fn import_mbox(
@@ -18,7 +18,7 @@ pub async fn import_mbox(
     import::import_mbox(&conn, &account_id, &folder_name, &PathBuf::from(mbox_path))
 }
 
-// ─── Spam Filter ──────────────────────────────────────────────────────
+// Spam Filter
 
 #[tauri::command]
 pub async fn spam_classify(

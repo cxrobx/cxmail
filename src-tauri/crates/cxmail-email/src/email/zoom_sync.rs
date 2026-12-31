@@ -226,7 +226,7 @@ pub fn apply_outcome<'a>(desired: &'a Desired, pushed_ok: bool) -> Option<&'a De
     pushed_ok.then_some(desired)
 }
 
-// ─── The description block ─────────────────────────────────────────────
+// The description block
 
 /// Fence markers. Fenced rather than pattern-matched so the block can be found,
 /// replaced and removed exactly, and so a description that merely *mentions* a
@@ -335,7 +335,7 @@ pub fn validate_attachable(event: &GcalEventRow) -> Result<(), AppError> {
     Ok(())
 }
 
-// ─── Async: create ─────────────────────────────────────────────────────
+// Async: create
 
 /// A Zoom meeting created for an event that does not exist in Google yet.
 pub struct ZoomAttachment {
@@ -490,7 +490,7 @@ pub async fn unwind_after_failed_insert(
     }
 }
 
-// ─── Async: reconcile ──────────────────────────────────────────────────
+// Async: reconcile
 
 /// Reconcile the one event a local command just touched.
 ///

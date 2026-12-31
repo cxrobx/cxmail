@@ -122,7 +122,7 @@ OUTPUT_SCHEMA = {
 }
 
 
-# ─── Config validation (identical to cxmail-core agent_mode.rs) ──────────
+# Config validation (identical to cxmail-core agent_mode.rs)
 
 def _ascii_lower(value):
     return ''.join(ch.lower() if 'A' <= ch <= 'Z' else ch for ch in value)
@@ -551,7 +551,7 @@ class AgentMode:
             self._migrate(c)
         os.chmod(self.db_path, 0o600)
 
-    # ─── storage ─────────────────────────────────────────────────────────
+    # storage
 
     @staticmethod
     def _add_columns(c, table, columns):
@@ -691,8 +691,6 @@ class AgentMode:
         finally:
             c.close()
 
-    # ─── config ──────────────────────────────────────────────────────────
-
     def read_config(self):
         try:
             with open(self.config_path, encoding='utf-8') as f:
@@ -777,7 +775,7 @@ class AgentMode:
         self.write_config(mutate)
         return self.status_snapshot()
 
-    # ─── read-only views ─────────────────────────────────────────────────
+    # read-only views
 
     def _touch_heartbeat(self):
         try:
@@ -867,7 +865,7 @@ class AgentMode:
             run['draft_id'] = None
         return {'run': run, 'thread_mode': override or 'default'}
 
-    # ─── mailbox reads (read-only cxmail.db) ─────────────────────────────
+    # mailbox reads (read-only cxmail.db)
 
     def _has_table(self, m, name):
         return m.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)).fetchone() is not None
@@ -1092,7 +1090,7 @@ class AgentMode:
             return 'no longer eligible'
         return None
 
-    # ─── suppression of the initial push ─────────────────────────────────
+    # suppression of the initial push
 
     @staticmethod
     def _claim_matches(claim, binding):
@@ -1183,7 +1181,7 @@ class AgentMode:
         active = c.execute("SELECT count(*) FROM runs WHERE status IN ('queued','running')").fetchone()[0]
         return daily >= cfg['max_daily_runs'] or active >= cfg['max_concurrent']
 
-    # ─── tick: scan, verify, admit ───────────────────────────────────────
+    # tick: scan, verify, admit
 
     def tick(self, dispatch=True):
         """Scan new mail, verify candidates, and admit eligible runs."""
@@ -1514,7 +1512,7 @@ class AgentMode:
             c.execute('UPDATE runs SET interrupt_pending=? WHERE id=?', (0 if confirmed else 1, run_id))
         return confirmed
 
-    # ─── execution ───────────────────────────────────────────────────────
+    # execution
 
     def _dispatch_run(self, run_id):
         t = threading.Thread(target=self.execute_run, args=(run_id,), daemon=True)
@@ -2008,7 +2006,7 @@ class AgentMode:
                 updated = dict(c.execute('SELECT * FROM runs WHERE id=?', (run_id,)).fetchone())
         return updated
 
-    # ─── outcome push outbox ─────────────────────────────────────────────
+    # outcome push outbox
 
     def _deliver_outcomes(self):
         now = time.time()
@@ -2081,7 +2079,7 @@ class AgentMode:
         if n and run.get('release_pending'):
             self._release_devices(run)
 
-    # ─── T3 reconciliation ───────────────────────────────────────────────
+    # T3 reconciliation
 
     def _reconcile_t3(self):
         """Pending interrupts (exact thread and run only) and leftover
@@ -2106,7 +2104,7 @@ class AgentMode:
             except Exception:
                 sys.stderr.write('CXMail Agent Mode: credential cleanup unavailable\n')
 
-    # ─── service ─────────────────────────────────────────────────────────
+    # service
 
     def recover_interrupted_runs(self):
         """Production worker only: a restart fails every live run.

@@ -24,7 +24,7 @@ pub struct NewMailInfo {
     pub subject: Option<String>,
 }
 
-// ─── Which categories notify ───────────────────────────────────────────
+// Which categories notify
 //
 // A file in app data, like the menu bar preference: the backend reads it at
 // arrival time with no window open. Missing or unreadable → Primary only.

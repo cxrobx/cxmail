@@ -14,7 +14,7 @@ import type {
   WordsCheck,
 } from "@/types/campaigns";
 
-// ── Words and dates ───────────────────────────────────────────────────────────
+// Words and dates
 
 export const capital = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
 const count = (n: number, one: string, many = `${one}s`) => `${n.toLocaleString()} ${n === 1 ? one : many}`;
@@ -179,7 +179,7 @@ export function actorText(actor: string): string {
   }
 }
 
-// ── The email check ───────────────────────────────────────────────────────────
+// The email check
 
 /** "The subject is too long; it asks for two things" */
 export const why = (reasons: string[]) => capital(reasons.join("; "));
@@ -217,7 +217,7 @@ export function checkCounts(c: EmailCheck): string {
     .join(" · ");
 }
 
-// ── Where a campaign stands ───────────────────────────────────────────────────
+// Where a campaign stands
 
 export const isFinished = (c: Pick<CampaignSummary, "status">) => c.status === "completed" || c.status === "stopped";
 export const isActive = (c: Pick<CampaignSummary, "status">) => c.status === "approved" || c.status === "sending";
@@ -299,7 +299,7 @@ export function listLine(c: CampaignSummary, now = new Date()): string {
   return `${capital(amount(c, t.pending))}, ${day && day > now ? longDay(day) : "ready to go"}`;
 }
 
-// ── Who is on it ──────────────────────────────────────────────────────────────
+// Who is on it
 
 const ORGANIZATION = ["brand", "company", "school", "organization", "business", "artist"];
 const PERSON = ["greeting_name", "first_name", "name", "greeting"];
@@ -412,8 +412,6 @@ export function onHold(d: CampaignDetail, check: EmailCheck | null | undefined):
   ]);
   return d.recipients.filter((r) => r.status === "pending" && held.has(r.id)).length;
 }
-
-// ── The headline ──────────────────────────────────────────────────────────────
 
 export interface Headline {
   state: string;
@@ -530,8 +528,6 @@ export function headline(
   return say("Approved", "good", `${capital(amount(c, going))} ${one ? "is" : "are"} ready to go`, next && `The first goes around ${soon(next, now)}.`, held, calm);
 }
 
-// ── Approving ─────────────────────────────────────────────────────────────────
-
 /** Only exactly what is on screen can be approved. Wording that isn't applied yet has
  * the fingerprints of the campaign as it will be, so its people are compared instead. */
 export function covers(p: CampaignPreview | null, d: CampaignDetail | null, plan: CampaignPlan | null = null): boolean {
@@ -638,7 +634,7 @@ export function plainError(err: unknown): string {
   return capital((err instanceof Error ? err.message : String(err)).replace(/^.*fingerprint_mismatch: /, ""));
 }
 
-// ── Which words are new ───────────────────────────────────────────────────────
+// Which words are new
 
 /** `next` in pieces, with the words that aren't in `old` marked. */
 export function marked(next: string, old: string): { text: string; isNew: boolean }[] {

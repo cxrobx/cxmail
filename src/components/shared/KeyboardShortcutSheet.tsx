@@ -69,7 +69,6 @@ export default function KeyboardShortcutSheet({ onClose }: KeyboardShortcutSheet
         className="max-h-[75vh] w-[420px] overflow-auto rounded-xl border border-border bg-base-solid shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Header */}
         <div className="flex items-center justify-between border-b border-border-subtle px-4 py-3">
           <h2 className="text-sm font-medium text-content">Keyboard Shortcuts</h2>
           <button

@@ -595,7 +595,7 @@ mod tests {
         }
     }
 
-    // ── build_match_expr escaping table ──────────────────────────────
+    // build_match_expr escaping table
 
     #[test]
     fn match_expr_quotes_bare_tokens() {
@@ -675,7 +675,7 @@ mod tests {
         assert!(build_match_expr("(((", false).is_none());
     }
 
-    // ── trigger + search behavior ────────────────────────────────────
+    // trigger + search behavior
 
     #[test]
     fn insert_message_is_immediately_searchable() {

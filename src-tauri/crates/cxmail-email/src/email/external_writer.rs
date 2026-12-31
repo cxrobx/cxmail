@@ -442,7 +442,7 @@ pub async fn write_prose(model: &str, prompt: &str) -> Result<String, AppError> 
 mod tests {
     use super::*;
 
-    // ── argv: the containment flags are the injection posture ──
+    // argv: the containment flags are the injection posture
     // Mutation-tested by hand: removing any pinned flag fails its named
     // assertion here.
 
@@ -522,7 +522,7 @@ mod tests {
         );
     }
 
-    // ── envelope parsing ──
+    // envelope parsing
 
     #[test]
     fn parse_success_envelope() {
@@ -553,7 +553,7 @@ mod tests {
         assert!(parse_response(r#"{"status":"SUCCESS","response":"   "}"#).is_err());
     }
 
-    // ── fence stripping ──
+    // fence stripping
 
     #[test]
     fn a_whole_body_fence_is_unwrapped_and_inner_fences_are_content() {
@@ -564,7 +564,7 @@ mod tests {
         assert_eq!(strip_fences("plain body"), "plain body");
     }
 
-    // ── prompt assembly: the posture lines are load-bearing ──
+    // prompt assembly: the posture lines are load-bearing
 
     #[test]
     fn prompt_carries_the_dash_rule_and_the_no_signature_contract() {

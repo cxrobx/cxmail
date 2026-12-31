@@ -141,7 +141,6 @@ export default function InboxGroupEditor({ groupId, onClose, onSaved }: Props) {
         className="w-[480px] max-h-[90vh] overflow-y-auto overflow-hidden rounded-xl border border-border bg-base-solid shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Header */}
         <div className="flex items-center justify-between border-b border-border-subtle bg-surface px-4 py-3">
           <h2 className="text-sm font-medium text-content">
             {groupId !== null ? "Edit Group" : "New Inbox Group"}
@@ -306,7 +305,6 @@ export default function InboxGroupEditor({ groupId, onClose, onSaved }: Props) {
           </div>
         </div>
 
-        {/* Footer */}
         <div className="flex items-center justify-between border-t border-border-subtle px-4 py-3">
           <div>
             {groupId !== null && (

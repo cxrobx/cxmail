@@ -2032,7 +2032,7 @@ mod tests {
         SessionLedger, NameAttribute, DATE_SENTINEL,
     };
 
-    // --- background connect breaker (gotcha #46) -------------------------
+    // background connect breaker (gotcha #46)
 
     #[test]
     fn an_account_with_no_history_is_never_gated() {
@@ -2084,7 +2084,7 @@ mod tests {
         assert!(background_cooldown_remaining(good).is_none());
     }
 
-    // --- session ledger (gotcha #46 instrumentation) ---------------------
+    // session ledger (gotcha #46 instrumentation)
 
     #[test]
     fn a_clean_close_leaves_nothing_unaccounted_and_nothing_suspect() {
@@ -2229,7 +2229,7 @@ mod tests {
         assert_eq!(normalize_date_to_iso8601("not a date at all"), DATE_SENTINEL);
     }
 
-    // ---- Generic-provider folder classification (RFC 6154 + name fallback) ----
+    // Generic-provider folder classification (RFC 6154 + name fallback)
 
     #[test]
     fn special_use_covers_every_rfc_6154_attribute() {

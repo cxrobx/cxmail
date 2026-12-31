@@ -219,7 +219,6 @@ export default function RulesManager({ onClose }: Props) {
         className="w-[min(560px,94vw)] max-h-[90vh] overflow-hidden rounded-xl border border-border bg-base-solid shadow-2xl flex flex-col"
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Header */}
         <div className="flex items-center justify-between border-b border-border-subtle bg-surface px-4 py-3 shrink-0">
           <div className="flex items-center gap-2">
             {editing && (
@@ -243,7 +242,6 @@ export default function RulesManager({ onClose }: Props) {
           </button>
         </div>
 
-        {/* Body */}
         <div className="flex-1 overflow-y-auto">
           {!editing && (
             <div className="px-4 py-4">
@@ -466,7 +464,6 @@ export default function RulesManager({ onClose }: Props) {
                 </div>
               </div>
 
-              {/* Actions */}
               <div>
                 <div className="mb-1.5 flex items-center justify-between">
                   <label className="text-xs font-medium text-content-secondary">

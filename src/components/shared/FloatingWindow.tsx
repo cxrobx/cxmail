@@ -141,7 +141,6 @@ export default function FloatingWindow({ id, title, position, size, zIndex, chil
         </div>
       </div>
 
-      {/* Content */}
       <div className={`flex-1 overflow-auto ${isResizing || isDragging ? "select-none" : ""}`}>
         {children}
       </div>

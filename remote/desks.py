@@ -326,7 +326,7 @@ class Desks:
         c.execute('UPDATE jobs SET {} WHERE id=?'.format(', '.join(k + '=?' for k in values)), (*values.values(), job['id']))
         job.update(values)
 
-    # ─── which mail is a desk's ──────────────────────────────────────────
+    # which mail is a desk's
 
     def _all(self):
         """desks.json, read again only when it changes (Notifications asks once per message)."""
@@ -426,7 +426,7 @@ class Desks:
         """The conversation's key; mail that carries none is a conversation of its own, never everyone's."""
         return (row['thread_key'] or '').strip() or 'uid:{}:{}'.format(row['folder_name'], row['uid'])
 
-    # ─── the ordinary alert ──────────────────────────────────────────────
+    # the ordinary alert
 
     def should_suppress_push(self, row, mkey):
         """Asked by Notifications before the ordinary new-mail alert. True only while a job for this
@@ -524,7 +524,7 @@ class Desks:
     def _owed(self, kind):
         return {'push': 'pending', 'push_kind': kind, 'push_attempts': 0, 'push_next': 0, 'push_since': self.now()}
 
-    # ─── one pass ────────────────────────────────────────────────────────
+    # one pass
 
     def tick(self):
         with self._alone() as alone:
@@ -665,7 +665,7 @@ class Desks:
                          VALUES (?,?,'daily',?,?,?,'waiting',?,?)''',
                       ('dj_' + uuid.uuid4().hex[:12], desk['id'], key, desk['account'], DAILY, now, now))
 
-    # ─── starting ────────────────────────────────────────────────────────
+    # starting
 
     def _full(self, c, desk):
         """Why nothing may start on this desk now, or None."""
@@ -844,7 +844,7 @@ class Desks:
                              t3_thread_id=excluded.t3_thread_id, project=excluded.project, updated=excluded.updated''',
                       (job['desk'], job['account_id'], job['thread_key'], thread_id, json.loads(job['config'])['project'], now, now))
 
-    # ─── watching ────────────────────────────────────────────────────────
+    # watching
 
     def _find_run(self, job, desk):
         """(thread, run) of the message that started this job, found by the job id it opens with; (None, None) when it is
@@ -980,7 +980,7 @@ class Desks:
                 return d['folder_name'], d['current_uid'], d['draft_id']
         return none
 
-    # ─── commands ────────────────────────────────────────────────────────
+    # commands
 
     def _t3(self, args, message=None, timeout=60):
         """One `t3 thread` command. DeskError never repeats T3's output: it can hold mail."""
@@ -1042,7 +1042,7 @@ class Desks:
             self._write(c, job, state='failed', error=error, finished=now, hold_until=0, config=json.dumps(desk),
                         **({} if quiet else dict(self._owed('tell'), note=text)))
 
-    # ─── by hand, and the service ────────────────────────────────────────
+    # by hand, and the service
 
     def queue_by_hand(self, desk_id, account, folder, uid):
         """Someone at this Mac picked the message: age and earlier runs don't matter, the checks do."""

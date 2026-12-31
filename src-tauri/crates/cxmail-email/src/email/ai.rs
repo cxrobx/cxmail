@@ -298,7 +298,6 @@ pub fn build_voice_context(profile_json: &str, examples_json: &str) -> Option<St
     profile_lines.push("</voice-profile>".to_string());
     let profile_block = profile_lines.join("\n");
 
-    // Examples block
     let mut example_block = String::new();
     if let Ok(examples) = serde_json::from_str::<serde_json::Value>(examples_json) {
         if let Some(arr) = examples.as_array() {
@@ -419,7 +418,6 @@ Return only the corrected text: no explanations, no preamble, no quotes.";
     call_inference_prose(client, &system, truncate(text, MAX_INPUT_CHARS), 800, 0.2).await
 }
 
-/// Adjust the tone of text.
 pub async fn adjust_tone(client: &InferenceClient, text: &str, tone: &str) -> Result<String, AppError> {
     let system = format!(
         "You are an email writing assistant. Rewrite the given text in a {} tone. \
@@ -563,7 +561,7 @@ Return ONLY the JSON object, no markdown fences, no explanation."#
         .map_err(|e| AppError::AiService(format!("Failed to parse search query response: {}", e)))
 }
 
-/* ── Draft review ───────────────────────────────────────────── */
+/* Draft review */
 
 /// One contextual problem found in an outgoing draft.
 ///
@@ -1110,7 +1108,7 @@ mod tests {
         assert!(excluded.contains("Sam likes a joke."), "got: {excluded}");
     }
 
-    /* ── truncate ───────────────────────────────────────────── */
+    /* truncate */
 
     /// `&text[..max]` with only a length guard is a panic, not a parse — the
     /// same mistake as gotcha #21b. Every char here is 3 bytes, so a cut at 10

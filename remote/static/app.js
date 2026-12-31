@@ -52,7 +52,6 @@ try {
   if (state.tab === "search" || state.tab === "new") state.tab = "inbox";
 } catch (e) {}
 
-// ─── helpers ─────────────────────────────────────────────
 function h(tag, attrs, ...kids) {
   const el = document.createElement(tag);
   for (const [k, v] of Object.entries(attrs || {})) {
@@ -92,7 +91,7 @@ const route = (m) => (m.draft ? "#/send/" : "#/m/") + encodeURIComponent(m.accou
 const sameMsg = (a, b) => a && b && a.account === b.account && a.folder === b.folder && a.uid === b.uid;
 function save() { try { localStorage.setItem("cxr.chip", state.chip); localStorage.setItem("cxr.acct", state.account); localStorage.setItem("cxr.tab", state.tab); } catch (e) {} }
 
-// ─── chrome: tab bar, chips, title ───────────────────────
+// chrome: tab bar, chips, title
 function renderChrome() {
   const bar = $("#tabbar"); bar.replaceChildren();
   for (const [id, label, ic] of TABS) {
@@ -139,7 +138,6 @@ function currentView() {
   return state.chip;
 }
 
-// ─── list ────────────────────────────────────────────────
 function renderList(err) {
   const box = $("#rows"); box.replaceChildren();
   if (err) box.append(h("div", { class: "banner" }, err));
@@ -228,7 +226,7 @@ function openMenu(m) {
   $("#menuSheet").classList.add("open");
 }
 
-// ─── reader ──────────────────────────────────────────────
+// reader
 async function openMessage(account, folder, uid) {
   document.body.classList.add("reading");
   const box = $("#reader");
@@ -560,7 +558,7 @@ $("#chatForm").addEventListener("submit", async (ev) => {
   catch (e) { chat.busy = false; chat.items.push({ kind: "notice", id: nid("n"), text: "Not sent: " + e.message, tone: "error" }); renderChat(); }
 });
 
-// ─── review & send ───────────────────────────────────────
+// review & send
 async function openReview(account, folder, uid) {
   document.body.classList.add("reading");
   const box = $("#reader");
@@ -618,7 +616,6 @@ function renderReview(p, images) {
   box.replaceChildren(...parts);
 }
 
-// ─── move ────────────────────────────────────────────────
 async function openMove(m) {
   const list = $("#folders");
   list.replaceChildren(h("div", { class: "status" }, "Loading folders…"));
@@ -687,7 +684,7 @@ $("#dCancel").addEventListener("click", closeSheets);
 $("#mCancel").addEventListener("click", closeSheets);
 document.querySelectorAll(".sheet").forEach((s) => s.addEventListener("click", (e) => { if (e.target === s) closeSheets(); }));
 
-// ─── gestures a Home Screen app loses from Safari ────────
+// gestures a Home Screen app loses from Safari
 // Edge swipe back: start within 24px of the left edge on a pushed screen.
 (function edgeSwipe() {
   let sx = 0, sy = 0, on = false;
@@ -1134,7 +1131,6 @@ function renderCampaignDetail(d) {
       h("summary", { style: "font-weight:600;cursor:pointer;padding-top:8px" }, "Show " + (rcpts.length - 40) + " more"),
       ...rcpts.slice(40).map(rcpt)) : null));
 
-  // Events
   const evs = d.events || [];
   if (evs.length) {
     parts.push(h("div", { class: "csec" },
@@ -1332,7 +1328,7 @@ function renderCampaignApproval(p, d, mode) {
   box.replaceChildren(...parts.filter(Boolean));
 }
 
-// ─── one person's email ──────────────────────────────────
+// one person's email
 // The parts written for them can change. The text around those is the campaign's.
 // One pass, so text somebody types can't be read as another placeholder.
 function fillParts(text, parts) {
@@ -1455,7 +1451,7 @@ function renderCampaignEmail(e, start) {
   fields.forEach((f) => f.fit());
 }
 
-// ─── wiring ──────────────────────────────────────────────
+// wiring
 let qT;
 $("#q").addEventListener("focus", () => { if (state.tab !== "search") { state.tab = "search"; renderChrome(); } });
 $("#q").addEventListener("input", (e) => { clearTimeout(qT); qT = setTimeout(() => { state.q = e.target.value.trim(); load(true); }, 300); });

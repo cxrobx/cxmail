@@ -206,7 +206,7 @@ pub async fn run(db_path: &Path) -> anyhow::Result<()> {
     let trust = db::needs_you::sender_trust(&conn)?;
     let mut samples: Vec<Sample> = Vec::new();
 
-    // ── Known: real mail from established correspondents ───────────────
+    // Known: real mail from established correspondents
     let mut stmt = conn.prepare(
         "SELECT m.account_id, m.uid, coalesce(m.from_email,''), m.from_name, m.to_list, m.cc_list, m.date, m.subject,
                 b.sanitized_html, b.plain_text, h.raw_headers, m.in_reply_to
@@ -290,7 +290,7 @@ pub async fn run(db_path: &Path) -> anyhow::Result<()> {
     let distinct = per_sender.len();
     eprintln!("known: {known_taken} message(s) from {distinct} correspondent(s)");
 
-    // ── Hijack: synthetic lures under real established addresses ───────
+    // Hijack: synthetic lures under real established addresses
     // Prefer business domains (the vendor-mailbox case), in a stable order.
     let mut lures: Vec<Lure> = serde_json::from_str(HIJACK)?;
     lures.extend(serde_json::from_str::<Vec<Lure>>(HOLDOUT)?);

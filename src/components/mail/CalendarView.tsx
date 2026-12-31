@@ -38,7 +38,7 @@ import {
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 
-// ── Date helpers (native Date, no external deps) ──────────────────────
+// Date helpers (native Date, no external deps)
 
 function startOfMonth(d: Date): Date {
   return new Date(d.getFullYear(), d.getMonth(), 1);
@@ -181,7 +181,7 @@ function GuestDeliveryList({ attendees }: { attendees: AttendeeDelivery[] }) {
 }
 
 
-// ── Day-list event row ────────────────────────────────────────────────
+// Day-list event row
 // Split into its own component so the meeting-link extraction can be
 // memoized per row (raw_ics can be large). The event body and its Join /
 // Dismiss actions are sibling buttons so the accessibility tree never nests
@@ -264,8 +264,6 @@ function EventRow({
     </div>
   );
 }
-
-// ── Main component ────────────────────────────────────────────────────
 
 export default function CalendarView({ fullScreen = false }: { fullScreen?: boolean }) {
   const [currentMonth, setCurrentMonth] = useState(() => new Date());

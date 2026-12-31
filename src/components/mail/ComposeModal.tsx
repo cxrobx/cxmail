@@ -248,7 +248,7 @@ export default function ComposeModal({
   const resolvedAccountId = fromOverrideId ?? defaultAccountId;
   const fromAccount = accounts.find((a) => a.id === resolvedAccountId);
 
-  // ── Send-as: the From picker selects an ADDRESS, not an account ─────────
+  // Send-as: the From picker selects an ADDRESS, not an account
   // An account can own aliases, and a reply to mail that arrived at one should
   // go out from that alias. `sendAsByAccount` is filled per account from
   // `list_send_as` (primary first, aliases after); an account still loading
@@ -1986,7 +1986,6 @@ export default function ComposeModal({
         {editor && <ComposerSelectionFeedback editor={editor} />}
       </div>
 
-      {/* Attachments */}
       {attachments.length > 0 && (
         <div className="border-t border-border-subtle px-4 py-2">
           <div className="mb-1.5 flex items-center gap-1.5 text-xs font-medium text-content-secondary">
@@ -2041,14 +2040,12 @@ export default function ComposeModal({
           editor.view.dispatch(editor.state.tr.insertText(text,position,position+"[confirm availability]".length));
           setShowTimes(false);setSendError(null);
         }}/>}
-      {/* Error */}
       {sendError && (
         <div className="border-t border-border bg-error/10 px-4 py-2 text-xs text-error">
           {sendError}
         </div>
       )}
 
-      {/* Footer */}
       <div className="flex items-center justify-between border-t border-border px-4 py-2">
         <div className="flex items-center gap-2">
           {/* Send + Schedule split button */}

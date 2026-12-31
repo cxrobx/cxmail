@@ -91,7 +91,6 @@ pub async fn rsvp_event(
 
     let event_uid = event.event_uid.as_deref().unwrap_or("unknown");
 
-    // Generate RSVP ICS
     let rsvp_ics = ical_util::generate_rsvp_ics(
         event_uid,
         &event.dtstart,

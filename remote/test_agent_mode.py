@@ -2294,7 +2294,7 @@ class Round3Wire(unittest.TestCase):
         self.assertLess(len(timeouts), 20)
 
 
-# ─── round 4: the real T3 runner against a local HTTP server and a stub CLI ──
+# round 4: the real T3 runner against a local HTTP server and a stub CLI
 
 STUB_T3 = r"""#!/usr/bin/python3
 import json, os, sys, time

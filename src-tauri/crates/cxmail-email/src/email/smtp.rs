@@ -125,7 +125,6 @@ pub fn build_outgoing_wire_message(
             message = message.text_body("");
         }
 
-        // Attachments
         for att in &email.attachments {
             let decoded = base64::engine::general_purpose::STANDARD
                 .decode(&att.data_base64)

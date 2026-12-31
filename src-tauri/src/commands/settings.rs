@@ -186,7 +186,7 @@ pub async fn set_session_harness(
     Ok(harness)
 }
 
-// ─── Notification categories ─────────────────────────────────────────
+// Notification categories
 
 /// Which categories pop a banner (default: Primary only). See `crate::notify`.
 #[tauri::command]
@@ -218,7 +218,7 @@ pub async fn set_notify_categories(
 // `list_mail_rules` / `create_mail_rule` / `update_mail_rule` /
 // `delete_mail_rule`. Do not reintroduce a second set.
 
-// ─── Identities ───────────────────────────────────────────────────────
+// Identities
 
 #[tauri::command]
 pub async fn list_identities(
@@ -349,7 +349,7 @@ pub struct SendAsSuggestion {
     pub message_count: u32,
 }
 
-// ─── Contextual Signatures ────────────────────────────────────────────
+// Contextual Signatures
 
 fn sanitize_signature_html(raw: &str) -> Result<String, AppError> {
     let cleaned = crate::email::parser::sanitize_html(raw);
@@ -453,7 +453,7 @@ pub async fn resolve_signature(
     Ok(db::signatures::ResolvedSignatureResponse { resolved, presets })
 }
 
-// ─── Background Sync ─────────────────────────────────────────────────
+// Background Sync
 
 #[tauri::command]
 pub async fn install_background_sync() -> Result<(), AppError> {

@@ -164,7 +164,6 @@ function AssistSession({
   const [applied, setApplied] = useState<Set<string>>(new Set());
   const [applyNote, setApplyNote] = useState<string | null>(null);
 
-  /* Chat state */
   const [turns, setTurns] = useState<ChatTurn[]>([]);
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
@@ -211,7 +210,7 @@ function AssistSession({
     onReviewCount?.(outstanding);
   }, [outstanding, aiState, onReviewCount]);
 
-  /* ── Review: the two waves ────────────────────────────────── */
+  /* Review: the two waves */
 
   const runReview = useCallback(async () => {
     const draft = getDraft();
@@ -272,8 +271,6 @@ function AssistSession({
       setChatError(null);
     }
   }, [open]);
-
-  /* ── Chat ─────────────────────────────────────────────────── */
 
   const pushTurn = (role: ChatTurn["role"], text: string, revision?: ChatTurn["revision"]) => {
     const id = ++turnId.current;
@@ -354,8 +351,6 @@ function AssistSession({
     void generate(text, launch.chat?.kind ?? "rewrite");
   };
 
-  /* ── Applying ─────────────────────────────────────────────── */
-
   const applyResult = (turn: ChatTurn, replaceAll: boolean, text: string | null = turn.text) => {
     const base = replaceAll ? turn.revision?.whole : turn.revision?.target;
     if (!base || turn.revision?.context !== context ||
@@ -402,7 +397,7 @@ function AssistSession({
     if (f.quote) locateText(editor, f.quote);
   };
 
-  /* ── Dragging ─────────────────────────────────────────────── */
+  /* Dragging */
 
   const dragRef = useRef<{ dx: number; dy: number } | null>(null);
   const onDragStart = (e: React.MouseEvent) => {
@@ -441,7 +436,6 @@ function AssistSession({
       role="dialog"
       aria-label="AI Assist"
     >
-      {/* Header */}
       <div
         onMouseDown={onDragStart}
         className="flex cursor-grab items-center gap-2 border-b border-border-subtle px-3 py-2.5 active:cursor-grabbing"
@@ -557,10 +551,6 @@ function AssistSession({
     document.body,
   );
 }
-
-/* ────────────────────────────────────────────────────────────
-   Review
-   ──────────────────────────────────────────────────────────── */
 
 function ReviewMode({
   findings,
@@ -816,10 +806,6 @@ function Suggested({ text, label = "Suggested" }: { text: string; label?: string
     </div>
   );
 }
-
-/* ────────────────────────────────────────────────────────────
-   Chat
-   ──────────────────────────────────────────────────────────── */
 
 function ChatModeView({
   turns,

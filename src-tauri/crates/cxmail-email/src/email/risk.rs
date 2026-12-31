@@ -151,7 +151,7 @@ pub fn instruction_match(text: &str) -> Option<String> {
     INSTRUCTION_RE.find(text).map(|m| m.as_str().chars().take(80).collect())
 }
 
-// ─── Authentication-Results / Reply-To ─────────────────────────────────────
+// Authentication-Results / Reply-To
 
 /// Unfolded value of the FIRST header `name` (the topmost, added by the
 /// user's own receiving server; later copies can be forged by the sender).
@@ -211,7 +211,7 @@ fn reply_to_signal(raw: &str, from_email: &str, out: &mut Vec<Signal>) {
     }
 }
 
-// ─── Sender identity ───────────────────────────────────────────────────────
+// Sender identity
 
 fn levenshtein(a: &str, b: &str) -> usize {
     let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
@@ -276,7 +276,7 @@ fn identity_signals(input: &RiskInput<'_>, out: &mut Vec<Signal>) {
     }
 }
 
-// ─── Body: hidden text and links ───────────────────────────────────────────
+// Body: hidden text and links
 
 static SPF_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\bspf=([a-z]+)").unwrap());
 static DKIM_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\bdkim=([a-z]+)").unwrap());

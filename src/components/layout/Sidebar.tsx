@@ -699,12 +699,10 @@ export default function Sidebar() {
 
           return (
             <>
-              {/* Ungrouped accounts */}
               {ungroupedAccounts.map((account) =>
                 renderAccount(account, displayIndexById.get(account.id) ?? -1)
               )}
 
-              {/* Account groups */}
               {accountGroups.map((groupName) => {
                 const groupAccounts = groupedAccountsMap.get(groupName) || [];
                 const isGroupCollapsed = !expandedAccountFolders.includes(groupName);
@@ -773,7 +771,6 @@ export default function Sidebar() {
           );
         })()}
 
-        {/* Inbox Groups */}
         {inboxGroups.length > 0 && (
           <div className="mt-1 border-t border-border px-2 pt-2 pb-1 space-y-0.5">
             <div className="flex items-center justify-between px-2 pb-1">
@@ -1084,7 +1081,6 @@ export default function Sidebar() {
               })}
             </>
           )}
-          {/* Create new group */}
           {!creatingGroup ? (
             <button
               onClick={(e) => {

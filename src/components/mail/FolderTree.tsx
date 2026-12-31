@@ -346,7 +346,6 @@ export default function FolderTree({ folders, accountId, accentColor }: FolderTr
         </button>
       )}
 
-      {/* Context menu */}
       {contextMenu && (
         <div
           className="fixed z-50 min-w-[140px] rounded-md border border-border bg-elevated py-1 shadow-lg"

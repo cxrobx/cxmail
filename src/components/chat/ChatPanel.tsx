@@ -143,7 +143,6 @@ function ChatPane() {
       aria-label="Chat"
       className="flex w-[380px] shrink-0 flex-col border-l border-border-subtle bg-base max-[900px]:absolute max-[900px]:inset-0 max-[900px]:z-20 max-[900px]:w-full max-[900px]:bg-base-solid"
     >
-      {/* Header */}
       <div className="flex h-10 shrink-0 items-center gap-2 border-b border-border-subtle px-3">
         <Sparkles className="h-4 w-4 text-ai" />
         <span className="text-sm font-medium text-content">Chat</span>

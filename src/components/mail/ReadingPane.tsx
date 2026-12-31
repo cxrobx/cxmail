@@ -523,7 +523,7 @@ export default function ReadingPane() {
     [resolvedAccountId, inlineComposeProps, openWindow, clearInlineCompose],
   );
 
-  // === All hooks above, early returns below ===
+  // All hooks above, early returns below
 
   if (selectedMessageUids.size > 1) {
     return (
@@ -580,7 +580,6 @@ export default function ReadingPane() {
 
   return (
     <div className="flex h-full flex-col overflow-auto">
-      {/* Header */}
       <div className="shrink-0 border-b border-border-subtle px-4 py-3">
         <div className="flex items-start justify-between gap-3">
           <div className="min-w-0 flex-1 break-words">
@@ -719,7 +718,6 @@ export default function ReadingPane() {
         />
       )}
 
-      {/* Body */}
       {threadMembers && threadMembers.length > 1 ? (
         <div className="flex-1 space-y-2 overflow-auto px-3 py-3">
           {threadMembers.map((m) => {

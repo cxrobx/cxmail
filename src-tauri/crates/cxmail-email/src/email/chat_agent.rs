@@ -382,7 +382,7 @@ subject:    {}\n  from:       {}\n",
     s
 }
 
-// ─── Wire protocol: host → CLI ─────────────────────────────────────────
+// Wire protocol: host → CLI
 
 pub fn initialize_line(request_id: &str) -> String {
     json!({"type": "control_request", "request_id": request_id,
@@ -494,7 +494,7 @@ pub fn control_error_line(request_id: &str, error: &str) -> String {
     .to_string()
 }
 
-// ─── Wire protocol: CLI → host ─────────────────────────────────────────
+// Wire protocol: CLI → host
 
 /// Where a draft the chat wrote now lives, so the panel can open it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -1112,7 +1112,7 @@ mod tests {
         assert!(p.contains("Filing always asks"), "{p}");
     }
 
-    // ── Parser, against lines shaped exactly like CLI 2.1.282's output ──
+    // Parser, against lines shaped exactly like CLI 2.1.282's output
 
     #[test]
     fn init_becomes_ready_with_the_session_id() {

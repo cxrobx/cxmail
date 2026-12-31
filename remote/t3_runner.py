@@ -194,7 +194,7 @@ class T3Client:
         # run can journal which credential dispatched it.
         self.session_id = None
 
-    # -- transport -------------------------------------------------------
+    # transport
     def _headers(self):
         h = {
             "Content-Type": "application/json",
@@ -316,7 +316,7 @@ class T3Client:
             raise T3Error("T3 Code echoed the credential; the reply was refused.", ambiguous=False)
         return data
 
-    # -- tools -----------------------------------------------------------
+    # tools
     def projects(self):
         out, cursor = [], 0
         for _ in range(20):
@@ -440,7 +440,6 @@ class T3Runner:
         self._live = set()          # labels of sessions an open run holds
         self._journal = self._load_journal()   # label -> {"sid", "expires"}
 
-    # -- journal -----------------------------------------------------------
     def _load_journal(self):
         if not self._journal_file:
             return {}
@@ -742,7 +741,7 @@ class _Session:
         return False
 
 
-# -- parsing (pure, unit-tested) -------------------------------------------
+# parsing (pure, unit-tested)
 
 def _sse_events(raw):
     """Data payloads of SSE events: multi-line `data:` fields joined with LF."""

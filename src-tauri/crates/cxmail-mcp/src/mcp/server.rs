@@ -23,7 +23,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
-// ─── Parameter structs ────────────────────────────────────────────────
+// Parameter structs
 
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
 pub struct SearchEmailsParams {
@@ -3399,7 +3399,7 @@ pub(crate) fn project_repo_payload(
     }
 }
 
-// ─── MCP Server ───────────────────────────────────────────────────────
+// MCP Server
 
 #[derive(Clone)]
 pub struct CxMailMcp {
@@ -3813,7 +3813,7 @@ impl CxMailMcp {
         }
     }
 
-    // ─── Open tier ─────────────────────────────────────────────
+    // Open tier
 
     #[tool(
         name = "search_emails",
@@ -5106,7 +5106,7 @@ impl CxMailMcp {
         Ok(CallToolResult::success(vec![ContentBlock::text(text)]))
     }
 
-    // ─── Confirm tier ──────────────────────────────────────────
+    // Confirm tier
 
     #[tool(
         name = "compose_draft",
@@ -5767,7 +5767,7 @@ impl CxMailMcp {
         let message_id_bare = format!("{}@cxmail.app", uuid::Uuid::new_v4());
         let message_id_header = format!("<{}>", message_id_bare);
 
-        // ── IMAP — releases the claim on any failure ────────────────────
+        // IMAP — releases the claim on any failure
         let imap_outcome: Result<
             (u32, u32, Result<(), String>, String, u32, Vec<crate::email::draft_revisions::Retired>, bool),
             McpError,
@@ -6506,7 +6506,7 @@ impl CxMailMcp {
         &self,
         Parameters(params): Parameters<CreateCalendarEventParams>,
     ) -> Result<CallToolResult, McpError> {
-        // ── Everything pure and refusable happens BEFORE the first DB write. ──
+        // Everything pure and refusable happens BEFORE the first DB write.
         // This used to `upsert_calendar` (three writes) before validating the
         // attendee list, so a rejected call still mutated the mirror.
         let summary = params.summary.trim();
@@ -6574,7 +6574,7 @@ impl CxMailMcp {
             .ok_or_else(|| McpError::invalid_params("No Google calendar is available", None))?
             .clone();
 
-        // ── First DB write. ──
+        // First DB write.
         let calendar_row_id = {
             let conn = self.open_db()?;
             for calendar in &calendars {
@@ -6889,7 +6889,7 @@ impl CxMailMcp {
         ))]))
     }
 
-    // ─── Approve tier ──────────────────────────────────────────
+    // Approve tier
 
     #[tool(
         name = "send_calendar_invites",
@@ -7444,7 +7444,7 @@ impl CxMailMcp {
         ]))
     }
 
-    // ─── Inbox groups ──────────────────────────────────────────
+    // Inbox groups
 
     #[tool(
         name = "list_groups",
@@ -7565,7 +7565,7 @@ impl CxMailMcp {
         ))]))
     }
 
-    // ─── Nudges ───────────────────────────────────────────────────────
+    // Nudges
 
     #[tool(
         name = "list_nudges",
@@ -8363,7 +8363,7 @@ impl CxMailMcp {
         Ok(CallToolResult::success(vec![ContentBlock::text(json)]))
     }
 
-    // ── Campaigns ──
+    // Campaigns
     //
     // Human-only boundary: NO MCP tool approves, resumes, launches, raises
     // limits past ceilings, edits protected sender domains, or removes suppressions.
@@ -10253,7 +10253,7 @@ mod tests {
         assert!(note.contains("cxmail://draft/abc"), "{note}");
     }
 
-    // ── shared HTTP server: the process cwd is never the caller's ──
+    // shared HTTP server: the process cwd is never the caller's
 
     #[test]
     fn a_relative_save_path_is_refused_on_the_http_server_but_not_on_stdio() {
@@ -10285,7 +10285,7 @@ mod tests {
         assert!(CxMailMcp::new("/nonexistent/a.db".into()).relative_paths_from_cwd);
     }
 
-    // ── resolve_project_repo: three states that must not blur together ──
+    // resolve_project_repo: three states that must not blur together
 
     fn a_resolved_repo() -> db::claude_repos::ResolvedRepo {
         db::claude_repos::ResolvedRepo {
@@ -10514,7 +10514,7 @@ mod tests {
         );
     }
 
-    // ── send-as (`from`) ────────────────────────────────────────────────
+    // send-as (`from`)
 
     /// The From is resolved before the claim and before any IMAP call. An
     /// address the account cannot send as is a caller error, and a caller
@@ -10988,7 +10988,7 @@ mod tests {
         assert_ne!(gone, present);
     }
 
-    // ── hidden accounts in an unscoped search ────────────────────────────
+    // hidden accounts in an unscoped search
 
     fn account(id: &str, email: &str, hidden: bool) -> db::accounts::Account {
         db::accounts::Account {
@@ -11040,7 +11040,7 @@ mod tests {
         assert!(two.ends_with("Pass account_ids to search them.)"), "{two}");
     }
 
-    // ── the house dash rule ───────────────────────────────────────────────
+    // the house dash rule
 
     #[test]
     fn enforce_dash_rule_rewrites_the_authored_body_and_says_so() {
@@ -11718,7 +11718,7 @@ mod tests {
         }
     }
 
-    // ─── the `conference` contract guard ───────────────────────────────────
+    // the `conference` contract guard
 
     /// Truth table for the conferencing choice. The first assertion is the
     /// back-compat pin: absent `conference` plus absent `add_meet` must still be
@@ -11980,7 +11980,7 @@ mod tests {
         assert!(!samples[0].contains("quoted old thread"));
     }
 
-    // ─── Quoted history (MCP reply path) ──────────────────────
+    // Quoted history (MCP reply path)
 
     #[test]
     fn quoted_history_matches_frontend_blockquote_contract() {
@@ -12055,7 +12055,7 @@ mod tests {
         assert!(!body_already_quoted("Hi Sam, following up on the CRM."));
     }
 
-    // ─── Reply targeting & quote planning (gotcha #30) ────────
+    // Reply targeting & quote planning (gotcha #30)
 
     /// Full production schema + one account, so `plan_quote` sees the real
     /// `messages` / `message_bodies` / `folders` shapes.
@@ -13311,7 +13311,7 @@ mod tests {
         let _ = std::fs::remove_file(&path);
     }
 
-    // ─── Pinned voice rules (T57) ──────────────────────────────
+    // Pinned voice rules (T57)
 
     #[test]
     fn pinned_rule_scope_is_inferred_from_the_address() {

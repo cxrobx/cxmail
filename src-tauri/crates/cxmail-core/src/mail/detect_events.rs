@@ -745,7 +745,7 @@ fn head(s: &str, max_bytes: usize) -> &str {
     &s[..end]
 }
 
-// ── Date parsing helpers ──────────────────────────────────────────────
+// Date parsing helpers
 
 /// Find a date that follows a labeled field in the email body.
 /// e.g., "Departure: April 5, 2026" or "Check-in: 2026-04-05"
@@ -948,7 +948,7 @@ fn parse_year(s: &str) -> Option<i32> {
     }
 }
 
-// ── Content extraction helpers ────────────────────────────────────────
+// Content extraction helpers
 
 fn extract_flight_summary(subject: &str, _text: &str) -> String {
     // Use subject as summary, capitalizing first letter

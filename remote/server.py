@@ -342,7 +342,7 @@ CATEGORIES = ("primary", "updates", "promotions", "social")
 PAGE = 50
 
 
-# ─── Database (read-only) ──────────────────────────────────────────────
+# Database (read-only)
 
 
 def db():
@@ -1083,7 +1083,7 @@ def folders(conn, account):
     ]
 
 
-# ─── cxmail-mcp client (writes) ────────────────────────────────────────
+# cxmail-mcp client (writes)
 
 
 class McpError(Exception):
@@ -2074,7 +2074,7 @@ def _emails(v):
     return [str(x).strip() for x in v if isinstance(x, str) and "@" in x and len(x) < 320][:50]
 
 
-# ─── HTTP ──────────────────────────────────────────────────────────────
+# HTTP
 
 PAGE_CSP = (
     "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; "
@@ -2150,7 +2150,7 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         sys.stderr.write("%s %s\n" % (self.log_date_time_string(), fmt % args))
 
-    # Auth ---------------------------------------------------------------
+    # Auth
     def _allowed(self):
         if DEV:
             return True
@@ -2185,7 +2185,7 @@ class Handler(BaseHTTPRequestHandler):
     def _err(self, code, msg):
         self._send(code, {"error": msg})
 
-    # Routing ------------------------------------------------------------
+    # Routing
     def do_GET(self):
         if not self._allowed():
             return self._err(403, "not allowed")
@@ -3093,7 +3093,6 @@ class Handler(BaseHTTPRequestHandler):
         except McpError as e:
             return self._err(502, str(e))
 
-    # Helpers ------------------------------------------------------------
     def _campaign_id(self, val):
         if not isinstance(val, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", val):
             raise ValueError("invalid campaign_id")

@@ -90,7 +90,6 @@ export default function FloatingEmailView({ accountId, folder, uid }: FloatingEm
 
   return (
     <div className="flex h-full flex-col">
-      {/* Header */}
       <div className="shrink-0 border-b border-border-subtle px-4 py-3">
         <h3 className="text-sm font-semibold text-content">{detail.subject || "(no subject)"}</h3>
         <div className="mt-1 space-y-0.5 text-xs text-content-secondary">
@@ -117,7 +116,6 @@ export default function FloatingEmailView({ accountId, folder, uid }: FloatingEm
       {/* Event details (Join + RSVP) — renders nothing for non-invite mail */}
       <CalendarEventCard accountId={accountId} folder={folder} uid={uid} />
 
-      {/* Body */}
       <div className="flex-1 overflow-auto">
         {detail.sanitized_html || detail.plain_text ? (
           <MessageBody detail={detail} accountId={accountId} folder={folder} />

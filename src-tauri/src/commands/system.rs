@@ -97,7 +97,7 @@ pub fn is_default_mail_client() -> bool {
     is_default_native()
 }
 
-// ─── Client-side error sink ───────────────────────────────────────────
+// Client-side error sink
 //
 // Release builds ship without DevTools (gotcha #19), so a `console.warn` in
 // the frontend goes somewhere nobody can read — not the user, not us, not a

@@ -66,7 +66,7 @@ const HEAD_START: Duration = Duration::from_secs(6);
 /// synced again.
 const AGENT_REPEAT: Duration = Duration::from_secs(30);
 
-// ── One sync per folder ─────────────────────────────────────────────────────
+// One sync per folder
 
 #[derive(Default)]
 pub struct Gate {
@@ -138,7 +138,7 @@ pub fn gate(account_id: &str, folder: &str) -> Arc<Gate> {
     keyed(&GATES, format!("{account_id}\0{folder}"))
 }
 
-// ── What to look for ────────────────────────────────────────────────────────
+// What to look for
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Target {
@@ -326,7 +326,7 @@ pub(crate) fn plan(
     Ok(Plan { jobs: jobs.into_iter().map(|(_, j)| j).collect(), lead: hinted.is_some(), every: false })
 }
 
-// ── Running it ──────────────────────────────────────────────────────────────
+// Running it
 
 type Found = Arc<dyn Fn() -> bool + Send + Sync>;
 type SyncJob =

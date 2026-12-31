@@ -955,7 +955,7 @@ mod tests {
         assert_eq!(plan.batches, vec![(1, 25)]);
     }
 
-    // -------- per-batch checkpointing tests --------
+    // per-batch checkpointing tests
 
     fn setup_db() -> Connection {
         let conn = Connection::open_in_memory().expect("in-memory db");

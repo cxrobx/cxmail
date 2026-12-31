@@ -301,7 +301,7 @@ impl Frame {
     }
 }
 
-// ─── classification ───────────────────────────────────────────────────────
+// classification
 
 fn is_cell(name: &str) -> bool {
     name.eq_ignore_ascii_case("td") || name.eq_ignore_ascii_case("th")
@@ -394,7 +394,7 @@ fn is_meaningful_text(raw: &str) -> bool {
     !s.trim().is_empty()
 }
 
-// ─── tokenizer ────────────────────────────────────────────────────────────
+// tokenizer
 //
 // Byte scanning is safe here because every byte it matches on is ASCII, and a
 // UTF-8 continuation byte is never ASCII — so no slice can land mid-character

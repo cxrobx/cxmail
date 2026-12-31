@@ -28,8 +28,6 @@ pub const MAX_AGE: i64 = 14 * 86_400;
 /// waits until our clock gets there.
 pub const MAX_AHEAD: i64 = 300;
 
-// ── Pairing ─────────────────────────────────────────────────────────────────
-
 /// What makes two Macs a pair: the key they share, and this Mac's own name in
 /// the messages it sends.
 pub struct Pairing {
@@ -260,8 +258,6 @@ pub fn open(pairing: &Pairing, file: &[u8], now: i64) -> Result<Message, Rejecte
     }
     Ok(message)
 }
-
-// ── The folders ─────────────────────────────────────────────────────────────
 
 /// `AccountShare/outbox` and `AccountShare/inbox` in the app's data folder.
 /// `scripts/account_share_courier.py` moves files from each Mac's outbox to the

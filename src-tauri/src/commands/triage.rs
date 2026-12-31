@@ -200,8 +200,6 @@ fn parse_addrs(json: Option<&str>) -> Vec<String> {
         .unwrap_or_default()
 }
 
-// --- commands -------------------------------------------------------------
-
 #[tauri::command]
 pub async fn get_triage_status(state: State<'_, AppState>) -> Result<TriageStatus, AppError> {
     let mode = triage_gate::effective_mode();

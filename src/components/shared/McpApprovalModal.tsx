@@ -48,7 +48,6 @@ export default function McpApprovalModal() {
   return (
     <div className="fixed inset-0 z-[200] flex items-center justify-center bg-overlay">
       <div className="w-[440px] overflow-hidden rounded-xl border border-border bg-base-solid shadow-2xl">
-        {/* Header */}
         <div className="flex items-center gap-3 border-b border-border-subtle bg-surface px-4 py-3">
           <Shield className="h-5 w-5 text-warning" />
           <div className="flex-1">
@@ -74,7 +73,6 @@ export default function McpApprovalModal() {
           </div>
         </div>
 
-        {/* Actions */}
         <div className="flex items-center justify-end gap-2 px-4 py-3">
           <button
             onClick={() => handleResponse("denied")}

@@ -82,7 +82,7 @@ pub struct Verdict {
     pub score: f32,
 }
 
-// --- vocabularies ---------------------------------------------------------
+// vocabularies
 
 /// Automation tokens. Matched anywhere in the local part with a separator
 /// boundary — `googleads-noreply@` and `CloudPlatform-noreply@` are the common
@@ -184,8 +184,6 @@ const QUESTION_OPENERS: &[&str] = &[
     "who", "what", "when", "where", "why", "how", "which", "can", "could", "would",
     "will", "should", "do", "does", "did", "are", "is", "was", "have", "has", "any",
 ];
-
-// --- helpers --------------------------------------------------------------
 
 fn first_match<'a>(haystack: &str, needles: &[&'a str]) -> Option<&'a str> {
     needles.iter().copied().find(|n| haystack.contains(n))
@@ -327,7 +325,7 @@ pub fn strip_reply_prefix(subject: &str) -> &str {
     }
 }
 
-// --- the classifier -------------------------------------------------------
+// the classifier
 
 /// Returns `None` when the message does not belong in the queue.
 pub fn evaluate(c: &Candidate) -> Option<Verdict> {
@@ -346,7 +344,7 @@ pub fn evaluate(c: &Candidate) -> Option<Verdict> {
         return None;
     }
 
-    // --- lane A: operational alerts ---------------------------------------
+    // lane A: operational alerts
     let automated = has_automation_token(local);
     let ops_sender = OPS_SENDER_HINTS.iter().any(|h| sender.contains(h));
     if ops_sender || automated {
@@ -367,7 +365,7 @@ pub fn evaluate(c: &Candidate) -> Option<Verdict> {
         }
     }
 
-    // --- hard excludes ----------------------------------------------------
+    // hard excludes
     if matches!(c.category, Some("junk") | Some("promotions") | Some("social")) {
         return None;
     }
@@ -381,7 +379,7 @@ pub fn evaluate(c: &Candidate) -> Option<Verdict> {
         return None;
     }
 
-    // --- lane B: a human asking something ---------------------------------
+    // lane B: a human asking something
     let obligation = first_match(&low, OBLIGATION);
     let ask = first_match(&low, ASK);
     let question = real_question(&blob);

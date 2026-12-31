@@ -183,7 +183,7 @@ pub fn create_tables(conn: &Connection) -> rusqlite::Result<()> {
     )
 }
 
-// ─── Data types ───────────────────────────────────────────────────────────────
+// Data types
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Suppression {
@@ -574,7 +574,7 @@ pub struct StaleSend {
     pub step_order: i32,
 }
 
-// ─── Settings ─────────────────────────────────────────────────────────────────
+// Settings
 
 pub fn get_setting(conn: &Connection, key: &str) -> Result<Option<String>, AppError> {
     conn.query_row(
@@ -757,8 +757,6 @@ pub fn set_campaign_show_postal_address(
         .ok_or_else(|| AppError::General("campaign disappeared".into()))
 }
 
-// ─── Suppressions ─────────────────────────────────────────────────────────────
-
 pub fn list_suppressions(
     conn: &Connection,
     query: Option<&str>,
@@ -871,7 +869,7 @@ pub fn check_suppressed(
     }))
 }
 
-// ─── Campaign CRUD ────────────────────────────────────────────────────────────
+// Campaign CRUD
 
 /// A change starts here, before it reads anything. What it may do depends on where the
 /// campaign stands, and an approval landing between the read and the write would let the
@@ -1476,7 +1474,7 @@ pub fn remove_recipients(
     Ok(removed)
 }
 
-// ─── Fingerprints & Preview ───────────────────────────────────────────────────
+// Fingerprints & Preview
 
 pub fn compute_campaign_fingerprints(
     conn: &Connection,
@@ -1812,7 +1810,7 @@ fn select_preview_samples<'a>(
     out
 }
 
-// ─── Human-Only Approval / Resume & Pause / Stop ──────────────────────────────
+// Human-Only Approval / Resume & Pause / Stop
 
 /// What was on screen when a person said yes. Approving or resuming names all of it,
 /// and refuses when any of it is no longer true.
@@ -2596,7 +2594,7 @@ pub(super) fn pause_campaigns_for_disabled_sender(
     Ok(ids.len())
 }
 
-// ─── Queries (List / Detail / Sidebar Summary) ───────────────────────────────
+// Queries (List / Detail / Sidebar Summary)
 
 pub fn list_campaigns(
     conn: &Connection,
@@ -2863,7 +2861,7 @@ pub fn get_campaign_detail(
     }))
 }
 
-// ─── Runner DB Primitives ─────────────────────────────────────────────────────
+// Runner DB Primitives
 
 /// Move any `sending` row older than `stale_after_secs` to `unknown` so it is
 /// surfaced accurately and NEVER retried.
@@ -3495,7 +3493,7 @@ pub fn complete_claimed_send_at(
     Ok(completed_name)
 }
 
-// ─── Stop-Rule State Mutations ────────────────────────────────────────────────
+// Stop-Rule State Mutations
 
 pub fn mark_recipient_replied(
     conn: &Connection,
@@ -3740,7 +3738,7 @@ pub fn daily_digest_stats(
     })
 }
 
-// ─── Internal Helpers ─────────────────────────────────────────────────────────
+// Internal Helpers
 
 pub fn resolve_account_by_id_or_email(
     conn: &Connection,

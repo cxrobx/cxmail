@@ -19,7 +19,7 @@ import { Node } from "@tiptap/core";
 
 export const HTML_BLOCK_CLASS = "cx-html-block";
 
-// ─── Editable-block plumbing ────────────────────────────────────────────────
+// Editable-block plumbing
 //
 // Inside an editable block ProseMirror never sees the keystrokes: `stopEvent`
 // and `ignoreMutation` hand the whole subtree to the browser's native

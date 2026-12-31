@@ -710,7 +710,6 @@ export default function CommandPalette({ open, onClose }: CommandPaletteProps) {
     el?.scrollIntoView({ block: "nearest" });
   }, [selectedIndex]);
 
-  // Group by category
   const grouped: { category: string; items: (Command & { globalIndex: number })[] }[] = [];
   let currentCat = "";
   filtered.forEach((cmd, i) => {

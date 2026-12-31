@@ -323,7 +323,7 @@ async fn settle(a: &TestMac, b: &TestMac) -> (Vec<Outcome>, Vec<Outcome>) {
     panic!("the two Macs never stopped talking");
 }
 
-// ── The ordinary case ───────────────────────────────────────────────────────
+// The ordinary case
 
 #[tokio::test]
 async fn signing_in_on_one_mac_adds_the_account_to_the_other() {
@@ -619,7 +619,7 @@ async fn an_answer_that_could_not_be_left_is_left_later() {
     assert_eq!(laptop.event(DANA).as_deref(), Some("other:already_works"));
 }
 
-// ── 1. A sign-in that works is never replaced ───────────────────────────────
+// 1. A sign-in that works is never replaced
 
 #[tokio::test]
 async fn rule_1_a_working_sign_in_is_never_replaced() {
@@ -712,7 +712,7 @@ async fn rule_1_signing_in_by_hand_wins_over_one_being_checked() {
     }
 }
 
-// ── 2. Saved only after it was tried, and for the right address ─────────────
+// 2. Saved only after it was tried, and for the right address
 
 #[tokio::test]
 async fn rule_2_only_a_tried_sign_in_for_that_address_is_saved() {
@@ -936,7 +936,7 @@ async fn rule_2_a_save_that_fails_halfway_is_undone() {
     }
 }
 
-// ── 3. Nothing unsealed anywhere ────────────────────────────────────────────
+// 3. Nothing unsealed anywhere
 
 static LOGGED: LazyLock<Mutex<String>> = LazyLock::new(Default::default);
 
@@ -1041,7 +1041,7 @@ fn rule_3_the_folders_are_private_to_this_user() {
     assert!(!mac.dir.join("AccountShare").exists());
 }
 
-// ── 4. Altered, foreign and replayed files ──────────────────────────────────
+// 4. Altered, foreign and replayed files
 
 #[tokio::test]
 async fn rule_4_a_file_that_isnt_exactly_ours_is_refused() {
@@ -1172,7 +1172,7 @@ fn only_a_full_strength_key_pairs_two_macs() {
     assert!(Pairing::from_item(KEY).is_err(), "a pairing names its Mac");
 }
 
-// ── 5. Hidden and outreach accounts ─────────────────────────────────────────
+// 5. Hidden and outreach accounts
 
 #[tokio::test]
 async fn rule_5_a_hidden_or_outreach_account_is_never_added() {
@@ -1293,7 +1293,7 @@ async fn rule_5_a_hidden_account_on_both_macs_can_still_be_repaired() {
     assert_eq!(laptop.asks(DANA).await, Asked::NoNeed);
 }
 
-// ── 6. Removing an account ──────────────────────────────────────────────────
+// 6. Removing an account
 
 #[tokio::test]
 async fn rule_6_a_removed_account_stays_removed() {
@@ -1374,7 +1374,7 @@ async fn rule_6_an_account_removed_during_the_check_is_not_saved() {
     }
 }
 
-// ── 7. A network failure is not a dead sign-in ──────────────────────────────
+// 7. A network failure is not a dead sign-in
 
 #[tokio::test]
 async fn rule_7_not_knowing_changes_nothing_and_asks_nothing() {
@@ -1523,7 +1523,7 @@ async fn real_google_answers_the_way_we_read_it() {
     assert!(matches!(live.mail(&accounts[0], &refused).await, Tried::Refused));
 }
 
-// ── The real servers' answers, from stand-ins ───────────────────────────────
+// The real servers' answers, from stand-ins
 
 mod google {
     use super::super::live::Live;

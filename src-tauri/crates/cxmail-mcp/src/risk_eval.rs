@@ -136,7 +136,7 @@ pub async fn run(db_path: &Path) -> anyhow::Result<()> {
     let trust = db::needs_you::sender_trust(&conn)?;
     let accounts = db::accounts::list(&conn)?;
 
-    // ── Positives: provider Spam, read-only ────────────────────────────
+    // Positives: provider Spam, read-only
     let mut samples: Vec<Sample> = Vec::new();
     for account in &accounts {
         let folder = db::folders::folder_for_account(&conn, &account.id, &account.provider, "spam");
@@ -172,7 +172,7 @@ pub async fn run(db_path: &Path) -> anyhow::Result<()> {
         }
     }
 
-    // ── Negatives: cached inbox mail from non-correspondents ───────────
+    // Negatives: cached inbox mail from non-correspondents
     {
         let mut stmt = conn.prepare(
             "SELECT m.account_id, m.uid, coalesce(m.from_email,''), m.from_name, m.to_list, m.cc_list, m.date, m.subject,

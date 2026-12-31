@@ -355,7 +355,7 @@ mod tests {
         );
     }
 
-    // ─── Normalizers (gotcha #30) ─────────────────────────────
+    // Normalizers (gotcha #30)
 
     #[test]
     fn normalize_message_id_accepts_all_three_spellings() {

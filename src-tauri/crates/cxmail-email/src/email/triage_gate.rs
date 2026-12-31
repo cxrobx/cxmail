@@ -337,7 +337,7 @@ fn truncate_chars(s: &str, max: usize) -> (&str, bool) {
     }
 }
 
-// --- redaction ------------------------------------------------------------
+// redaction
 //
 // Applied to the BODY and SUBJECT only. Envelope addresses are deliberately
 // sent intact: who wrote and who was copied is most of what decides whether a
@@ -657,7 +657,7 @@ mod tests {
         }
     }
 
-    // --- the mode is the outermost gate ---------------------------------
+    // the mode is the outermost gate
 
     #[test]
     fn off_is_the_default_for_anything_unrecognized() {
@@ -683,7 +683,7 @@ mod tests {
         assert!(TriageMode::On.may_surface());
     }
 
-    // --- layer 1: the blocklist -----------------------------------------
+    // layer 1: the blocklist
 
     #[test]
     fn a_financial_sender_is_withheld_and_named() {
@@ -727,7 +727,7 @@ mod tests {
         }
     }
 
-    // --- layer 2: redaction is what actually has to hold ----------------
+    // layer 2: redaction is what actually has to hold
 
     #[test]
     fn a_forwarded_wire_confirmation_from_gmail_is_redacted_not_blocked() {
@@ -969,7 +969,7 @@ mod tests {
         assert!(safe.body.contains("[email]"));
     }
 
-    // --- fail closed -----------------------------------------------------
+    // fail closed
 
     #[test]
     fn no_cached_body_is_withheld_rather_than_sent_as_headers() {
@@ -1048,7 +1048,7 @@ mod tests {
         }
     }
 
-    // --- truncation ------------------------------------------------------
+    // truncation
 
     #[test]
     fn truncation_never_splits_a_character() {

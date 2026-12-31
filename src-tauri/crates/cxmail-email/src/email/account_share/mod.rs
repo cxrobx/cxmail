@@ -119,7 +119,7 @@ pub struct Change {
     pub outcome: Outcome,
 }
 
-// ── Trying a sign-in ────────────────────────────────────────────────────────
+// Trying a sign-in
 
 /// What a server said to a sign-in.
 #[derive(Debug)]
@@ -160,7 +160,7 @@ pub trait Vault: Sync {
     fn forget_copies(&self, keys: &[String]);
 }
 
-// ── Noticed elsewhere ───────────────────────────────────────────────────────
+// Noticed elsewhere
 
 static REFUSED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 
@@ -183,7 +183,7 @@ pub fn take_refused() -> BTreeSet<String> {
     std::mem::take(&mut *REFUSED.safe_lock())
 }
 
-// ── Signing in by hand ──────────────────────────────────────────────────────
+// Signing in by hand
 
 /// How often sharing was turned on since CXMail opened.
 static ROUND: AtomicU64 = AtomicU64::new(0);
@@ -271,7 +271,7 @@ pub fn save_calendar(
     Ok(())
 }
 
-// ── Sending ─────────────────────────────────────────────────────────────────
+// Sending
 
 /// One pass of one Mac's side.
 pub struct Mac<'a, V, P> {
@@ -498,7 +498,7 @@ impl<V: Vault, P: Probe> Mac<'_, V, P> {
         self.folders.post(&seal::seal(self.pairing, &message)?)
     }
 
-    // ── Receiving ───────────────────────────────────────────────────────────
+    // Receiving
 
     /// Act on everything that has arrived.
     pub async fn take_in(&self, retries: &mut Retries) -> Vec<Change> {
@@ -796,7 +796,7 @@ impl<V: Vault, P: Probe> Mac<'_, V, P> {
         Ok(Some(Some(Outcome::CalendarConnected)))
     }
 
-    // ── Our own sign-ins ────────────────────────────────────────────────────
+    // Our own sign-ins
 
     async fn own_mail(&self, account: &Account) -> Own {
         let Some(key) = mail_key(account) else { return Own::Unclear };
@@ -836,7 +836,7 @@ impl<V: Vault, P: Probe> Mac<'_, V, P> {
             .is_some_and(|s| oauth2::missing_gcal_scopes(s.reveal()).is_empty()))
     }
 
-    // ── Small things ────────────────────────────────────────────────────────
+    // Small things
 
     fn unclear(&self, email: &str, why: &str) -> Result<Option<Outcome>, AppError> {
         log::info!("account sharing: can't check {email} yet: {why}");

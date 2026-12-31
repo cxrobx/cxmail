@@ -767,7 +767,7 @@ pub async fn get_valid_gcal_access_token(email: &str) -> Result<String, AppError
     Ok(access)
 }
 
-// ─── Outlook (Microsoft) OAuth2 ───────────────────────────────────────
+// Outlook (Microsoft) OAuth2
 
 /// Start the Outlook OAuth2 flow. Same PKCE+loopback pattern as Gmail.
 pub fn start_outlook_oauth(ctx: AppCtx, share: Share) -> Result<(String, u16), AppError> {

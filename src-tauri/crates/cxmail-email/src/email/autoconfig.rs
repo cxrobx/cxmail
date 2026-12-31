@@ -607,7 +607,7 @@ mod tests {
         assert_eq!(domain_of("trailing@"), None);
     }
 
-    // ---- against the real vendored snapshot ----
+    // against the real vendored snapshot
 
     #[test]
     fn the_bundled_snapshot_is_actually_embedded() {
@@ -673,7 +673,7 @@ mod tests {
         assert!(usable > 100, "only {usable} bundled configs are usable");
     }
 
-    // ---- MX suffix walking (tier 3b) ----
+    // MX suffix walking (tier 3b)
 
     /// Turning an MX hostname into something the ISPDB knows is the whole
     /// point of tier 3b. "Strip one label" is the obvious approach and it is
