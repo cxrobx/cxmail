@@ -10,12 +10,6 @@ from PIL import Image, ImageChops, ImageDraw, ImageFilter
 SIZE = 1024
 
 
-def rgba_image(rgb_array, alpha=255):
-    """Create an RGBA image from an RGB array."""
-    alpha_channel = np.full((*rgb_array.shape[:2], 1), alpha, dtype=np.uint8)
-    return Image.fromarray(np.concatenate((rgb_array, alpha_channel), axis=2))
-
-
 def superellipse_mask(size, exponent=5.4, inset=18):
     """Generate an Apple-style continuous-corner mask with oversampling."""
     render_size = size * 2
@@ -30,74 +24,6 @@ def superellipse_mask(size, exponent=5.4, inset=18):
     feather = np.clip((1.01 - values) / 0.01, 0.0, 1.0)
     mask = Image.fromarray((feather * 255).astype(np.uint8))
     return mask.resize((size, size), Image.LANCZOS)
-
-
-def diagonal_gradient(size, start, end):
-    """Create a soft diagonal gradient."""
-    x = np.linspace(0.0, 1.0, size, dtype=np.float32)
-    y = np.linspace(0.0, 1.0, size, dtype=np.float32)
-    xx, yy = np.meshgrid(x, y)
-    blend = np.clip((xx * 0.52) + (yy * 0.84), 0.0, 1.0)[..., None]
-
-    start_rgb = np.array(start, dtype=np.float32)
-    end_rgb = np.array(end, dtype=np.float32)
-    rgb = (start_rgb * (1.0 - blend)) + (end_rgb * blend)
-    return rgba_image(np.clip(rgb, 0, 255).astype(np.uint8))
-
-
-def radial_overlay(size, center, radius, color, alpha, power=1.9):
-    """Create a radial light or shade layer."""
-    x = np.linspace(0.0, 1.0, size, dtype=np.float32)
-    y = np.linspace(0.0, 1.0, size, dtype=np.float32)
-    xx, yy = np.meshgrid(x, y)
-
-    distance = np.sqrt((xx - center[0]) ** 2 + (yy - center[1]) ** 2)
-    falloff = np.clip(1.0 - (distance / radius), 0.0, 1.0) ** power
-
-    rgb = np.zeros((size, size, 3), dtype=np.uint8)
-    rgb[..., 0] = color[0]
-    rgb[..., 1] = color[1]
-    rgb[..., 2] = color[2]
-
-    layer = rgba_image(rgb)
-    layer.putalpha(Image.fromarray((falloff * alpha).astype(np.uint8)))
-    return layer
-
-
-def vertical_alpha_layer(size, color, top_alpha, bottom_alpha, height=1.0):
-    """Create a vertical alpha ramp."""
-    y = np.linspace(0.0, 1.0, size, dtype=np.float32)
-    ramp = np.clip(1.0 - (y / max(height, 0.001)), 0.0, 1.0)
-    alpha = (bottom_alpha + ((top_alpha - bottom_alpha) * ramp)).astype(np.uint8)
-
-    rgb = np.zeros((size, size, 3), dtype=np.uint8)
-    rgb[..., 0] = color[0]
-    rgb[..., 1] = color[1]
-    rgb[..., 2] = color[2]
-
-    layer = rgba_image(rgb)
-    layer.putalpha(Image.fromarray(np.repeat(alpha[:, None], size, axis=1)))
-    return layer
-
-
-def masked_alpha_composite(base, overlay, mask):
-    """Composite a layer after clipping it to the icon mask."""
-    clipped = overlay.copy()
-    clipped.putalpha(ImageChops.multiply(clipped.split()[3], mask))
-    return Image.alpha_composite(base, clipped)
-
-
-def masked_shadow(size, shape_drawer, mask, fill, blur, offset=(0, 0)):
-    """Draw a blurred shadow that stays inside the icon body."""
-    shadow = Image.new("RGBA", (size, size), (0, 0, 0, 0))
-    shadow_draw = ImageDraw.Draw(shadow)
-    shape_drawer(shadow_draw, offset)
-    shadow = shadow.filter(ImageFilter.GaussianBlur(radius=blur))
-    shadow.putalpha(ImageChops.multiply(shadow.split()[3], mask))
-
-    tint = Image.new("RGBA", (size, size), fill)
-    tint.putalpha(shadow.split()[3])
-    return tint
 
 
 def create_icon():

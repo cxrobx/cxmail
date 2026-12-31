@@ -138,22 +138,6 @@ pub fn upsert_calendar(
     .map_err(AppError::Database)
 }
 
-pub fn ensure_primary_calendar(conn: &Connection, account_id: &str) -> Result<i64, AppError> {
-    conn.execute(
-        "INSERT INTO gcal_calendars
-         (account_id, gcal_calendar_id, summary, is_primary)
-         VALUES (?1, 'primary', 'Primary', 1)
-         ON CONFLICT(account_id, gcal_calendar_id) DO NOTHING",
-        params![account_id],
-    )?;
-    conn.query_row(
-        "SELECT id FROM gcal_calendars WHERE account_id=?1 AND gcal_calendar_id='primary'",
-        params![account_id],
-        |r| r.get(0),
-    )
-    .map_err(AppError::Database)
-}
-
 pub fn list_calendars(
     conn: &Connection,
     account_id: &str,

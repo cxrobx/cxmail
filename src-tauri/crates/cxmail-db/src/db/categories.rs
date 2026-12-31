@@ -31,20 +31,6 @@ pub fn get_sender_category(conn: &Connection, email: &str) -> Result<Option<Stri
     Ok(None)
 }
 
-pub fn set_sender_category(
-    conn: &Connection,
-    email_pattern: &str,
-    category: &str,
-) -> Result<(), AppError> {
-    conn.execute(
-        "INSERT INTO sender_categories (email_pattern, category)
-         VALUES (?1, ?2)
-         ON CONFLICT(email_pattern) DO UPDATE SET category = excluded.category",
-        params![email_pattern, category],
-    )?;
-    Ok(())
-}
-
 pub fn update_message_category(
     conn: &Connection,
     account_id: &str,

@@ -151,13 +151,6 @@ const FINANCIAL_SENDERS: &[&str] = &[
     "geico.com", "progressive.com", "statefarm.com", "allstate.com",
 ];
 
-/// How many domains the financial blocklist currently holds. Reported by the
-/// probe so "the blocklist is in place" is something the operator reads off the
-/// run, not something they take on trust.
-pub fn financial_domain_count() -> usize {
-    FINANCIAL_SENDERS.len()
-}
-
 /// A message offered to the gate. Borrowed, so nothing is copied for a message
 /// that turns out to be withheld.
 pub struct MessageForTriage<'a> {

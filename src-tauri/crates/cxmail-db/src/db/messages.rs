@@ -917,10 +917,6 @@ pub fn set_delivered_to_batch(
 /// A row written before those columns existed, or by a path that stored a bare
 /// string, degrades to no addresses rather than an error — this feeds a
 /// default, never a correctness decision.
-pub(crate) fn addresses_from_json_pub(json: &str) -> Vec<String> {
-    addresses_from_json(json)
-}
-
 fn addresses_from_json(json: &str) -> Vec<String> {
     let Ok(value) = serde_json::from_str::<serde_json::Value>(json) else {
         return Vec::new();
@@ -2031,19 +2027,6 @@ pub fn get_recent_uids_for_folder(
         })?
         .collect::<Result<Vec<_>, _>>()?;
     Ok(uids)
-}
-
-pub fn get_max_uid_for_folder(
-    conn: &Connection,
-    account_id: &str,
-    folder_name: &str,
-) -> Result<u32, AppError> {
-    conn.query_row(
-        "SELECT COALESCE(MAX(uid), 0) FROM messages WHERE account_id = ?1 AND folder_name = ?2",
-        params![account_id, folder_name],
-        |row| row.get::<_, i64>(0).map(|value| value as u32),
-    )
-    .map_err(AppError::Database)
 }
 
 pub fn delete_folder_cache(
