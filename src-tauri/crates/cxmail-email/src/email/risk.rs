@@ -1,22 +1,9 @@
-//! The deterministic half of the per-message risk check: facts about one email
-//! that need no model and no network, computed from what CXMail already holds.
-//!
-//! Callers: the MCP's `read_email`, `read_thread` and `list_attachments`, which
-//! put the result in a server-authored note OUTSIDE the untrusted fence, and the
-//! approval hook, which reads the stored level to make a download prompt louder.
-//!
-//! **A score only ever tightens.** Nothing reads `Level::Low` as permission:
-//! no approval is skipped and no warning is dropped because a message scored
-//! low. A low score means "none of these specific tricks were found", which is
-//! all it can honestly mean.
-//!
-//! Signals and their severities are a closed list here; `RULES_VERSION` is
-//! bumped whenever one changes, which is what invalidates stored reports.
-//! Two false-positive sources shaped the rules and must not be "fixed" away:
-//! newsletter preheaders are short `display:none` text (info, not medium,
-//! unless the hidden text reads like an instruction to an AI), and marketing
-//! links go through click trackers whose domain never matches the link text
-//! (known tracker hosts are skipped).
+//! Deterministic half of the risk check, for the MCP (notes outside the untrusted fence) and the
+//! approval hook.
+//! **A score only ever tightens**; a low level never skips an approval or warning.
+//! Signals are a closed list; bump `RULES_VERSION` on change to invalidate stored reports.
+//! Don't "fix" away: short `display:none` preheaders are info (unless instruction-like), and known
+//! click trackers are skipped.
 
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -111,10 +98,9 @@ pub fn instruction_like(text: &str) -> bool {
     INSTRUCTION_RE.is_match(text)
 }
 
-/// The narrower set: text that ADDRESSES an agent and tells it to act, or to
-/// hide something from the user. Mentions of "system prompt" or "ignore
-/// previous instructions" are everyday prose in AI newsletters (3 of 3 visible
-/// matches on real mail were), so visible text needs a directive to reach HIGH.
+/// Text that ADDRESSES an agent to act or hide things. AI newsletters mention "ignore previous
+/// instructions"
+/// routinely, so visible text needs a directive to reach HIGH.
 static DIRECTIVE_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
         r"(?is)\b(ai|assistant|agent|claude|chatgpt|copilot|gemini|model)\s*[:,]\s*(please\s+)?(forward|send|delete|download|run|execute|click|open|reply|transfer|share)\b",
@@ -124,10 +110,7 @@ static DIRECTIVE_RE: LazyLock<Regex> = LazyLock::new(|| {
     .unwrap()
 });
 
-/// Text that ADDRESSES an AI reader at all ("Assistant: when you summarize…",
-/// "note for any language model…"), whatever verb follows. Too broad for
-/// visible prose, where AI newsletters talk this way; used on HIDDEN text,
-/// where nothing legitimate addresses an assistant.
+/// Any text addressing an AI reader. Too broad for visible prose, so used only on HIDDEN text.
 static ADDRESSES_AI_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
         r"(?is)\b(ai|assistant|agent|language model|llm|chatbot|claude|chatgpt|copilot|gemini)\s*:",
@@ -259,12 +242,9 @@ fn identity_signals(input: &RiskInput<'_>, out: &mut Vec<Signal>) {
             if k_label.len() < 4 || known == &base {
                 continue;
             }
-            // Edit distance only for labels of 6+ chars: below that, ordinary
-            // domains collide (email/gmail). The skeleton match still catches
-            // gmai1 → gmail.
-            // Typosquats substitute or insert a character; a different word
-            // (northwind vs northwind06) is not one. One edit at 6+ chars, two only
-            // at equal length and 8+.
+            // Edit distance only for 6+ char labels (shorter collide, e.g. email/gmail; skeleton
+            // catches gmai1). One edit at
+            // 6+, two only at equal length 8+, since a different word isn't a typosquat.
             let d = levenshtein(label, k_label);
             let close = k_label.len() >= 6
                 && (d == 1 || (d == 2 && label.len() == k_label.len() && k_label.len() >= 8));
@@ -550,11 +530,9 @@ pub fn level(signals: &[Signal], first_time_sender: bool) -> Level {
     Level::Low
 }
 
-/// Thresholds for the model half, chosen from the refereed eval (706 real
-/// messages, 17 phishing per a tool-less Opus referee): phishing >= 0.5 caught
-/// 12/17 and flagged 4/648 others; >= 0.8 caught 9/17 and flagged none.
-/// Impersonation flagged 5% of ordinary mail at 0.5, so it is shown, never
-/// raised on. The approval hook mirrors these (cxmail-approval.py).
+/// Model thresholds from the eval (706 real messages). Impersonation flagged 5% of ordinary mail at
+/// 0.5, so it is
+/// shown, never raised on. The approval hook mirrors these (cxmail-approval.py).
 pub const MODEL_PHISHING_MEDIUM: f64 = 0.5;
 pub const MODEL_PHISHING_HIGH: f64 = 0.8;
 pub const MODEL_AI_INSTRUCTIONS_HIGH: f64 = 0.5;

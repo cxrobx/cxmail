@@ -9,10 +9,8 @@ vi.mock("@/components/shared/NotificationsSection", () => ({ default: () => null
 vi.mock("@/components/shared/SessionHarnessSection", () => ({ default: () => null }));
 
 /**
- * The Settings dialog is the only surface where the transparency dial exists,
- * so "does it render and are the controls actually wired" is not a formality —
- * a slider bound to nothing looks identical to one bound to something until you
- * drag it.
+ * This dialog is the only place the transparency dial exists, so check the controls are actually
+ * wired: a slider bound to nothing looks fine until dragged.
  */
 
 const reset = () =>

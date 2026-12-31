@@ -1,15 +1,8 @@
-//! Agent-proposed scheduled sends awaiting a person's approval (schema v73,
-//! `specs/scheduled-send-proposals.md`).
-//!
-//! A proposal is a snapshot, never a schedule: the MCP's
-//! `propose_scheduled_send` writes one `send_proposals` row plus one
-//! `send_proposal_items` row per draft (full To/Cc/Bcc, subject, draft digest)
-//! and nothing else. Only a person approving on the desktop or in CXMail Remote
-//! turns items into `scheduled_emails` rows — see
-//! `cxmail_mcp::send_proposals::approve_with_drafts`, the one writer that does.
-//!
-//! This module is plain persistence. Every time comparison wraps both operands
-//! in `datetime()` (gotcha #23 / `specs/scheduled-send-reliability.md`).
+//! Agent-proposed scheduled sends (v73, `specs/scheduled-send-proposals.md`).
+//! `propose_scheduled_send` only writes a
+//! snapshot; only a person's approval creates `scheduled_emails` rows
+//! (`cxmail_mcp::send_proposals::approve_with_drafts`).
+//! Every time comparison wraps both operands in `datetime()` (gotcha #23).
 
 use crate::error::AppError;
 use rusqlite::{params, Connection, OptionalExtension};
@@ -321,10 +314,9 @@ pub fn withdraw(conn: &Connection, id: &str) -> Result<(), AppError> {
     Ok(())
 }
 
-/// Atomically claim a pending, unexpired proposal for approval: pending →
-/// approved in one conditional UPDATE, so two approvers (desktop and phone)
-/// cannot both schedule it. Returns false when someone else got there first,
-/// it was rejected, or it has expired.
+/// Atomically claim a pending, unexpired proposal (pending to approved in one UPDATE), so desktop
+/// and phone can't
+/// both schedule it. False if already taken, rejected or expired.
 pub fn claim_for_approval(conn: &Connection, id: &str, surface: &str) -> Result<bool, AppError> {
     Ok(conn.execute(
         "UPDATE send_proposals

@@ -7,16 +7,8 @@ export interface SchedulePreset {
 }
 
 /**
- * Schedule-send presets for the compose menu, resolved fresh each time it opens.
- *
- * Wording matches SnoozePopover deliberately, because it shares the same math:
- * `getNextMonday` always jumps to the FOLLOWING Monday, so on a Monday it means
- * seven days out. Labelling that "Monday morning" is unreadable on a Monday
- * night — hence "Next week", with the caller rendering the resolved date under
- * it so the row can never be ambiguous.
- *
- * The icons live with the caller; this module stays React-free so the collision
- * rule below is testable on its own.
+ * `getNextMonday` always means the FOLLOWING Monday, so the label is "Next week" with the date
+ * shown. Icons stay with the caller so this module is React-free.
  */
 export function buildSchedulePresets(): SchedulePreset[] {
   const tomorrow = getTomorrowMorning();

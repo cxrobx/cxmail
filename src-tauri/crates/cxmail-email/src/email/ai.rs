@@ -17,20 +17,16 @@ pub(crate) async fn call_inference(
         .await
 }
 
-/// Appended to every prose-generating system prompt below.
-///
-/// This is the cheap half. `call_inference_prose` is the half that holds: the
-/// model is told, and then the output is normalized regardless. Wording moves
-/// the odds; it does not make a rule absolute (gotcha #47).
+/// Appended to every prose system prompt. Wording only moves the odds; `call_inference_prose`
+/// normalizes the
+/// output regardless (gotcha #47).
 pub(crate) const NO_LONG_DASH_RULE: &str =
     "- Never use an em-dash (\u{2014}), a spaced en-dash, or any other long dash. \
 Use a comma, colon, period, or parentheses instead, and never a hyphen as a stand-in.";
 
-/// `call_inference` for anything whose output is prose the user may send.
-///
-/// Applies the house dash rule to the model's answer. Deliberately NOT used by
-/// `parse_search_query` or `validate_draft`, whose responses are JSON destined
-/// for a parser rather than for a mailbox.
+/// `call_inference` for prose the user may send: applies the house dash rule. Deliberately not used
+/// for JSON
+/// responses (`parse_search_query`, `validate_draft`).
 async fn call_inference_prose(
     client: &InferenceClient,
     system_prompt: &str,
@@ -42,12 +38,9 @@ async fn call_inference_prose(
     Ok(crate::email::dashes::normalize_dashes(&raw).text)
 }
 
-/// Cut `text` to at most `max` BYTES, backing up to a char boundary.
-///
-/// `text.len()` is bytes and `&text[..max]` PANICS when `max` lands inside a
-/// multi-byte sequence — a length check is not a boundary check (gotcha #21b).
-/// Every caller passes arbitrary email text, so any message whose 6000th byte
-/// falls mid-character would have taken down the AI path.
+/// Cut to at most `max` BYTES on a char boundary: `&text[..max]` PANICS mid-character, and callers
+/// pass arbitrary
+/// email text (gotcha #21b).
 fn truncate(text: &str, max: usize) -> &str {
     if text.len() <= max {
         return text;
@@ -59,10 +52,9 @@ fn truncate(text: &str, max: usize) -> &str {
     &text[..end]
 }
 
-/// Generate a draft reply to an email. If `voice_ctx` is provided, the reply is
-/// written in the user's extracted voice; otherwise a generic assistant tone is used.
-/// `voice_ctx` should be the assembled output of `build_voice_context`, optionally
-/// including per-recipient few-shot examples and learned preferences.
+/// Draft a reply. With `voice_ctx` (from `build_voice_context`, optionally with few-shot and
+/// preferences) it uses
+/// the user's voice, else a generic tone.
 pub async fn generate_reply(
     client: &InferenceClient,
     original_email: &str,
@@ -102,31 +94,13 @@ Match the formality level of the original email.".to_string(),
     call_inference_prose(client, &system, &user, 500, 0.7).await
 }
 
-/// Assemble voice context XML blocks from stored JSON plus optional per-recipient
-/// few-shot and learned preferences.
-///
-/// Precedence for the `<voice-profile>` block:
-///   1. `recipient_profile_json` — distilled profile of how the user writes to this specific person
-///   2. `archetype_profile_json` — distilled profile of the archetype this recipient maps to
-///   3. `profile_json`           — account-level voice profile (fallback)
-///
-/// When a `recipient_profile_json` is present, raw `recipient_examples` are
-/// capped at 1 because the structured profile already captures the patterns.
-///
-/// `pinned_rules` (`db::voice_pinned_rules`) outrank all of the above and are
-/// emitted FIRST, as absolutes. Everything else in this context is a
-/// *description* of past behaviour, and a description is something a model may
-/// reasonably trade off against the request; a pinned rule is an instruction
-/// from the user that it may not. Ordering is the caller's contract —
-/// account-wide rules then recipient-specific ones, so the more specific rule
-/// reads last and wins.
-///
-/// `suggestions` come from the same store and the same person, and are the
-/// opposite kind: preferences the model is told to weigh. They follow the rules
-/// and lead the derived profile, because what the user says they like is better
-/// evidence than what they happened to do.
-///
-/// Returns None if no usable profile data exists (graceful degradation).
+/// Assemble voice context. `<voice-profile>` precedence: recipient, archetype, then account
+/// (`profile_json`).
+/// With a recipient profile, `recipient_examples` are capped at 1.
+/// `pinned_rules` are emitted FIRST as absolutes (account-wide then recipient-specific, so the
+/// specific one wins).
+/// `suggestions` follow as preferences to weigh, ahead of the derived profile.
+/// Returns None if there is no usable data.
 #[allow(clippy::too_many_arguments)]
 pub fn build_voice_context_full(
     profile_json: &str,
@@ -209,10 +183,8 @@ pub fn build_voice_context_full(
     if let Some(core) = build_voice_context(effective_profile, examples_json) {
         blocks.push(core);
     } else if recipient_examples.is_empty() && learned_preferences.is_empty() && blocks.is_empty() {
-        // `blocks` is non-empty only when rules or suggestions were emitted
-        // above. Either is reason enough to build a context on its own — bailing
-        // out here would drop what the user asked for with any recipient who has
-        // no profile yet, which is most of them.
+        // `blocks` holds rules or suggestions; bailing here would drop them for recipients with no
+        // profile yet.
         return None;
     }
 
@@ -235,10 +207,9 @@ pub fn build_voice_context_full(
     }
 }
 
-/// Assemble `<voice-profile>` and `<voice-examples>` XML blocks from stored JSON.
-/// Returns None if either JSON is unparseable (graceful degradation to generic prompt).
-/// Total context is capped at ~3500 chars; lowest-priority profile fields and extra
-/// examples are dropped first.
+/// Build `<voice-profile>` and `<voice-examples>` XML; None if either JSON is unparseable. Capped
+/// at ~3500 chars,
+/// dropping low-priority fields and extra examples first.
 pub fn build_voice_context(profile_json: &str, examples_json: &str) -> Option<String> {
     const PROFILE_BUDGET: usize = 2000;
     const EXAMPLES_BUDGET: usize = 1500;
@@ -563,13 +534,9 @@ Return ONLY the JSON object, no markdown fences, no explanation."#
 
 /* Draft review */
 
-/// One contextual problem found in an outgoing draft.
-///
-/// Deliberately narrower than the frontend's `Finding`: this covers only what
-/// needs the model. Mechanical checks (recipients, placeholders, dead links,
-/// missing attachment) run instantly in `src/lib/draftValidation.ts` and are
-/// never asked of the LLM — asking would spend a round trip to duplicate an
-/// answer we already have, and invite it to disagree with itself.
+/// A draft problem that needs the model. Mechanical checks run in `src/lib/draftValidation.ts` and
+/// are never
+/// asked of the LLM.
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
 pub struct DraftFinding {
     pub category: String,
@@ -607,24 +574,11 @@ fn strip_fence(response: &str) -> &str {
         .trim()
 }
 
-/// Parse and SANITIZE the model's response.
-///
-/// Split out as a pure function because every interesting failure lives here
-/// and none of it needs a network call to test. Four guards:
-///
-/// 1. **A `quote` that isn't in the body is dropped.** Models paraphrase, and
-///    the frontend turns `quote` into a find-and-replace against the real
-///    document. A near-miss quote would produce an Apply button that silently
-///    does nothing — worse than no button. Whitespace is normalized before
-///    comparing, since the draft's plain text may wrap differently.
-/// 2. **Unknown severity/category fall back** rather than reaching the UI as
-///    an unstyled string.
-/// 3. **Findings with no title are dropped** — nothing to show.
-/// 4. **Capped at MAX_FINDINGS**, so a runaway response can't flood the panel.
-///
-/// A response that is not JSON at all yields an error; a response that is a
-/// well-formed empty array yields an empty vec, which is the common and
-/// correct answer for a clean draft.
+/// Parse and SANITIZE the response. Drop a `quote` not in the body (whitespace-normalized), since
+/// the frontend
+/// find-and-replaces it; unknown severity/category fall back; drop untitled findings; cap at
+/// MAX_FINDINGS.
+/// Non-JSON errors; an empty array is the normal clean result.
 pub fn parse_draft_findings(response: &str, body_text: &str) -> Result<Vec<DraftFinding>, AppError> {
     let cleaned = strip_fence(response);
     let raw: Vec<DraftFinding> = serde_json::from_str(cleaned).map_err(|e| {
@@ -665,16 +619,9 @@ fn normalize_ws(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// Review a draft for problems that need judgement rather than pattern matching.
-///
-/// `pinned_rules` is the load-bearing input. Those are the user's absolute
-/// instructions (v51) — "always address Sam Ellis as Bro. Ellis" — and until
-/// now nothing in CXMail ever *verified* one was honoured; `compose_draft`
-/// only appends an advisory note the agent is free to ignore (gotcha #43).
-/// Checking compliance here is the first enforcement point.
-///
-/// Style suggestions are deliberately not passed in: a review that reports one
-/// as broken has turned it into a rule.
+/// Review a draft for judgement problems, including compliance with `pinned_rules` (v51), its first
+/// enforcement
+/// point (gotcha #43). Style suggestions are deliberately omitted, or they would become rules.
 pub async fn validate_draft(
     client: &InferenceClient,
     recipient_email: Option<&str>,
@@ -755,20 +702,9 @@ Rules for the output:
     parse_draft_findings(&response, body_text)
 }
 
-/// Build the full layered voice context for drafting an email to
-/// `recipient_email`. Loads the user's pinned rules and style suggestions, the
-/// per-recipient profile
-/// (if any), the matching archetype profile (if any), the account-level profile,
-/// raw recipient few-shot, and active learned insights — then layers them
-/// through `build_voice_context_full`'s precedence rules.
-///
-/// Returns `None` when there is no profile data, rule or suggestion; callers fall
-/// back to a generic prompt.
-///
-/// Moved here from the app's `commands::ai` (2026-08-31) so the MCP's external
-/// writer gets the IDENTICAL context the in-app AI drafting gets — one
-/// assembler, per gotcha #36's one-matcher rule. It only ever needed `db::` +
-/// `email::voice`, both visible from this crate.
+/// Full layered voice context for drafting to `recipient_email`; None if there is no profile, rule
+/// or suggestion.
+/// One assembler shared with the MCP's external writer, so both get identical context (gotcha #36).
 pub fn build_voice_ctx_for_recipient(
     conn: &rusqlite::Connection,
     account_id: &str,

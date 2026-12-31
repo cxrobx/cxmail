@@ -1,25 +1,8 @@
-//! App-side delivery of an approved calendar invitation.
-//!
-//! `send_calendar_invites` (the MCP tool) does not send anything. It captures a
-//! recipient snapshot, records an approval request, pings the app, and returns
-//! immediately — so the tool call cannot expire while the user is looking away.
-//! Approving in the app is what actually notifies attendees, and this module is
-//! that step.
-//!
-//! Two properties from the old blocking implementation are load-bearing and are
-//! preserved here verbatim:
-//!
-//! * **Drift check.** The live attendee list is re-read from Google immediately
-//!   before the PATCH and compared against the set the user approved. Anyone
-//!   added in the meantime aborts delivery rather than being silently notified.
-//!   Since approval is now open-ended, that window is hours rather than seconds,
-//!   which makes the check more important, not less.
-//! * **Single-use.** The approval is cleared on every terminal path — success,
-//!   drift, or API failure — so one decision can never deliver twice.
-//!
-//! Every DB lock scope closes before the network calls (gotcha #11): holding the
-//! connection mutex across an await blocks the UI's own queries for the duration
-//! of a Google round trip.
+//! App-side delivery of an approved invite (`send_calendar_invites` only records an approval
+//! request).
+//! Drift check: re-read attendees from Google just before the PATCH and abort if anyone was added.
+//! Single-use: the approval is cleared on success, drift or API failure.
+//! Close DB locks before network calls (gotcha #11).
 
 use cxmail_core::AppCtx;
 
@@ -52,14 +35,9 @@ pub fn normalize_recipients<'a>(emails: impl IntoIterator<Item = &'a str>) -> Ve
     out
 }
 
-/// Render a stored `gcal_events.dtstart` for human eyes on the approval card.
-///
-/// The column holds either a UTC instant (`…Z`, normalized by
-/// `normalize_event_times`) or a bare `YYYY-MM-DD` for all-day events. Showing
-/// the raw value put `2026-08-03T20:00:00Z` in front of the user — not just
-/// unreadable, but a *different number* from the 4:00 PM the meeting actually
-/// happens at. On a card whose entire job is "confirm this before notifying
-/// people", the one field that must not require mental arithmetic is the time.
+/// Format `gcal_events.dtstart` (UTC `…Z` or bare date) for the approval card, where a raw UTC time
+/// shows a
+/// different number than the meeting's local time.
 pub fn format_event_start(dtstart: &str) -> String {
     format_event_start_in(dtstart, &chrono::Local)
 }
@@ -82,11 +60,9 @@ where
     dtstart.to_string()
 }
 
-/// Deliver the invitation behind `approval_id`, if it is approved and undelivered.
-///
-/// Returns `NothingToDo` rather than an error when there is no approved event
-/// for the id: a double-click on Approve, or a decision the sweep already
-/// cleared, is benign and must not surface as a failure.
+/// Deliver the approved, undelivered invite for `approval_id`. None found is `NothingToDo`, not an
+/// error
+/// (double-click or swept approval).
 pub async fn deliver_approved_invite(
     ctx: &AppCtx,
     approval_id: &str,
@@ -181,13 +157,9 @@ pub async fn deliver_approved_invite(
         )?;
         db::gcal::set_pending_notify(&conn, id, false)?;
         db::gcal::clear_invite_approval(&conn, id)?;
-        // Keep the receipt. `clear_invite_approval` above destroys the approval
-        // snapshot — correct, since an approval is single-use — but that is also
-        // the only trace that anyone was ever told, and Google records no such
-        // fact on the event itself. Written strictly after the 2xx, so a row
-        // means "Google accepted the send" and nothing weaker. Keyed on the
-        // remote triple, never on `id`: that id is AUTOINCREMENT and a routine
-        // sweep-then-repull would reissue it (gotcha #44).
+        // The only record that anyone was told, since the approval is cleared and Google keeps
+        // none. Written only after
+        // the 2xx and keyed on the remote triple, never `id` (gotcha #44).
         db::invite_notifications::record_notified(
             &conn,
             &row.account_id,

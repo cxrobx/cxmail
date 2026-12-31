@@ -1,8 +1,5 @@
-//! Zoom Server-to-Server credential management, plus the health counts that make
-//! a stuck link visible without reading a log.
-//!
-//! Shape follows `commands::inference`: a status getter, a save that validates
-//! before it persists, and a clear.
+//! Zoom Server-to-Server credentials plus health counts for stuck links. Shape follows
+//! `commands::inference`.
 
 use crate::db;
 use crate::email::zoom;
@@ -68,15 +65,9 @@ pub async fn zoom_connection_status(state: State<'_, AppState>) -> Result<ZoomSt
     status(state.inner())
 }
 
-/// Save the credential triple, **validating it against Zoom first**.
-///
-/// Validate-then-persist rather than persist-then-test: storing a triple that
-/// cannot mint a token leaves the app looking configured while every calendar
-/// create fails, and the failure surfaces far from the mistake.
-///
-/// A partial keychain write is unwound completely. Half-written credentials are
-/// worse than none — a new client id paired with the previous secret produces an
-/// authentication error that reads like a revoked app.
+///  *Validate against Zoom before saving**, or the app looks configured while creates fail. Unwind
+/// *a partial
+/// keychain write completely: mixed credentials read like a revoked app.
 #[tauri::command]
 pub async fn save_zoom_credentials(
     state: State<'_, AppState>,

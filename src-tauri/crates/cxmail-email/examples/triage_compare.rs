@@ -1,21 +1,10 @@
-//! Triage A/B: the production Luna path vs OpenAI's Decisions API.
-//!
-//! Three arms over the same gated payloads (`triage_gate::gate`, so nothing
-//! leaves that production would not send):
-//!   - `luna-medium`: `triage::classify` on the prompted path (the pre-v2 default)
-//!   - `luna-none`:   the same call with reasoning off, the free tuning to beat
-//!   - `decisions`:   `triage::classify(.., "decisions")`, the production default since v2
-//!
-//! Ground truth for `needs_response` is behaviour the model never sees: did the
-//! recipient reply in that thread from this account. Everything else is scored
-//! as agreement with `luna-medium`.
-//!
-//! Reads the mail DB read-only and writes only scores and ids, never message
-//! text, to `--out`.
-//!
-//!   OPENAI_API_KEY=… cargo run -p cxmail-email --example triage_compare -- \
-//!     --account <address> [--limit 500] [--concurrency 6] [--out triage-compare.json]
-//!   (run it under `secret run -k OPENAI_API_KEY --`)
+//! Triage A/B over the same gated payloads: `luna-medium`, `luna-none` and `decisions` (the
+//! production default since v2).
+//! Ground truth for `needs_response` is whether the recipient replied; the rest is agreement with
+//! `luna-medium`.
+//! Reads the DB read-only and writes only scores and ids to `--out`.
+//!     secret run -k OPENAI_API_KEY -- cargo run -p cxmail-email --example triage_compare -- \
+//!       --account <address> [--limit 500] [--concurrency 6] [--out triage-compare.json]
 
 use std::sync::Arc;
 use std::time::Instant;

@@ -61,10 +61,8 @@ beforeEach(() => {
 });
 
 describe("openDraftForEdit is idempotent", () => {
-  // THE regression (2026-08-25): the open is an IMAP round trip, the user saw
-  // nothing happen and clicked again, and every click that resolved opened its
-  // own compose window. A double-click alone is three opens (click, click,
-  // dblclick), so this is the common path, not an edge.
+  // THE regression: the open is slow IMAP, the user clicks again, and each click opened its own
+  // window. A double-click alone is three opens.
   it("every click that lands while the draft is loading joins one open — one fetch, one window", async () => {
     const load = deferred<MessageDetail>();
     fetchBody.mockReturnValue(load.promise);

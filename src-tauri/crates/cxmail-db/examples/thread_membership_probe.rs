@@ -1,17 +1,8 @@
-//! Does a real thread still read correctly once folder copies are collapsed
-//! and unsent drafts stop counting as messages?
-//!
+//! Check thread reads after collapsing folder copies and unsent drafts. Use a `.backup` copy, never
+//! the live database (gotcha #12).
 //! `cargo run -p cxmail-db --example thread_membership_probe -- <copy.db> [subject substring]`
-//!
-//! Point it at a `.backup` copy, never the live database (gotcha #12).
-//!
-//! With no filter it reports the mailbox-wide shape: how many threads carry an
-//! unsent draft, and how much of every thread was duplicate folder copies.
-//! With a subject substring it prints one thread twice — the raw rows the old
-//! query returned, and the members `get_thread` returns now — so the collapse
-//! can be read off rather than inferred. Watch for a thread that loses a row
-//! it should have kept: the dedupe must only ever merge copies of the SAME
-//! message_id, so every disappearance should pair with a survivor above it.
+//! Dedupe must only merge copies of the SAME message_id, so every dropped row should have a
+//! survivor.
 
 use cxmail_db::db::messages;
 use rusqlite::Connection;

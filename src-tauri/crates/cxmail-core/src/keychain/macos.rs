@@ -3,24 +3,10 @@ use keyring::Entry;
 
 const SERVICE_NAME: &str = "cxmail";
 
-/// Store a credential in macOS Keychain.
-///
-/// The account key should follow the pattern: "{provider}:{email}:{type}"
-/// e.g., "gmail:user@gmail.com:access" or "gmail:user@gmail.com:refresh"
-///
-/// Two distinct paths, and the split is the whole point (gotcha #31):
-///
-/// * **Existing item** — `keyring`'s `set_password` is find-then-modify
-///   (`SecKeychainItemModifyAttributesAndData`), which rewrites the data and
-///   leaves the ACL and partition list untouched. Hourly token refreshes take
-///   this path, which is why they never re-break access.
-/// * **New item** — `keyring` would call `SecKeychainAddGenericPassword`, whose
-///   default ACL trusts *only the creating binary*. That is what left
-///   `cxmail-helper` prompting on items the app minted. Creating through
-///   [`macos_acl`] instead names every CXMail binary in the ACL up front.
-///
-/// Any failure in the shared-access path falls back to the plain create, so the
-/// worst case is exactly the old behaviour rather than a lost credential.
+/// Account key `{provider}:{email}:{type}`.
+/// Existing items are modified, leaving the ACL untouched. New items go through [`macos_acl`] to
+/// name every CXMail
+/// binary (gotcha #31), falling back to plain create so a credential is never lost.
 pub fn store_credential(account_key: &str, value: &str) -> Result<(), AppError> {
     // A miss here is the common case for a brand-new credential and costs one
     // prompt-free lookup. An *error* (rather than `None`) means we could not
@@ -71,13 +57,9 @@ pub fn get_credential(account_key: &str) -> Result<Option<String>, AppError> {
     }
 }
 
-/// Every account name stored under our service.
-///
-/// Reads item **attributes only** — never the encrypted data — so it needs no
-/// ACL authorization and cannot raise a prompt. That distinction matters:
-/// `security dump-keychain -a`, the obvious shell equivalent, *does* prompt
-/// (it reads ACLs), hangs on the first dialog, and silently truncates its
-/// output. Do not reach for it as a substitute.
+/// Reads attributes only, so it can't prompt. Don't substitute `security dump-keychain -a`, which
+/// prompts, hangs
+/// and silently truncates.
 #[cfg(target_os = "macos")]
 pub fn list_account_keys() -> Result<Vec<String>, AppError> {
     use security_framework::item::{ItemClass, ItemSearchOptions, Limit};

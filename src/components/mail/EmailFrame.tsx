@@ -23,21 +23,11 @@ interface EmailFrameProps {
   };
 }
 
-// Script injected into the iframe. Runs in a sandboxed context (allow-scripts +
-// allow-top-navigation-by-user-activation, no allow-same-origin). ammonia strips
-// all <script> tags from email HTML, so this is the only script that will execute.
-// Link clicks navigate the top frame via <base target="_top"> and are caught by
-// Tauri's on_navigation handler.
-//
-// It MUST stay an external file rather than an inline <script> (gotcha #29): a
-// srcdoc iframe inherits the embedder's CSP, and the app CSP ends in
-// `script-src 'self'`, which blocks inline scripts here — silently, since release
-// builds ship no DevTools. Blocked, nothing ever posts cxmail-frame-height and
-// every email body renders clipped to the initial 200px frameHeight below.
-// The absolute path resolves against the parent document (srcdoc inherits its
-// base URL), i.e. the app origin, which is what `'self'` permits.
-// Source lives at public/email-frame.js — Vite copies public/ to the dist root
-// unhashed, so this URL is stable in dev and in a bundled app.
+// The only script that runs in the sandboxed iframe (no allow-same-origin; ammonia strips email
+// scripts). Link clicks hit Tauri's on_navigation via <base target="_top">.
+// MUST stay an external file (gotcha #29): a srcdoc iframe inherits the app CSP `script-src
+// 'self'`, so an inline script is silently blocked and bodies clip at 200px.
+// Source is public/email-frame.js, served unhashed from the app origin.
 const FRAME_SCRIPT = `<script src="/email-frame.js"></script>`;
 
 function buildFrameDocument(html: string, isDark: boolean, imagesAllowed: boolean): string {

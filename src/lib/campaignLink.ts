@@ -1,8 +1,6 @@
 /**
- * Links that open one campaign: `cxmail://campaigns/<id>` (with the action
- * suffix the link page and iPhone app use) or the public https page itself,
- * which macOS hands straight to CXMail when the app is associated with it.
- * The host isn't checked: opening only navigates, and nothing is approved.
+ * Links that open one campaign: `cxmail://campaigns/<id>` (with action suffix) or the https page.
+ * The host isn't checked, since opening only navigates and approves nothing.
  */
 const CAMPAIGN = /^(?:cxmail:\/\/campaigns\/(cmp_[0-9a-f]{32})(?:\/(?:plan|approve|resume))?|https:\/\/[a-z0-9.-]+\/campaigns\/(cmp_[0-9a-f]{32}))$/;
 const DRAFT_PAGE = /^https:\/\/[a-z0-9.-]+\/draft\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/;

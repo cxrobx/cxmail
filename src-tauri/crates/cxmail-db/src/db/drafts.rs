@@ -112,11 +112,11 @@ pub fn get(conn: &Connection, draft_id: &str) -> Result<Option<DraftRow>, AppErr
     Ok(row)
 }
 
-/// [`get`] for a link somebody clicked: only a draft that is in the Drafts
-/// folder of an account that is switched on. A pointer to anywhere else is a
-/// copy in Trash or All Mail, not the draft. And only while the folder is still
-/// numbered as it was: after that the UID can be another draft, so the caller
-/// syncs, which finds the draft by its id. The phone's rule too (`server.py`).
+/// [`get`] for a clicked link: only a draft in the Drafts folder of an enabled account (elsewhere
+/// is a Trash or
+/// All Mail copy), and only while the folder keeps its numbering, since a UID can be reused; the
+/// caller
+/// then syncs. Same rule as the phone's (`server.py`).
 pub fn open_target(conn: &Connection, draft_id: &str) -> Result<Option<DraftRow>, AppError> {
     let Some(row) = get(conn, draft_id)? else { return Ok(None) };
     let active = super::accounts::get_by_id(conn, &row.account_id)?.is_some_and(|a| a.is_active);
@@ -167,11 +167,9 @@ fn check_free(conn: &Connection, account_id: &str, folder: &str, uid: u32, messa
     Err(AppError::General(format!("another email is stored at UID {uid} of {folder} until its next sync")))
 }
 
-/// Record that revision `uid` of `draft_id`, the message `message_id`, exists
-/// in `folder` under `uidvalidity`. Idempotent and order-independent: within one generation and
-/// folder the pointer only ever moves to a HIGHER uid, so the sync can report
-/// the old and the new revision in either order without regressing it. A
-/// different generation or folder replaces the pointer outright.
+/// Record that revision `uid` (`message_id`) of `draft_id` exists. Idempotent and
+/// order-independent: within one
+/// `uidvalidity` and folder the pointer only moves to a HIGHER uid; a different one replaces it.
 pub fn link(
     conn: &Connection,
     draft_id: &str,
@@ -203,10 +201,10 @@ pub fn link(
     Ok(())
 }
 
-/// Compare-and-set: take the write claim on `draft_id` if — and only if — its
-/// current revision is still `expected_uid` and nobody else holds an
-/// unexpired claim. One UPDATE, so two writers racing for the same revision
-/// cannot both win. `token` is the caller's handle for `advance` / `release`.
+/// Compare-and-set claim on `draft_id`: only if the current revision is still `expected_uid` and no
+/// unexpired
+/// claim exists. One UPDATE, so racing writers can't both win. `token` is for `advance` /
+/// `release`.
 pub fn claim(
     conn: &Connection,
     draft_id: &str,
@@ -255,12 +253,10 @@ pub fn release(conn: &Connection, draft_id: &str, token: &str) -> Result<(), App
     Ok(())
 }
 
-/// The new revision is on the server: move the pointer and drop our claim.
-/// Same forward-only rule as `link` — if our claim expired mid-flight and a
-/// later writer already appended a higher UID, theirs stays current, and both
-/// revisions are on the server for that writer's own old-UID delete to
-/// resolve. Only our own claim is cleared; a claim someone else took after our
-/// expiry is theirs. It's also cleared when the pointer can't move.
+/// Move the pointer (forward only, as in `link`) and drop our claim, even if the pointer can't
+/// move.
+/// If our claim expired and a later writer appended a higher UID, theirs stays current; never clear
+/// their claim.
 pub fn advance(
     conn: &Connection,
     draft_id: &str,
@@ -288,10 +284,9 @@ pub fn advance(
     Ok(())
 }
 
-/// Does a writer hold an unexpired claim on `draft_id` right now? The
-/// cross-machine watcher (T666) uses it to tell "this Mac is mid-save" from
-/// "another machine wrote": a revision that appears while a local claim is
-/// held is the local writer's own, and is not announced as a foreign edit.
+/// Is there an unexpired claim on `draft_id`? The cross-machine watcher uses it so this Mac's own
+/// mid-save
+/// revision isn't announced as a foreign edit.
 pub fn claim_active(conn: &Connection, draft_id: &str) -> Result<bool, AppError> {
     let held: Option<i64> = conn
         .query_row(

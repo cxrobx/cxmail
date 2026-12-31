@@ -52,39 +52,19 @@ pub fn delete(conn: &Connection, id: i64) -> Result<(), AppError> {
     Ok(())
 }
 
-// ─── Send-as addresses ────────────────────────────────────────────────────
-//
-// An account can legitimately send from more than one address: iCloud and
-// Gmail both let a mailbox own alias addresses, and mail that arrived at an
-// alias should be answered FROM that alias. Neither IMAP nor SMTP can
-// enumerate them — IMAP is a mailbox-access protocol with no identity
-// extension. (Gmail's `users.settings.sendAs.list` does accept the plain
-// `https://mail.google.com/` grant CXMail holds, but it covers Gmail alone and
-// is not wired; iCloud has no public API at all.) So an alias comes from one of
-// two places, and this module is where "which addresses may this account send
-// as" is answered:
-//
-//  * **configured** — one `identities` row per alias, entered by the user;
-//  * **found in Sent** — any `From:` on the account's own Sent folder. That is
-//    proof, not a guess: the provider's submission server accepted it (Gmail
-//    even rewrites a From it will not send as), and nobody but the account can
-//    put mail there. Derived at read time so it never goes stale, and
-//    suppressed per address by a `send_as_hidden` tombstone (v64) when the user
-//    removes it.
-//
-// Incoming-mail evidence (`Delivered-To`, iCloud's `Original-recipient`) is
-// NOT proof — a sender can write any header — so it only ever SUGGESTS
-// (`suggest_aliases`); a person confirms.
+// Send-as addresses: which addresses may this account send as. IMAP and SMTP can't list aliases,
+// so they come from:
+// configured: one `identities` row per alias;
+// found in Sent: a `From:` on the own Sent folder is proof the provider accepted it, derived at
+// read time and suppressed by `send_as_hidden`.
+// Delivery headers (`Delivered-To`, `Original-recipient`) are NOT proof, since a sender can write
+// any header:
+// they only SUGGEST (`suggest_aliases`) and a person confirms.
 
-/// One address an account may put in a `From:` header.
-///
-/// The account's own address is always present as the primary — it is the
-/// address SMTP authenticates as, and the fallback whenever nothing else
-/// resolves. Every `identities` row for the account is an additional entry,
-/// except a row that merely restates the primary address: that one is folded
-/// INTO the primary, contributing its display name and signature. That fold is
-/// what keeps the pre-alias world working, where the single `identities` row
-/// existed only to hold the account's signature.
+/// An address the account may send from. Its own address is always the primary (SMTP auth and
+/// fallback);
+/// `identities` rows add more, except one restating the primary, which folds into it with its name
+/// and signature.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SendAsAddress {
     pub account_id: String,
@@ -103,20 +83,16 @@ pub struct SendAsAddress {
     pub from_sent: bool,
 }
 
-/// Lowercase + trim — the comparison form for an email address, matching the
-/// `norm()` convention the frontend already uses for reply-all self-filtering.
-/// Real mail needs it: 109 messages in the live mailbox are addressed to the
-/// same alias in two different casings.
+/// Comparison form of an address (lowercase and trim), matching the frontend's `norm()`. Real mail
+/// needs it:
+/// the same alias arrives in different casings.
 pub fn normalize_addr(addr: &str) -> String {
     addr.trim().to_ascii_lowercase()
 }
 
-/// Every address `account_id` may send as, primary first, deduped
-/// case-insensitively on the address.
-///
-/// `account_email` / `account_display_name` come from the `accounts` row; they
-/// are passed rather than re-queried so callers that already hold the account
-/// don't pay for a second lookup.
+/// Every address `account_id` may send as, primary first, deduped case-insensitively. The account
+/// fields are
+/// passed in to avoid a second lookup.
 pub fn send_as_addresses(
     conn: &Connection,
     account_id: &str,
@@ -158,12 +134,9 @@ pub fn append_sent_detected(out: &mut Vec<SendAsAddress>, sent: &[String], hidde
     }
 }
 
-/// Distinct `From:` addresses on this account's Sent folder, most-used first,
-/// in the spelling first seen. Empty when the folder list has not synced — the
-/// account then simply lists what is configured.
-///
-/// The Sent folder and nothing else: a Drafts row was never submitted, and a
-/// Gmail All Mail row is a mirror that also holds everyone else's mail.
+/// Distinct `From:` addresses on the Sent folder, most-used first; empty if folders aren't synced.
+/// Sent only:
+/// Drafts were never submitted, and Gmail All Mail holds other people's mail.
 pub fn sent_from_addresses(conn: &Connection, account_id: &str) -> Vec<String> {
     let Some(sent) = crate::db::folders::sent_folder_for_account(conn, account_id) else {
         return Vec::new();
@@ -292,15 +265,9 @@ pub fn build_send_as(
     out
 }
 
-/// Pick the address to reply FROM, given the recipients the original message
-/// carried. `recipients` is walked in order, so the caller decides precedence —
-/// [`recipients_for_send_as_match`] hands over To, then Cc, then the
-/// delivery headers.
-///
-/// First match wins on the RECIPIENT, not on the address list: a message
-/// addressed to both the primary and an alias was addressed to the primary
-/// too, and answering from it is never surprising. `None` means nothing
-/// matched, and the caller falls back to the primary.
+/// Pick the reply-from address. `recipients` is walked in order (To, Cc, delivery headers) and the
+/// first match on
+/// the RECIPIENT wins; `None` means use the primary.
 pub fn match_send_as<'a>(
     addresses: &'a [SendAsAddress],
     recipients: &[String],
@@ -317,15 +284,9 @@ pub fn match_send_as<'a>(
     None
 }
 
-/// Resolve a requested `From` address against what the account may send as.
-///
-/// `None` / blank means "the account's own address" — the pre-alias behaviour
-/// every existing caller relies on. A requested address that is not a
-/// configured send-as is REFUSED rather than silently rewritten: a From header
-/// the user did not configure is either a mistake or a spoof, and both deserve
-/// to be visible. Matching is case-insensitive but the CONFIGURED spelling is
-/// what gets returned, so the header carries the address as the user entered
-/// it.
+/// Check a requested `From`: blank means the account's own address. An unconfigured address is
+/// REFUSED, never
+/// rewritten (mistake or spoof). Matching ignores case but returns the CONFIGURED spelling.
 pub fn resolve_send_as(
     addresses: &[SendAsAddress],
     requested: Option<&str>,
@@ -359,11 +320,9 @@ pub fn resolve_send_as(
         })
 }
 
-/// [`send_as_addresses`] + [`resolve_send_as`] for an account row — the one
-/// call every WRITE path makes before it puts an address in a `From:` header.
-/// Keeping it here rather than at each call site is gotcha #36's rule: the UI
-/// draft save, the UI send, the scheduled-send worker and the two MCP draft
-/// handlers must agree about what this account may send as.
+/// The one call every WRITE path makes before putting an address in `From:`, so UI, scheduled send
+/// and MCP
+/// drafts agree on what the account may send as (gotcha #36).
 pub fn resolve_for_account(
     conn: &Connection,
     account_id: &str,
@@ -375,11 +334,7 @@ pub fn resolve_for_account(
     resolve_send_as(&addresses, requested)
 }
 
-/// The address to reply FROM for one stored message: the send-as the original
-/// was addressed to, or the primary when it was addressed to none of them.
-///
-/// Reads the cached row only — no IMAP (see
-/// [`crate::db::messages::recipients_for_send_as_match`]).
+/// The send-as the original was addressed to, else the primary. Reads the cached row only, no IMAP.
 pub fn reply_from_for_message(
     conn: &Connection,
     account_id: &str,
@@ -398,19 +353,11 @@ pub fn reply_from_for_message(
     }
 }
 
-/// Addresses this account's mail was DELIVERED to that it cannot yet send as —
-/// candidate aliases, most-delivered first.
-///
-/// The evidence is the delivery headers the receiving server writes
-/// (`Delivered-To`, `X-Original-To`, iCloud's `Original-recipient`), from the
-/// `messages.delivered_to` column sync fills (v64) and from any full header
-/// block cached in `message_headers`. NOT the `To:`/`Cc:` lists: those name
-/// every co-recipient, and on a shared domain (`gmail.com`, `icloud.com`) a
-/// same-domain filter offered strangers as your aliases.
-///
-/// A suggestion is never applied on its own: a sender can write any header, so
-/// only a person may turn one into a send-as. Addresses the user removed are
-/// not offered again.
+/// Candidate aliases from delivery headers (`Delivered-To`, `X-Original-To`, `Original-recipient`),
+/// never
+/// `To:`/`Cc:`, which would offer strangers as aliases. Never applied without a person, since a
+/// sender can
+/// write any header. Removed addresses are not offered again.
 pub fn suggest_aliases(
     conn: &Connection,
     account_id: &str,
@@ -493,14 +440,9 @@ fn strip_plus_tag(addr: &str) -> String {
     }
 }
 
-/// Addresses on the delivery headers of a raw header block, in the order the
-/// headers appear. `Delivered-To` (Gmail, Postfix), `X-Original-To` (Postfix)
-/// and `Envelope-To` (Exim) each name the address the message was actually
-/// delivered to, which is the only signal left when a mailing list or a
-/// forwarder rewrote `To`.
-///
-/// Folding-aware, per gotcha #37: a continuation line belongs to the header
-/// above it.
+/// Addresses from `Delivered-To`, `X-Original-To` and `Envelope-To`, in order: the only signal left
+/// when a list
+/// or forwarder rewrote `To`. Folding-aware (gotcha #37).
 pub fn delivery_header_addresses(raw_headers: &str) -> Vec<String> {
     // `original-recipient` is iCloud's (RFC 3798's `rfc822;addr` form): an
     // iCloud message delivered on an alias carries the alias there even when
@@ -602,10 +544,9 @@ mod send_as_tests {
         assert_eq!(list[1].email, "rileyprime@icloud.com");
     }
 
-    /// The pre-alias world: the ONE `identities` row an account had existed to
-    /// hold its signature and restated the account's own address. Folding it
-    /// into the primary — rather than listing it as a second address — is what
-    /// keeps that account showing one From entry, with its signature.
+    /// A lone `identities` row restating the account address (holding its signature) must fold into
+    /// the primary,
+    /// so the account shows one From entry.
     #[test]
     fn an_identity_restating_the_account_address_folds_into_the_primary() {
         let list = build_send_as(
@@ -654,10 +595,9 @@ mod send_as_tests {
         assert!(!hit.is_primary);
     }
 
-    /// Real mail addresses the same alias in more than one casing — 109
-    /// messages in the live mailbox, spelled both `rileyprime@` and
-    /// `RileyPrime@`. An exact compare answers "primary" for half of
-    /// them.
+    /// Real mail spells the same alias in different casings (`rileyprime@`, `RileyPrime@`), so an
+    /// exact compare
+    /// answers "primary" for half of them.
     #[test]
     fn the_match_is_case_insensitive_and_returns_the_configured_spelling() {
         let list = icloud();
@@ -673,10 +613,9 @@ mod send_as_tests {
         assert!(hit.is_primary);
     }
 
-    /// Precedence is the RECIPIENT order the caller hands over (To, then Cc,
-    /// then the delivery headers), not the order of the address list. A
-    /// message addressed to you at both addresses was addressed to your
-    /// primary, and replying from it surprises nobody.
+    /// Precedence follows the RECIPIENT order (To, Cc, delivery headers), not the address list, so
+    /// mail to both
+    /// addresses is answered from the primary.
     #[test]
     fn the_first_matching_recipient_wins_not_the_first_matching_alias() {
         let list = icloud();

@@ -1,8 +1,8 @@
-//! Invalidate old reply drafts without destroying unsent work on IMAP.
-//! Sent and Drafts can sync in either order. Deriving membership at read time
-//! also covers old mail, foreign drafts without a CXMail ID and cache rebuilds.
-//! A local SMTP acknowledgement covers the gap before Sent sync (and accounts
-//! whose SMTP server never files a Sent copy).
+//! Invalidate old reply drafts without destroying unsent work on IMAP. Membership is derived at
+//! read time,
+//! since Sent and Drafts sync in either order; a local SMTP acknowledgement covers the gap before
+//! Sent
+//! sync and servers that file no Sent copy.
 
 use crate::error::AppError;
 use cxmail_core::mail::message_id::normalize_message_id;

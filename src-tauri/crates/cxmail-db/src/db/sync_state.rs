@@ -78,12 +78,10 @@ pub fn is_current(conn: &Connection, generation: i64) -> Result<bool, AppError> 
     Ok(conn.query_row("SELECT EXISTS (SELECT 1 FROM sync_state WHERE id = ?1)", [generation], |r| r.get(0))?)
 }
 
-/// Record that a sync has fetched everything up to `last_uid`. Refused when the
-/// folder has started again since the sync was planned: another process is
-/// loading it from UID 1, and this would skip the part it hasn't reached.
-///
-/// `last_synced` stays empty until [`finish`] has set it once: a folder that is
-/// still being filled has mail that isn't news.
+/// Record a sync up to `last_uid`; refused if the folder restarted meanwhile, which would skip
+/// unloaded mail.
+/// `last_synced` stays empty until [`finish`] sets it, since a still-filling folder's mail isn't
+/// news.
 pub fn advance(conn: &Connection, generation: i64, last_uid: u32, uidvalidity: u32) -> Result<(), AppError> {
     record_progress(conn, generation, last_uid, uidvalidity, false)
 }

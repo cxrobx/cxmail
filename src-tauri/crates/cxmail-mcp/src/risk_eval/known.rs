@@ -380,10 +380,8 @@ pub async fn run(db_path: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Mirrors `risk_prepare` + `risk_finish` in `mcp/server.rs` for a
-/// non-owned sender: rescan local signals (including visible AI-instruction
-/// text in the subject and the HTML alternative), build the context with
-/// `Direction::Known`, gate, judge, combine.
+/// Mirrors `risk_prepare` + `risk_finish` in `mcp/server.rs` for a non-owned sender, with
+/// `Direction::Known`.
 async fn score(
     s: Sample,
     client: Option<&Judge>,

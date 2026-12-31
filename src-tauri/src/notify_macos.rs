@@ -1,9 +1,5 @@
-//! Native macOS notifications via UNUserNotificationCenter.
-//!
-//! Sends notifications with `userInfo` payloads (account_id, uid) and registers
-//! a delegate to handle click events. When a notification is clicked, emits an
-//! `open-email-from-notification` Tauri event so the frontend can navigate to
-//! the specific email.
+//! Native macOS notifications via UNUserNotificationCenter, with `userInfo` (account_id, uid).
+//! Clicking one emits `open-email-from-notification` so the frontend can open that email.
 
 use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject, Bool, Sel};
@@ -70,10 +66,8 @@ pub fn init(app: &AppHandle) {
 
         // Request notification authorization
         let options: usize = 0x04 | 0x02 | 0x01; // alert | sound | badge
-        // Log the outcome. If the user has denied notifications, calendar
-        // approvals silently never reach Notification Center, and this line is
-        // the difference between a one-line answer and an afternoon (the
-        // spellcheck lesson, gotcha #27).
+        // Log the outcome: if the user denied notifications, calendar approvals silently never
+        // reach Notification Center, and this line is how you find out (gotcha #27).
         let block = block2::RcBlock::new(move |granted: Bool, _error: *const AnyObject| {
             if granted.as_bool() {
                 log::info!("Notification authorization granted");
@@ -176,10 +170,8 @@ unsafe fn register_notification_categories(center: &AnyObject) {
 }
 
 /// Show the Approve/Deny notification for a pending calendar-invite approval.
-///
-/// `approval_id` round-trips through `userInfo` so the delegate can answer with
-/// the same `mcp-approval-response` event the in-window card emits — one
-/// decision path, whichever surface the user acts on.
+/// `approval_id` round-trips through `userInfo` so the delegate answers with the same
+/// `mcp-approval-response` event as the in-window card: one decision path.
 pub fn show_approval_notification(approval_id: &str, title: &str, body: &str) {
     unsafe {
         let content: Retained<AnyObject> = msg_send![class!(UNMutableNotificationContent), new];
@@ -333,11 +325,8 @@ pub fn show_summary_notification(count: usize) {
     }
 }
 
-/// Show a plain notification with no actions and no userInfo.
-///
-/// The reporting channel for a background notification action that failed:
-/// there is no window guaranteed to be open, and the banner the user clicked
-/// is already gone.
+/// A plain notification with no actions and no userInfo. It reports a failed background
+/// notification action, when no window may be open and the clicked banner is gone.
 pub fn show_plain_notification(title: &str, body: &str) {
     unsafe {
         let content: Retained<AnyObject> = msg_send![class!(UNMutableNotificationContent), new];
@@ -497,11 +486,9 @@ extern "C" fn did_receive_response(
             let account_nsstr: &NSString = &*(account_obj as *const NSString);
             let account_id = account_nsstr.to_string();
             let uid: u32 = msg_send![uid_obj, unsignedIntValue];
-            // A notification delivered by a build that predates the folder key
-            // can still be sitting in Notification Center after an upgrade.
-            // New-mail notifications are inbox-only, so this default is the same
-            // answer the sender would have written — not a guess papering over a
-            // missing value.
+            // A notification from a build that predates the folder key can survive an upgrade.
+            // New-mail notifications are inbox-only, so this default is what the sender would have
+            // written.
             let folder = if folder_obj.is_null() {
                 "INBOX".to_string()
             } else {
@@ -603,10 +590,9 @@ extern "C" fn will_present_notification(
         return;
     }
     unsafe {
-        // New-mail notifications stay suppressed in the foreground — the inbox
-        // already shows them. A calendar approval is the opposite case: it is a
-        // request for a decision, and "the app is frontmost" does NOT mean the
-        // user is looking at the window this app just rendered a card into.
+        // New-mail notifications stay suppressed in the foreground. Calendar approvals are not,
+        // because they ask for a decision and a frontmost app doesn't mean the user is looking at
+        // the card's window.
         let mut options = 0usize;
         if !notification.is_null() {
             let request: Retained<AnyObject> = msg_send![notification, request];

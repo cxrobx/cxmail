@@ -3,15 +3,9 @@ import { useCallback, useEffect, useRef, useState } from "react";
 const MIN_ABS_DELTA_X = 2;
 const DIRECTION_LOCK_PX = 4;
 const H_OVER_V_RATIO = 1.5;
-// 300ms — was 150ms but caused mid-gesture snap-backs when the user's finger
-// speed naturally dipped between strokes. Trackpad wheel events from a real
-// two-finger swipe can space out further than spec suggests, especially on
-// slow drags. 300ms is still fast enough to feel responsive at release.
+// 300ms: 150ms caused mid-gesture snap-backs when finger speed dipped on slow trackpad drags.
 const END_IDLE_MS = 300;
-// 0.5px / run of 6 — was 1.5px / run of 3 but triggered false "decay" mid-gesture
-// when the user slowed to a controlled pace (a deliberate, low-velocity drag
-// has many sub-1.5px events). 0.5px = essentially "the finger truly stopped
-// emitting motion," and 6 consecutive events of that is unambiguous lift-off.
+// 0.5px over a run of 6: 1.5px over 3 falsely detected "decay" during slow, deliberate drags.
 const MOMENTUM_DECAY_PX = 0.5;
 const MOMENTUM_DECAY_RUN = 6;
 const THRESHOLD_FRAC = 0.25;
@@ -241,13 +235,8 @@ export function useSwipeAction(opts: UseSwipeActionOptions): UseSwipeActionResul
           return;
         }
         setPhaseBoth("tracking");
-        // Seed offset to the accumulated delta so the row starts where the
-        // user's fingers have already pulled it (no visual jump back to 0).
-        // Sign convention: in this WKWebView setup, dx is OPPOSITE the
-        // user's finger direction, so we negate. Offset then matches finger
-        // direction: right swipe → positive offset → row slides right →
-        // read/unread panel reveals on the left. Left swipe → negative
-        // offset → row slides left → archive panel reveals on the right.
+        // Start the row where the fingers already pulled it. In this WKWebView dx is OPPOSITE the
+        // finger direction, so negate: right swipe reveals read/unread, left reveals archive.
         let initialOffset = -accumDeltaXRef.current;
         if (!optsRef.current.canArchive && initialOffset < 0) initialOffset = 0;
         directionLockedRef.current = initialOffset < 0 ? -1 : 1;
@@ -263,10 +252,8 @@ export function useSwipeAction(opts: UseSwipeActionOptions): UseSwipeActionResul
         setOffsetBoth(next);
       }
 
-      // Momentum-decay bail: if the user lifted their fingers, the trailing
-      // events have small |dx|. Once we see MOMENTUM_DECAY_RUN consecutive
-      // small events, end the gesture using the offset captured at the start
-      // of the decay run — not the inflated current offset.
+      // After MOMENTUM_DECAY_RUN small events the fingers have lifted: end using the offset from
+      // the start of the run, not the inflated current one.
       if (Math.abs(dx) < MOMENTUM_DECAY_PX) {
         if (decayRunRef.current === 0) {
           offsetAtDecayStartRef.current = offsetRef.current;

@@ -19,10 +19,8 @@ export const useAccountStore = create<AccountState>((set) => ({
     set({ accounts, isSetupComplete: accounts.length > 0 }),
   addAccount: (account) =>
     set((state) => {
-      // A re-auth of an already-connected email arrives here with the SAME
-      // effective id (see db::accounts::upsert) — update that row in place
-      // instead of appending a duplicate. Email fallback covers the case
-      // where the local list hasn't refreshed yet.
+      // A re-auth arrives with the SAME effective id (db::accounts::upsert), so update the row in
+      // place; match by email if the list hasn't refreshed.
       const idx = state.accounts.findIndex(
         (a) => a.id === account.id || a.email === account.email,
       );

@@ -75,17 +75,11 @@ pub fn notify_categories(app: &AppHandle) -> Vec<String> {
     }
 }
 
-/// Keep only the new mail that deserves a popup: messages whose category is
-/// in `allowed` (Settings → Notifications; Primary only by default). Mail not
-/// yet categorized reads as primary. Everything else still counts toward the
-/// badge but never notifies.
-///
-/// The ONE place this decision is made — both the periodic sync
-/// (`commands::messages::notify_new_mail`) and the real-time IDLE path
-/// (`idle::mini_sync`) call it. The IDLE path used to skip it, so every
-/// LinkedIn/newsletter arrival popped a banner.
-///
-/// Must run after `apply_header_batch`, which is what writes the category.
+/// Keep only new mail whose category is in `allowed` (Primary only by default; uncategorized reads
+/// as primary). The rest still counts toward the badge.
+/// The ONE place this decision is made, for both `commands::messages::notify_new_mail` and the IDLE
+/// path `idle::mini_sync`.
+/// Must run after `apply_header_batch`, which writes the category.
 pub fn notifiable(
     conn: &rusqlite::Connection,
     account_id: &str,
@@ -154,12 +148,9 @@ pub fn on_new_mail(app: &AppHandle, messages: &[NewMailInfo]) {
     }
 }
 
-/// Returns true if the given account has notifications enabled.
-/// Fails open (returns true) on any DB error so a transient lookup failure
-/// never silently swallows legitimate notifications.
-///
-/// Uses `open_read_conn()` — same pattern as `get_total_unread` — so this is
-/// safe to call from inside sync code holding the write mutex.
+/// Fails open (returns true) on any DB error so a transient failure never silently swallows
+/// notifications.
+/// Uses `open_read_conn()`, so it is safe to call from sync code holding the write mutex.
 pub fn account_notify_enabled(app: &AppHandle, account_id: &str) -> bool {
     let Some(state) = app.try_state::<AppState>() else {
         return true;
@@ -203,12 +194,8 @@ fn is_window_active(app: &AppHandle) -> bool {
         .unwrap_or(false)
 }
 
-/// Query total unread inbox messages from DB.
-///
-/// Uses a fresh read-only connection so this call can never deadlock on the
-/// write mutex — critical because it's called from `update_badge` which runs
-/// inside `on_new_mail`, which is in turn called from `notify_new_mail` while
-/// sync is processing headers.
+/// Uses a fresh read-only connection so it can never deadlock on the write mutex: `update_badge`
+/// runs inside `on_new_mail`, called from `notify_new_mail` while sync is processing headers.
 fn get_total_unread(app: &AppHandle) -> u32 {
     let Some(state) = app.try_state::<AppState>() else {
         return 0;

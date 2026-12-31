@@ -57,24 +57,11 @@ fn is_event_sender_domain(domain: &str) -> bool {
     )
 }
 
-/// Detect event-like information from email content using heuristic patterns.
-/// No AI calls — pure keyword/pattern matching. Sub-millisecond per email.
-///
-/// **Panic-safe by construction.** This runs on the sync path
-/// (`commands::messages::persist_parsed_metadata`, inside a DB transaction) and
-/// inside two migrations, so a panic here does not merely lose one event: on sync
-/// it poisons a tokio worker, which is how gotchas #9/#10 present — "Syncing…"
-/// stuck forever — and in a migration it aborts app startup. Detection is a
-/// best-effort nicety, so it must never be able to take anything else down.
-///
-/// The guard lives HERE rather than at each call site, deliberately. `parse_message`
-/// takes the opposite approach and gotcha #9 has to say "all `parse_message` calls
-/// need `catch_unwind`" — a rule someone must remember at every new call site. One
-/// funnel cannot be forgotten. (This is also why `panic = "abort"` must never be
-/// added to the release profile; `catch_unwind` needs unwinding.)
-///
-/// Not hypothetical: three char-boundary panics were found in here on 2026-08-10,
-/// one reachable from any message containing a `──────────` separator. See #21b.
+/// Heuristic event detection, no AI. **Panic-safe**: it runs in sync transactions and migrations,
+/// where a panic
+/// hangs "Syncing…" or aborts startup (gotchas #9/#10). The `catch_unwind` guard lives HERE, so
+/// never set
+/// `panic = "abort"` (see #21b).
 pub fn detect_events(
     subject: Option<&str>,
     plain_text: Option<&str>,
@@ -146,10 +133,8 @@ fn detect_events_inner(
         events.push(event);
     }
 
-    // Strategy 5: Body-based meeting invitations (Zoom/Meet/Teams/Webex/Jitsi
-    // pasted into the body — no `text/calendar` part). Pass ORIGINAL-CASE text:
-    // join-URL matching is case-sensitive and the fn lowercases internally where
-    // it needs to.
+    // Strategy 5: body-pasted meeting invites. Pass ORIGINAL-CASE text, since join-URL matching is
+    // case-sensitive.
     if let Some(event) = detect_meeting_invite(
         subject,
         plain_text.unwrap_or(""),
@@ -302,15 +287,9 @@ fn detect_meeting_in_subject(
     None
 }
 
-/// Strategy 5: detect a meeting invitation pasted into the email *body* (no
-/// `text/calendar` part). Common for forwarded Zoom/Meet/Teams invites and
-/// "Sent from my iPhone" relays.
-///
-/// `plain_text` MUST be original-case — join-URL matching is case-sensitive.
-///
-/// Two-signal gate to suppress promos: a provider join URL is required, AND
-/// at least one of {a signature phrase, a parseable labeled datetime}. If the
-/// body looks like a webinar/training promo, the phrase signal is mandatory.
+/// Meeting invite pasted into the body. `plain_text` MUST be original-case.
+/// Gate: a join URL plus a signature phrase or labeled datetime; promo-like bodies require the
+/// phrase.
 fn detect_meeting_invite(
     subject: Option<&str>,
     plain_text: &str,
@@ -507,11 +486,9 @@ fn contains_word(haystack: &str, needle: &str) -> bool {
     false
 }
 
-/// Parse a date + optional clock time + optional timezone into a `dtstart`
-/// string, per the dtstart contract:
-///   - recognized tz   → convert to UTC, `"%Y-%m-%dT%H:%M:%SZ"`
-///   - tz unknown/absent (but a time is present) → floating `"%Y-%m-%dT%H:%M:%S"`
-///   - no parseable time → `None` (caller keeps a date-only all-day event)
+/// The dtstart contract: recognized tz to UTC `"%Y-%m-%dT%H:%M:%SZ"`; unknown tz with time is
+/// floating
+/// `"%Y-%m-%dT%H:%M:%S"`; no time gives `None` (all-day).
 fn parse_datetime_tz(s: &str, reference_date: NaiveDate) -> Option<String> {
     let date = parse_natural_date(s, reference_date)?;
     let (hour, minute) = parse_clock_time(s)?; // no time → None
@@ -626,13 +603,9 @@ fn parse_clock_times(s: &str) -> Vec<(u32, u32)> {
         .collect()
 }
 
-/// Render a wall-clock date/time per the dtstart contract in gotcha #21: a
-/// recognized zone becomes true UTC with a trailing `Z`; an unknown or absent
-/// zone stays floating with no `Z`. `tz_source` is the text the zone is read
-/// from — deliberately a parameter, because it must be the line the TIME came
-/// from and never the whole message. The Anthropic emails carry `⏱️ PST` in the
-/// signature, so a document-wide zone scan would silently retime a `12:30pm ET`
-/// meeting by three hours.
+/// Per gotcha #21: recognized zone to UTC with `Z`, else floating. `tz_source` must be the TIME's
+/// line, never the
+/// whole message, or a signature's `⏱️ PST` retimes a `12:30pm ET` meeting.
 fn render_dtstart(
     date: NaiveDate,
     hour: u32,
@@ -657,24 +630,10 @@ fn render_dtstart(
     }
 }
 
-/// Find a date and time that carry no `label:` at all, including the very common
-/// shape where the date is its own line and the time sits on the line beneath it:
-///
-/// ```text
-/// *Thursday, August 13, 2026:*
-/// 12:30pm - 1:00pm ET - Hiring Manager Screen with Jonathan Cham
-/// ```
-///
-/// `find_labeled_datetime` cannot see this — it only inspects lines that *start
-/// with* one of `time`/`when`/`date`/`starts`/`start` — so such an email fell all
-/// the way through to the all-day fallback and was filed on the day the message
-/// arrived. That is the bug this exists to fix.
-///
-/// Kept narrow on purpose. A candidate date line must parse as a date from its
-/// first token (after decoration and a weekday are stripped), which means prose
-/// like "we met in August 2025 about…" cannot match, since `words[0]` would be
-/// `we`. Returns `(dtstart, dtend)`; `dtend` is present only when the time line
-/// carries a second, later time.
+/// Unlabeled date with time on the next line, which `find_labeled_datetime` misses (filed as
+/// all-day on arrival).
+/// Narrow on purpose: the line must start with a date. `dtend` only if the time line has a later
+/// time.
 fn find_unlabeled_datetime(
     text: &str,
     reference_date: NaiveDate,
@@ -772,23 +731,16 @@ fn find_labeled_date(text: &str, labels: &[&str], reference_date: NaiveDate) -> 
     None
 }
 
-/// Parse various natural date formats.
-/// Weekday names, which carry no date information but sit in front of the month
-/// and so block month-first parsing entirely. Boundary-checked at the call site,
-/// so the short forms cannot eat the start of a longer name or a real word.
+/// Weekday names block month-first parsing; boundary-checked at the call site so short forms can't
+/// eat real words.
 const WEEKDAYS: &[&str] = &[
     "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday", "mon", "tue",
     "tues", "wed", "weds", "thu", "thur", "thurs", "fri", "sat", "sun",
 ];
 
-/// Strip what an HTML→plain-text conversion leaves wrapped around a date line,
-/// plus a leading weekday and a trailing colon.
-///
-/// Real shape, from two Anthropic recruiting emails:
-/// `*Thursday, August 13, 2026:*` — bold markers survive the conversion, and
-/// `try_parse_month_day_year` needs `words[0]` to BE the month name, so both the
-/// `*` and the `Thursday,` have to go or the date is simply unparseable. That was
-/// the first of two reasons the schedule in those emails was missed.
+/// Strip HTML-conversion markers, leading weekday and trailing colon (`*Thursday, August 13,
+/// 2026:*`),
+/// since `try_parse_month_day_year` needs `words[0]` to be the month.
 fn strip_date_decoration(s: &str) -> &str {
     let s = s
         .trim()
@@ -820,15 +772,9 @@ fn parse_natural_date(s: &str, reference_date: NaiveDate) -> Option<NaiveDate> {
         .trim_end_matches(|c: char| c == '.' || c == ',' || c == ' ')
         .trim();
 
-    // ISO format: 2026-04-05.
-    //
-    // `s.get(..10)`, never `&s[..10]`. A length check is NOT a boundary check:
-    // this panicked on a real message whose body contained a `──────────`
-    // separator, because each box-drawing char is 3 bytes and byte 10 lands
-    // mid-character. Latent until `find_unlabeled_datetime` began feeding this
-    // function every line of the scan region rather than only label-stripped
-    // values, and a panic here aborts detection for that message (gotcha #9's
-    // shape). Found by running the migration against a copy of a real mailbox.
+    // Use `s.get(..10)`, never `&s[..10]`: a length check is not a boundary check, and byte 10 can
+    // land
+    // inside a 3-byte box-drawing char. That panic aborts detection for the message.
     if let Some(prefix) = s.get(..10) {
         if let Ok(d) = NaiveDate::parse_from_str(prefix, "%Y-%m-%d") {
             return Some(d);
@@ -1046,14 +992,10 @@ mod tests {
         );
     }
 
-    /// The exact shape of two real recruiting emails, anonymized: an emphasized,
-    /// unlabeled date line with the time range on the line beneath it, and a
-    /// DIFFERENT zone abbreviation sitting in the signature further down.
-    ///
-    /// Before the fix this produced an ALL-DAY event on the day the mail arrived
-    /// (`reference_date`), because `find_labeled_datetime` only inspects lines
-    /// starting with a label and the date line could not be parsed anyway
-    /// (`words[0]` was `*Thursday,`).
+    /// The exact shape of two real recruiting emails, anonymized: an emphasized, unlabeled date
+    /// line with the
+    /// time range on the line beneath it, and a DIFFERENT zone abbreviation in the signature
+    /// further down.
     const UNLABELED_SCHEDULE_BODY: &str = "Hi Christopher,\n\n\
         Thanks for taking the time and letting us know your availability to chat!\n\
         Your interview is confirmed for the following schedule and you should have\n\
@@ -1085,10 +1027,9 @@ mod tests {
         assert!((event.confidence - 0.95).abs() < f64::EPSILON);
     }
 
-    /// The signature carries `PST` while the meeting is `ET`. Reading the zone
-    /// from the whole message instead of from the line the time came from would
-    /// silently shift this meeting by three hours — a wrong answer that looks
-    /// entirely plausible.
+    /// The signature carries `PST` while the meeting is `ET`. Reading the zone from the whole
+    /// message instead
+    /// of the time's own line would silently shift this meeting by three hours.
     #[test]
     fn the_zone_comes_from_the_time_line_not_the_signature() {
         let event = detect_meeting_invite(
@@ -1159,10 +1100,9 @@ mod tests {
         assert_eq!(event.dtend, None);
     }
 
-    /// The three panics fixed in #21b are gone, but the class is not closed — so
-    /// the funnel is pinned instead of the individual sites. Feeds bodies that
-    /// previously panicked, plus multibyte content generally, and asserts the
-    /// caller gets a value rather than an unwind.
+    /// The three panics fixed in #21b are gone but the class is not closed, so this pins the
+    /// funnel: bodies that
+    /// previously panicked and other multibyte content must return a value, not unwind.
     #[test]
     fn detect_events_never_panics_on_hostile_bodies() {
         let hostile = [
@@ -1192,10 +1132,9 @@ mod tests {
         }
     }
 
-    /// The positive control for the guard above: it must not be masking a
-    /// detector that quietly stopped detecting. Kept free of the box-drawing
-    /// separator, so a panic regression fails the panic test rather than this one
-    /// — two failures with two different causes, not one ambiguous failure.
+    /// Positive control: the panic guard must not mask a detector that quietly stopped detecting.
+    /// It has no
+    /// box-drawing separator, so a panic regression fails the panic test rather than this one.
     #[test]
     fn a_multibyte_body_still_detects_a_real_invite() {
         let mixed = "Hi 🎉\n\n*Thursday, August 13, 2026:*\n\

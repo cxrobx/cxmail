@@ -121,14 +121,9 @@ fn parse_voice_extraction_response(json: &str) -> Result<VoiceExtractionResponse
             "voice extraction: voice_profile must be a JSON object".to_string(),
         ));
     }
-    // A profile that says the author "uses em-dashes" is a true statement about
-    // the past and a standing argument against the pinned rule that forbids
-    // them — and `build_voice_context_full` feeds it in as the style to match.
-    // Both profile paths (account and per-recipient) come through here.
-    //
-    // `voice_examples` is deliberately NOT scrubbed: those are verbatim
-    // excerpts of mail actually sent. Governing what gets written next is one
-    // thing; rewriting the record of what someone wrote is another.
+    // Scrub dashes from the profile, which is fed in as the style to match and would argue against
+    // the pinned rule.
+    // `voice_examples` is deliberately NOT scrubbed: it is the record of what was actually sent.
     crate::email::dashes::scrub_value(&mut parsed.voice_profile);
     Ok(parsed)
 }
@@ -154,10 +149,9 @@ fn concat_samples(samples: &[String], max_chars: usize) -> String {
     out
 }
 
-/// A pattern counts only when it shows up in this many emails, on this many
-/// different days. One email with several rounds is one email, and a batch sent
-/// on one day is one occasion: a single piece of feedback must not stick to
-/// everything the user writes afterwards.
+/// A pattern needs this many emails on this many different days, so a single piece of feedback
+/// doesn't stick to
+/// everything.
 pub const PATTERN_MIN_EMAILS: usize = 3;
 pub const PATTERN_MIN_DAYS: usize = 3;
 pub const PATTERN_MAX_CHARS: usize = 220;
@@ -284,10 +278,10 @@ fn parse_patterns(
     Ok(items.iter().filter_map(|item| supported(item, edits)).collect())
 }
 
-/// Count the evidence. A mark on an email that doesn't exist is dropped, and so
-/// is "made" on one the user sent as drafted. The user has no settled preference
-/// when they went the other way more than once for every three times in favour,
-/// or passed up the change more often than they made it.
+/// Count the evidence, dropping marks on missing emails and "made" on ones sent as drafted. No
+/// settled preference
+/// if they went against more than once per three for, or passed up the change more often than made
+/// it.
 fn supported(
     item: &PatternItem,
     edits: &[crate::db::voice_edits::ApprovedEdit],
@@ -456,13 +450,9 @@ pub struct RecipientSample {
     pub body: String,
 }
 
-/// Collect recent sent messages that were addressed to `to_email`.
-///
-/// Queries `message_bodies.to_json` (parsed addresses) — NOT `messages.to_list`,
-/// which is hardcoded to `"[]"` in the IMAP sync path and is unusable.
-///
-/// `since_date` is an ISO 8601 cutoff (empty string = no cutoff). Returns up to
-/// `max` cleaned samples in newest-first order.
+/// Recent sent samples to `to_email`, newest first, since `since_date` (ISO 8601; empty means
+/// none), up to `max`.
+/// Query `message_bodies.to_json`, not `messages.to_list`, which the IMAP sync hardcodes to `"[]"`.
 pub fn collect_samples_for_recipient_detailed(
     conn: &Connection,
     account_id: &str,
@@ -475,10 +465,9 @@ pub fn collect_samples_for_recipient_detailed(
     }
     let needle = to_email.trim().to_lowercase();
 
-    // Match against the canonical address list. Prefer `messages.to_list`
-    // (populated at IMAP sync time from the envelope as of v34); fall back to
-    // `message_bodies.to_json` for old prefetched messages that may pre-date
-    // the envelope-parsing fix and never got backfilled.
+    // Prefer `messages.to_list` (envelope, v34), falling back to `message_bodies.to_json` for
+    // never-backfilled
+    // messages.
     let mut stmt = conn.prepare(&format!(
         "SELECT m.folder_name, m.uid, m.date, mb.plain_text
          FROM messages m
@@ -1187,9 +1176,7 @@ pub async fn extract_recipient_profile_from_learning_set(
     })
 }
 
-/// Whether a cached recipient profile is stale enough to rebuild, based on
-/// the count of sent messages to that recipient newer than the watermark.
-/// Returns true when no cached profile exists OR when the count crosses
+/// True when there is no cached profile or newer sent messages to the recipient reach
 /// `RECIPIENT_REFRESH_THRESHOLD`.
 pub fn should_refresh_recipient(
     conn: &Connection,
@@ -1327,10 +1314,9 @@ struct ArchetypeLLMItem {
     sample_ids: Vec<String>,
 }
 
-/// Cluster sent samples into archetypes via one LLM call. Caller releases the
-/// DB lock before awaiting this — extraction is network-bound.
-/// Each returned archetype has a server-generated UUID and a list of
-/// `(folder_name, uid)` assignments validated against the input set.
+/// Cluster sent samples into archetypes with one LLM call; release the DB lock before awaiting.
+/// Assignments are
+/// validated against the input set.
 pub async fn cluster_archetypes(
     client: &crate::email::inference::InferenceClient,
     samples: &[ArchetypeSample],
@@ -1533,12 +1519,9 @@ fn find_attribution_line(body: &str) -> Option<usize> {
     None
 }
 
-/// CXMail's own quote header, "<name> wrote on <date>:" (`buildQuotedEmailHtml`
-/// in `src/lib/utils.ts` and the MCP's draft quoting). The quoted text below it
-/// has no '>' prefix, so missing this line hands the other person's writing to
-/// the voice builder as the user's own. Some sent copies run the quoted text on
-/// straight after the colon, so this matches the full date and time, not the
-/// end of the line.
+/// CXMail's quote header "<name> wrote on <date>:" (`buildQuotedEmailHtml`). Quoted text has no
+/// '>', so missing it
+/// feeds another's writing to the voice builder; match the full date and time, not end of line.
 fn is_cxmail_attribution(line: &str) -> bool {
     static HEADER: OnceLock<Regex> = OnceLock::new();
     HEADER

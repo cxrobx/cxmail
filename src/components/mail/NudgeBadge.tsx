@@ -16,14 +16,8 @@ function label(nudge: Nudge): string {
 }
 
 /**
- * The stalled-conversation prompt, rendered in place of the row's date.
- *
- * Replacing the date rather than sitting beside it is deliberate: the message
- * list is virtualized, and `measureElement` caches row heights. A badge that
- * adds a line — or wraps on a narrow window — makes rows overlap, which is the
- * long-standing failure mode of this list. Everything here is `shrink-0` and
- * single-line for the same reason. The date it displaces is not lost
- * information: the age *is* the message, stated in the units that matter.
+ * Replaces the date rather than adding a line: the virtualized list caches row heights, so a
+ * taller or wrapping badge overlaps rows. Keep everything `shrink-0` and single-line.
  */
 export default function NudgeBadge({ nudge, onDismiss, className }: NudgeBadgeProps) {
   return (

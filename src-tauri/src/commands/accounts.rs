@@ -11,13 +11,9 @@ pub async fn list_accounts(state: State<'_, AppState>) -> Result<Vec<db::account
     db::accounts::list(&conn)
 }
 
-/// Every keychain key an account of this provider can own.
-///
-/// The keychain has no list-by-prefix API, so removal has to enumerate. Keep
-/// this in step with the `store_credential` call sites: `email::oauth2`
-/// (`:access` / `:refresh` / `:expires`, plus the `:calendar:*` family),
-/// `commands::auth` and `email::imap` (`:password`). A family missing here is
-/// a credential that outlives the account silently.
+/// Every keychain key an account can own (no list-by-prefix). Keep in step with `store_credential`
+/// call sites
+/// (`email::oauth2`, `commands::auth`, `email::imap`), or credentials silently outlive accounts.
 pub(crate) fn credential_keys_for(provider: &str, email: &str) -> Vec<String> {
     match provider {
         "gmail" => {
@@ -44,18 +40,9 @@ pub(crate) fn credential_keys_for(provider: &str, email: &str) -> Vec<String> {
     }
 }
 
-/// Remove an account and the credentials it owns.
-///
-/// `folders` / `messages` / etc. cascade off `accounts.id`, but the keychain
-/// does not, so this used to orphan up to seven entries per account. That
-/// matters more now that generic IMAP exists: `imap:{email}:password` is a
-/// plaintext password rather than a revocable token, and remove-and-re-add is
-/// the natural "fix my server settings" gesture — so the leak is on the
-/// common path, not an edge case.
-///
-/// Deletion is best-effort and deliberately cannot abort the row delete: a
-/// keychain that refuses must not leave the user with an account they cannot
-/// remove. Failures are logged.
+/// Remove an account and its keychain credentials, which don't cascade (an `imap:{email}:password`
+/// is plaintext).
+/// Best-effort: a keychain failure is logged and never blocks the delete.
 #[tauri::command]
 pub async fn remove_account(state: State<'_, AppState>, account_id: String) -> Result<(), AppError> {
     // Account sharing saves an account and its sign-in in one turn. Deleting in
@@ -134,10 +121,7 @@ pub async fn set_account_notify_enabled(
     Ok(())
 }
 
-/// Hide an account from (or restore it to) every aggregated view. The dock
-/// badge follows All Inboxes, and it is only refreshed on new mail or a
-/// mark-read — so it is refreshed here too, with the DB guard dropped first,
-/// or it would read stale until the next message arrived.
+/// Refresh the dock badge here too (DB guard dropped first), or it stays stale until new mail.
 #[tauri::command]
 pub async fn set_account_hidden_from_aggregates(
     app: AppHandle,
@@ -182,10 +166,8 @@ pub async fn rename_account(
 mod credential_key_tests {
     use super::credential_keys_for;
 
-    /// The key names must match what `store_credential` actually wrote — a
-    /// typo here deletes nothing and leaves the credential behind silently.
-    /// These strings are copied from `email::oauth2`, `commands::auth` and
-    /// `email::imap::password_key`.
+    /// Key names must match what `store_credential` wrote; a typo silently leaves the credential
+    /// behind.
     #[test]
     fn gmail_covers_mail_and_the_separate_calendar_grant() {
         let keys = credential_keys_for("gmail", "chris@gmail.com");
@@ -205,12 +187,9 @@ mod credential_key_tests {
         assert_eq!(keys.len(), 7);
     }
 
-    /// Zoom's Server-to-Server credentials are **account-global**: one Zoom app
-    /// backs every meeting CXMail creates, for every mail account. They must
-    /// therefore never appear in any provider's key family, or removing one
-    /// Gmail account would delete the Zoom registration out from under all the
-    /// others — and the symptom would be "Zoom stopped working", days later,
-    /// with nothing connecting it to the account that was removed.
+    /// Zoom credentials are account-global and must never be in a provider's key family, or
+    /// removing one Gmail
+    /// account deletes them for all.
     #[test]
     fn no_provider_claims_the_account_global_zoom_credentials() {
         for provider in ["gmail", "outlook", "icloud", "imap", "unknown"] {

@@ -1,18 +1,9 @@
-//! Text extraction from bounded, inert attachment bytes. No disk paths; a
-//! malformed document never fails parsing the email around it.
-//!
-//! **PDF and DOCX are parsed in a separate, sandboxed process**
-//! (`cxmail-extract`, src/bin/extract.rs): no network, no file writes, no
-//! forking, no reads under the user's home folder, 5 s of CPU, 512 MB of
-//! memory, and a wall-clock kill. The parsers are memory-safe Rust, so this is
-//! not about the overrun bugs behind native-renderer PDF CVEs; it is about what
-//! Rust does not stop: a loop or a decompression bomb in a crafted file would
-//! otherwise stall a sync or an MCP call, or exhaust memory. Plain text stays
-//! in-process.
-//!
-//! Release builds never fall back to in-process parsing of a complex format:
-//! if the helper is missing, the attachment simply has no text. Debug builds
-//! and tests (where the app package's bins are not built) parse in-process.
+//! Text from attachment bytes; a malformed document never fails the email.
+//! PDF and DOCX are parsed in a sandboxed process (`cxmail-extract`): no network or writes, 5 s
+//! CPU, 512 MB and a kill.
+//! It guards against loops and decompression bombs, not memory bugs.
+//! Release builds never fall back to in-process parsing (no helper, no text); debug builds and
+//! tests parse in-process.
 use std::io::{Cursor, Read, Write};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};

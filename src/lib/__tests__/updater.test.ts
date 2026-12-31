@@ -30,11 +30,8 @@ const status = (maskedKey: string | null) => ({
 describe('checkForAppUpdate — owner builds must not self-replace', () => {
   beforeEach(() => vi.clearAllMocks());
 
-  // The whole point. A published build carries no owner bypass, so installing
-  // one over an owner build drops the maintainer behind the "Activate CXMail"
-  // gate with no key — one click on an update toast locks them out of their
-  // own mail. Today this is masked by 1.0.0 == 1.0.0 offering no update; it
-  // goes live the moment a higher version is published.
+  // A published build has no owner bypass, so updating an owner build locks the maintainer out
+  // behind the "Activate CXMail" gate.
   it('does not even check for an update on an owner build', async () => {
     vi.mocked(api.license.getStatus).mockResolvedValue(status('OWNER'));
     await checkForAppUpdate();

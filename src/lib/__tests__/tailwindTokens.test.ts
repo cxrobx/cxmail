@@ -88,10 +88,8 @@ const BUILTIN_FAMILIES =
 const UNIVERSAL = /^(black|white|transparent|current|inherit)$/;
 
 /**
- * Noise suppression for the overloaded tier: these are Tailwind's own non-colour
- * values, skipped before the typo check so `border-b` is never mistaken for a
- * misspelled token. Additive only — a missing entry produces an advisory line, not
- * a failure.
+ * Tailwind's own non-colour values, skipped before the typo check (`border-b`). A missing entry
+ * only produces an advisory line.
  */
 const OVERLOADED_NOISE =
   /^([trblxyse](-\d+)?|\d+|none|auto|xs|sm|base|md|lg|[2-9]?xl|left|center|right|justify|start|end|thin|extralight|light|normal|medium|semibold|bold|extrabold|solid|dashed|dotted|double|hidden|clip|ellipsis|wrap|nowrap|balance|pretty|inset|inner|offset|reverse|collapse|separate|slice|clone|top|bottom|opacity|uppercase|lowercase|capitalize|box|color)$/;
@@ -116,11 +114,8 @@ function sourceFiles(dir: string, out: string[] = []): string[] {
 }
 
 /**
- * Drop comment lines before scanning — `text-selection` inside the prose "block
- * native image-drag and text-selection here" is not a class.
- *
- * Only whole-line comments are removed, never a mid-line `//`, which would eat
- * the rest of a line containing a URL in a string and any real class beside it.
+ * Drop comment lines, so prose like `text-selection` isn't read as a class. Only whole-line
+ * comments: removing mid-line `//` would eat URLs and real classes.
  */
 function stripComments(text: string): string {
   return text
@@ -190,11 +185,8 @@ function nearest(token: string, declared: Set<string>): { name: string; distance
 }
 
 /**
- * Within this many edits of a declared token, an unknown value is a TYPO rather
- * than an unfamiliar Tailwind utility — `text-contnt` is one edit from `content`,
- * whereas a genuine new Tailwind utility is nowhere near a project token. That
- * distinction is what lets the overloaded prefixes be checked at all without
- * risking a release on a Tailwind upgrade.
+ * Within this many edits of a declared token, an unknown value is a TYPO. This lets overloaded
+ * prefixes be checked without breaking a release on a Tailwind upgrade.
  */
 const TYPO_DISTANCE = 2;
 
@@ -273,11 +265,8 @@ describe("Tailwind colour tokens", () => {
       }
     }
 
-    // Far-from-anything values are advisory: on these prefixes they are more
-    // likely a Tailwind utility this file has not heard of than a bug, and this
-    // test gates a release. `process.stderr.write`, NOT console.warn — console
-    // output is swallowed in this vitest/jsdom setup, which made an earlier
-    // version of this tier silently report nothing at all.
+    // Far values are advisory, likely unknown Tailwind utilities. Use `process.stderr.write`, NOT
+    // console.warn, which this vitest/jsdom setup swallows.
     if (unknown.length > 0) {
       process.stderr.write(
         `\n[tailwind-tokens] ${unknown.length} unrecognized value(s) on overloaded ` +

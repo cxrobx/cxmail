@@ -76,11 +76,9 @@ pub const SERVER_AUTHORED_OUTPUT: &[&str] = &[
     "set_voice_rule",
     "list_voice_rules",
     "delete_voice_rule",
-    // Draft results are this server's confirmation line plus notes; the quoted
-    // original is never echoed. The chat panel parses that line verbatim
-    // (`chat_agent::extract_draft_ref`, pinned by
-    // draft_result_wording_the_chat_panel_parses_is_unchanged), so fencing it
-    // would also break "open the draft" in CXMail's own chat.
+    // Draft results are our confirmation line, never the quoted original.
+    // `chat_agent::extract_draft_ref` parses it
+    // verbatim, so fencing would break "open the draft".
     "compose_draft",
     "edit_draft",
     "open_draft",

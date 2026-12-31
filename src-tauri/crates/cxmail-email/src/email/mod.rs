@@ -52,9 +52,7 @@ pub mod voice;
 pub mod zoom;
 pub mod zoom_sync;
 
-// These four moved into `cxmail-core` so `cxmail-db` could stop importing this
-// crate — they are pure functions with no IMAP, network, or Tauri surface, and
-// the DB layer legitimately needs them. Re-exported here because they are still
-// email concepts: `email::message_id::compute_thread_root_id` reads the same as
-// it always did, and every call site is unchanged.
+// These modules live in `cxmail-core` so `cxmail-db` needn't import this crate; re-exported so
+// call sites are
+// unchanged.
 pub use cxmail_core::mail::{dashes, detect_events, message_id, needs_you, weekdays};

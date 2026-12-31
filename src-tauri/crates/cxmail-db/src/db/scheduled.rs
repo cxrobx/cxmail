@@ -420,12 +420,9 @@ mod tests {
         assert_ne!(results[0], results[1]);
     }
 
-    /// Regression for the ISO-vs-`datetime('now')` lexicographic bug. A row dated
-    /// today at the very start of the UTC day is always in the past, yet shares
-    /// today's UTC date. With a raw string compare
-    /// (`'2026-06-03T00:00:00.001Z' <= '2026-06-03 12:00:00'`) the `T` (0x54) vs
-    /// space (0x20) at index 10 wrongly excludes it; wrapping both operands in
-    /// `datetime()` fixes it. A naive 2020/2999 fixture would NOT catch this.
+    /// Regression for comparing ISO dates to `datetime('now')` as strings (`T` vs space): both
+    /// operands need
+    /// `datetime()`. A 2020/2999 fixture would not catch it.
     #[test]
     fn list_due_returns_iso_row_dated_today_at_utc_midnight() {
         let conn = setup();

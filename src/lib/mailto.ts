@@ -1,20 +1,8 @@
-// RFC 6068 `mailto:` URI parser.
-//
-// Used by the deep-link funnel in AppLayout to turn an incoming `mailto:` URL
-// (from the OS as the default handler, or from an in-app link) into a prefilled
-// compose. This supersedes the Rust `parse_mailto` (to/subject/body only) for
-// the deep-link path — the Rust helper is left untouched because `unsubscribe()`
-// still depends on it.
-//
-// Grammar handled:
+// RFC 6068 parser for the deep-link path; Rust `parse_mailto` stays because `unsubscribe()`
+// depends on it.
 //   mailto:alice@x.com,bob@y.com?cc=c@z.com&bcc=d@z.com&subject=Hi&body=Hello
-//   mailto:?to=alice@x.com&subject=...
-//
-// Notes:
-// - Path recipients and `to=`/`cc=`/`bcc=` values are comma-split.
-// - All components are %-decoded with decodeURIComponent. Per RFC 6068 a literal
-//   "+" is NOT a space in a mailto URI (unlike application/x-www-form-urlencoded),
-//   and decodeURIComponent already leaves "+" intact — so no "+"→space step.
+// Recipients are comma-split and components decoded with decodeURIComponent; a literal "+" is NOT
+// a space.
 
 export interface ParsedMailto {
   to: string[];
@@ -41,16 +29,9 @@ function splitAddresses(s: string): string[] {
 }
 
 /**
- * Convert an RFC 6068 plain-text `body` into the HTML that ComposeModal's
- * `defaultBody` prop expects (everywhere else in the app, `defaultBody` is HTML).
- *
- * SECURITY: the body comes from an arbitrary `mailto:` URL — including links
- * inside *received* (hostile) email. It MUST be HTML-escaped before reaching the
- * TipTap editor: the editor parses its initial `content` as HTML in the
- * privileged main WebView, and a custom node (`div.cx-html-block`) would
- * `innerHTML =` raw markup, executing e.g. `<img onerror>` and breaking the
- * email sandbox (invariant #3). Escaping makes the payload literal text.
- * Newlines are preserved as `<br>` so multi-line bodies keep their formatting.
+ * SECURITY: the body comes from arbitrary `mailto:` links, including in received mail, so it MUST
+ * be HTML-escaped before TipTap, or raw markup executes in the privileged WebView (invariant #3).
+ * Newlines become `<br>`.
  */
 export function plainBodyToComposeHtml(body: string): string {
   const escaped = body

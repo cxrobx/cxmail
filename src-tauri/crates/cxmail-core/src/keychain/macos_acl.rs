@@ -1,31 +1,9 @@
-//! Creating Keychain items that **every** CXMail binary can read.
-//!
-//! # Why this module exists (gotcha #31)
-//!
-//! A prompt-free Keychain read needs THREE things to line up, not two:
-//!
-//! 1. the reading binary is signed with `TeamIdentifier=CCYV5HQZCM`;
-//! 2. the item's **partition list** contains `teamid:CCYV5HQZCM`;
-//! 3. the item's **ACL trusted-application list** names that binary.
-//!
-//! `security set-generic-password-partition-list` writes (2). The prompt is
-//! gated by (3) — ACL `entry 1`, `authorizations: decrypt …` — and **no
-//! `security` subcommand can write it**. `SecKeychainAddGenericPassword`, which
-//! is what `keyring` calls, sets that list to *the creating application alone*.
-//! So an item minted by `cxmail` is unreadable by `cxmail-helper` without a
-//! prompt, forever, no matter how correctly everything is signed.
-//!
-//! The only moment the list can be set without an authorization prompt is at
-//! **creation**, via `SecKeychainItemCreateFromContent`'s `initialAccess`
-//! parameter. Changing it afterwards (`SecKeychainItemSetAccess`) needs the
-//! `change_acl` authorization, whose trusted-app list is empty on every item we
-//! have — that always prompts for the login password.
-//!
-//! `security-framework` 2.11.1 declares the `SecAccess` *type* and nothing else
-//! — no `SecAccessCreate`, no `SecTrustedApplication`, no
-//! `SecKeychainItemCreateFromContent` — so the four calls are declared here.
-//! They are deprecated (10.10) but present and functional; every failure path
-//! degrades to the plain `keyring` create, i.e. today's behaviour.
+//! Creates Keychain items **every** CXMail binary can read (gotcha #31). The ACL
+//! trusted-application list gates
+//! prompts, no `security` subcommand writes it, and only creation
+//! (`SecKeychainItemCreateFromContent`) sets it
+//! without a prompt. The deprecated calls are declared here; failures fall back to the `keyring`
+//! create.
 
 use std::path::PathBuf;
 
@@ -136,13 +114,10 @@ mod imp {
         }
 
         unsafe {
-            // 1. One SecTrustedApplication per binary. For Developer ID-signed
-            //    code this stores the *designated requirement*
-            //    (`identifier "x" and … certificate leaf[subject.OU] = TEAMID`),
-            //    not a path or cdhash — so it keeps matching across rebuilds and
-            //    a binary that also exists outside the bundle. That is why the
-            //    loose `target/release/cxmail-mcp` needs no entry of its own:
-            //    it shares `identifier "cxmail-mcp"` with the bundled copy.
+            //    One SecTrustedApplication per binary: stores the designated requirement, not a
+            // 1. path, so it survives rebuilds
+            //    and covers the loose `target/release/cxmail-mcp` (same identifier as the bundled
+            //    copy).
             let mut apps: Vec<CfOwned> = Vec::with_capacity(trusted.len());
             for path in trusted {
                 let Some(path_str) = path.to_str() else { continue };
@@ -244,14 +219,9 @@ mod imp {
     }
 }
 
-/// Absolute paths whose code signature should be trusted on every credential
-/// this app creates: the `.app` bundle plus each sibling binary inside it.
-///
-/// Returns an empty vec when the running executable is not inside a bundle —
-/// unsigned local builds (`cargo`, `tauri dev`, the loose `cxmail-mcp`) must
-/// never mint items, because an ad-hoc signature yields a `cdhash`-pinned ACL
-/// entry that dies on the next rebuild. Those processes use the file store as
-/// primary anyway (see [`crate::keychain`]).
+/// The bundle and its sibling binaries to trust. Empty outside a bundle: unsigned builds must never
+/// mint items,
+/// since a `cdhash`-pinned entry dies on rebuild (see [`crate::keychain`]).
 pub fn trusted_binary_paths() -> Vec<PathBuf> {
     let Ok(exe) = std::env::current_exe() else {
         return Vec::new();
@@ -309,20 +279,10 @@ mod tests {
         assert!(trusted_binary_paths().is_empty());
     }
 
-    /// End-to-end proof of the FFI against a **throwaway service name**, so the
-    /// one-time repair is never the first time `SecAccessCreate` +
-    /// `SecKeychainItemCreateFromContent` run on this machine.
-    ///
-    /// `#[ignore]` because it writes to the real login Keychain. Run it
-    /// deliberately:
-    ///
-    /// ```text
-    /// cargo test --lib keychain::macos_acl -- --ignored --nocapture
-    /// ```
-    ///
-    /// `/usr/bin/security` is in the trusted list **for this probe item only**
-    /// — that is what lets the assertions read it back without a GUI prompt,
-    /// and it is precisely what real credentials must not grant.
+    /// FFI proof against a **throwaway service name**; `#[ignore]` since it writes the real login
+    /// Keychain.
+    /// Run: `cargo test --lib keychain::macos_acl -- --ignored --nocapture`
+    /// `/usr/bin/security` is trusted on this probe only; real credentials must never grant it.
     #[cfg(target_os = "macos")]
     #[test]
     #[ignore]

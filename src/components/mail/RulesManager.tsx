@@ -417,11 +417,9 @@ export default function RulesManager({ onClose }: Props) {
                         onChange={(e) => updateCondition(i, { field: e.target.value })}
                         className="rounded-md border border-border bg-surface px-2 py-1.5 text-xs text-content"
                       >
-                        {/* A rule stored before this guard may hold a field we
-                            no longer offer ("body", or something unknown).
-                            Surface it rather than letting the select silently
-                            display the wrong option; saving stays blocked
-                            until it's changed. */}
+                        {/* A stored rule may hold a field we no longer offer ("body" or unknown).
+                            Show it rather than silently displaying the wrong option; saving stays
+                            blocked until changed. */}
                         {!FIELD_OPTIONS.some((f) => f.value === c.field) && (
                           <option value={c.field}>
                             {c.field || "(blank)"} — never matches

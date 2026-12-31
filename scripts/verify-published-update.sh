@@ -1,12 +1,5 @@
 #!/usr/bin/env bash
-# Prove the updater endpoint actually serves a manifest an installed copy can use.
-#
-# This exists because the publish step is INVISIBLE when skipped: the build
-# succeeds, the draft release appears, spctl and stapler pass, and nothing
-# anywhere reports that latest.json never landed. The only symptom is an ERROR
-# line in the customer's log, one launch at a time. 1.0.0 shipped exactly that
-# way and nobody noticed for two weeks.
-#
+# Prove the updater endpoint serves a usable manifest, since a skipped publish is invisible.
 # Usage: scripts/verify-published-update.sh [expected-version]
 #   CXMAIL_UPDATE_ENDPOINT overrides the URL (for staging).
 set -euo pipefail
@@ -49,11 +42,9 @@ if [[ -n "$EXPECT_VERSION" && "$version" != "$EXPECT_VERSION" ]]; then
   fail "manifest serves version $version, expected $EXPECT_VERSION"
 fi
 
-# tauri-plugin-updater 2.10.0 resolves the platform BEFORE it checks whether an
-# update is even needed (get_urls() at updater.rs:536, the should_update branch
-# at :538), and its only candidates are {os}-{arch}-{installer} and {os}-{arch}.
-# There is NO darwin-universal fallback — a manifest keyed that way returns 200
-# right here and still dies with TargetsNotFound on the client.
+# tauri-plugin-updater 2.10.0 tries only {os}-{arch}-{installer} and {os}-{arch}, with NO
+# darwin-universal
+# fallback: such a manifest returns 200 and fails with TargetsNotFound on the client.
 url="$(jq -r '.platforms."darwin-aarch64".url // empty' "$body")"
 [[ -n "$url" ]] \
   || fail 'manifest has no platforms."darwin-aarch64" — every Apple Silicon client gets TargetsNotFound'
@@ -63,10 +54,9 @@ url="$(jq -r '.platforms."darwin-aarch64".url // empty' "$body")"
 jq -e '.platforms."darwin-x86_64".url' "$body" >/dev/null 2>&1 \
   || echo "WARNING: no platforms.\"darwin-x86_64\" — Intel Macs cannot update from this manifest." >&2
 
-# Prefer HEAD, but fall back to a one-byte range GET: Next.js App Router
-# synthesizes HEAD from the GET handler, and if that ever changes a 405 here
-# would be a false failure. A server that ignores Range degrades to a full GET,
-# which is correct but slow — hence the timeout.
+# HEAD, falling back to a one-byte range GET, so a future 405 isn't a false failure. The timeout
+# covers
+# a server that ignores Range.
 asset_status="$(curl -sSL -o /dev/null -w '%{http_code}' --max-time 60 --head "$url" 2>/dev/null || echo 000)"
 if [[ ! "$asset_status" =~ ^2 ]]; then
   asset_status="$(curl -sSL -o /dev/null -w '%{http_code}' --max-time 120 -r 0-0 "$url")" \

@@ -1,14 +1,8 @@
-//! Deterministic, zero-network parser for Gmail-style search operators and
-//! relative dates in free text. Runs before (and independently of) the LLM
-//! query parser — explicit operators mean the user already speaks the query
-//! language, so the LLM is skipped entirely.
-//!
-//! Supported operators: `from:` `to:` `cc:` `in:` `has:attachment`
-//! `is:starred|flagged|unread|read` `filename:` `larger:` `smaller:`
-//! `before:` `after:`, plus `-negated` terms and `"quoted phrases"` (both
-//! left in the keywords for `build_match_expr`). Relative dates ("yesterday",
-//! "last week", "this week", "last month", "in march") are extracted from the
-//! free text and turned into date bounds.
+//! Deterministic parser for Gmail-style operators and relative dates; explicit operators skip the
+//! LLM.
+//! Operators: `from:` `to:` `cc:` `in:` `has:attachment` `is:starred|flagged|unread|read`
+//! `filename:` `larger:` `smaller:` `before:` `after:`.
+//! `-negated` terms and `"quoted phrases"` stay in keywords for `build_match_expr`.
 
 use crate::db::search::SearchFilters;
 use chrono::{Datelike, Duration, NaiveDate};

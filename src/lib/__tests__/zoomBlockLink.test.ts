@@ -3,17 +3,9 @@ import { extractMeetingLink, descriptionForDisplay } from "@/lib/meetingLink";
 import type { CalendarEvent } from "@/types/email";
 
 /**
- * The interop contract between `email::zoom_sync::zoom_block` (Rust) and
- * `extractMeetingLink` (TypeScript).
- *
- * `meetingLink.test.ts` is deliberately NOT edited — its staying green with no
- * changes is the proof the Zoom feature needed no calendar work. This file adds
- * the one thing that file cannot state: that the *exact* description block the
- * backend writes is what lights the "Join meeting" button.
- *
- * The literal below is a copy of `zoom_block`'s output. If it drifts, this test
- * fails and the button silently stops appearing on Zoom events — which is
- * otherwise indistinguishable from "the meeting was never created".
+ * Interop contract between `email::zoom_sync::zoom_block` (Rust) and `extractMeetingLink`: the
+ * literal below copies `zoom_block`'s output.
+ * If it drifts, the "Join meeting" button silently stops appearing.
  */
 const ZOOM_BLOCK = [
   "[cxmail:zoom]",
@@ -72,10 +64,8 @@ describe("the Zoom description block CXMail writes", () => {
   });
 
   it("is never SHOWN to a person — the fence markers are machine plumbing", () => {
-    // Caught live: the calendar detail modal renders `description` verbatim, so
-    // the raw `[cxmail:zoom]` markers leaked into the UI as junk. gotcha #21 says
-    // description is "scanned, not displayed" — true of the event CARD, not of
-    // this modal.
+    // The calendar detail modal shows `description` verbatim, so raw `[cxmail:zoom]` markers
+    // leaked; gotcha #21's "not displayed" holds only for the event card.
     const description = `Throwaway event verifying CXMail's Zoom integration.\n\n${ZOOM_BLOCK}`;
     const shown = descriptionForDisplay(description);
     expect(shown).toBe("Throwaway event verifying CXMail's Zoom integration.");

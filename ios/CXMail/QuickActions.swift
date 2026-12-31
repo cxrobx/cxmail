@@ -1,10 +1,9 @@
 import SwiftUI
 import UIKit
 
-/// Home Screen quick actions (press and hold the CXMail icon): the top three
-/// "Needs my response" emails, then "All Needs You (N)". iOS only shows what the
-/// app last published, so the list is refreshed on every Needs You load, when the
-/// app becomes active, and when an alert arrives while it is open.
+/// Home Screen quick actions: top three "Needs my response", then all. iOS shows only what was last
+/// published,
+/// so refresh on load, on activation and on alerts.
 enum MailQuickActions {
     static let messageType = "app.cxmail.remote.needs-you.message"
     static let allType = "app.cxmail.remote.needs-you.all"

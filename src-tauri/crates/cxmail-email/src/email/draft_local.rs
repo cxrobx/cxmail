@@ -172,11 +172,9 @@ pub fn persist_local_draft(
         log::warn!("Failed to insert attachments for local draft UID {uid}: {e}");
     }
 
-    // Keep the attachment BYTES too. The compose window reloads them on every
-    // reopen (gotcha #25) and used to go to IMAP for the whole message each
-    // time; we have the raw MIME right here. Inline (cid:) images are already
-    // data: URIs in the sanitized HTML, so only the real parts are kept — the
-    // same filter `fetch_outgoing_attachments` applies on the IMAP path.
+    // Keep attachment BYTES too, since compose reloads them on reopen (gotcha #25). Only
+    // non-inline parts, matching
+    // `fetch_outgoing_attachments` (cid: images are already data: URIs).
     if parsed.attachments.iter().any(|a| !a.is_inline) {
         let blobs = draft_blobs_from_raw(raw);
         if let Err(e) = db::draft_blobs::replace(conn, account_id, folder, uid, &blobs) {

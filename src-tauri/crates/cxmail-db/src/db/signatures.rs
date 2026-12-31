@@ -1,20 +1,8 @@
-//! Contextual email signatures (v68).
-//!
-//! Accounts and send-as aliases can define multiple named signature presets
-//! (e.g. *Full*, *Short*) and bind each sending context (`new`, `reply`,
-//! `styled`) to a preset or to explicit `None`.
-//!
-//! One resolver ([`resolve`]) serves desktop compose, the MCP server
-//! (`compose_draft`, `edit_draft`, `compose_identity`, `list_accounts`), and
-//! campaigns — so every surface picks the exact same signature for a given
-//! `(account, from_address, context)`.
-//!
-//! Scope convention in `signature_defaults`: `identity_id = 0` is the
-//! account-level default; a positive `identity_id` is a per-alias override
-//! referencing `identities.id`. SQLite treats `NULL`s as distinct in composite
-//! primary keys, so `0` keeps the PK honest and cleanly distinguishes "no alias
-//! override (inherit account)" (row absent) from "alias explicitly uses no
-//! signature" (row present with `signature_id = NULL`).
+//! Contextual signatures (v68). One resolver ([`resolve`]) serves desktop, MCP and campaigns.
+//! In `signature_defaults`, `identity_id = 0` is the account default (`NULL`s are distinct in
+//! composite keys), else `identities.id`.
+//! No row means inherit the account; a row with `signature_id = NULL` means the alias explicitly
+//! uses no signature.
 
 use crate::db::identities::{self, SendAsAddress};
 use crate::error::AppError;
@@ -145,11 +133,9 @@ pub(crate) fn create_tables(conn: &Connection) -> rusqlite::Result<()> {
     )
 }
 
-/// v68 migration: create tables and seed any non-empty `identities.signature_html`
-/// as a `"Default"` preset assigned to `new` + `reply` (and `NULL` / None for `styled`).
-///
-/// Idempotent: any account that already has rows in `signatures` or
-/// `signature_defaults` is skipped so a downgrade/re-run never clobbers edits.
+/// v68: seed non-empty `identities.signature_html` as a `"Default"` preset for `new` and `reply`
+/// (none for
+/// `styled`). Accounts with existing rows are skipped so re-runs never clobber edits.
 pub(crate) fn migrate_v68(conn: &Connection) -> rusqlite::Result<()> {
     create_tables(conn)?;
 
@@ -601,18 +587,11 @@ fn load_preset_as_resolved(
         }))
 }
 
-/// Canonical signature resolver shared across Desktop Compose, MCP, and Campaigns.
-///
-/// Precedence:
-/// 1. `SignatureSelection::None` → `Ok(None)`.
-/// 2. `SignatureSelection::Named(name)` → match case-insensitively across alias
-///    presets then account presets; unknown names return an error.
-/// 3. `SignatureSelection::Auto`:
-///    - Alias-level `signature_defaults` row (if alias has one; explicit `NULL`
-///      stops inheritance and returns `None`).
-///    - Account-level `signature_defaults` row (`identity_id = 0`).
-///    - Pre-v68 / legacy-only fallback: `identities.signature_html` for `New`
-///      and `Reply`, `None` for `Styled`.
+/// Canonical signature resolver. `None` gives none; `Named` matches case-insensitively, alias then
+/// account, erroring if unknown.
+/// `Auto`: alias default (explicit `NULL` stops inheritance), then account default (`identity_id =
+/// 0`),
+/// then legacy `identities.signature_html` for `New` and `Reply` only.
 pub fn resolve(
     conn: &Connection,
     account_id: &str,
@@ -768,11 +747,9 @@ pub fn match_keys(conn: &Connection, account_id: &str) -> Vec<Vec<char>> {
     keys
 }
 
-/// Cut `text` where one of the account's own signatures starts. What follows a
-/// signature is quoted history, so it goes too; a message that is only a
-/// signature leaves nothing. An edited or unknown signature
-/// matches nothing and the text is returned whole: leaving a signature in is a
-/// smaller mistake than deleting something the user wrote.
+/// Cut `text` where one of the account's signatures starts, dropping the quoted history after it.
+/// Edited or unknown
+/// signatures match nothing: leaving one in is better than deleting what the user wrote.
 pub fn cut_signature<'a>(text: &'a str, keys: &[Vec<char>]) -> &'a str {
     if keys.is_empty() {
         return text;

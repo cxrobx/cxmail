@@ -1,9 +1,6 @@
-//! The stored result of the AI triage pass, in the shape `needs_you` consumes.
-//!
-//! Lives in core because both `cxmail-db` (which stores it) and
-//! `needs_you::evaluate` (which reads it, and is also here) need the type, and
-//! the dependency direction is `core <- db <- email`. The prompt that produces
-//! it lives in `cxmail-email::email::triage`; this is only the answer.
+//! Stored result of the AI triage pass, as `needs_you` consumes it. In core because `cxmail-db` and
+//! `needs_you`
+//! both need it (`core <- db <- email`); the prompt lives in `cxmail-email::email::triage`.
 
 use serde::{Deserialize, Serialize};
 
@@ -24,22 +21,19 @@ pub struct TriageVerdict {
     pub model: String,
 }
 
-/// `needs_response` at or above this adds the message to Needs You (in `on`
-/// mode only). Conservative on purpose: a prompted model returns a point
-/// estimate, not a calibrated distribution, so 0.7 here means less than it
-/// did from a System One model. Tuned against the shadow-mode queue, never
-/// from a fixture.
+/// `needs_response` at or above this adds the message to Needs You (`on` mode only). A prompted
+/// model gives
+/// a point estimate, not a calibrated distribution. Tuned against the shadow-mode queue, never a
+/// fixture.
 pub const NEEDS_RESPONSE_THRESHOLD: f32 = 0.7;
 
 /// `TriageVerdict::model` prefix for verdicts from OpenAI's Decisions API.
 pub const DECISIONS_MODEL_PREFIX: &str = "decisions:";
 
-/// The Decisions threshold. Its probabilities are a distribution, not a
-/// prompted point estimate, so 0.7 means something different there. Measured
-/// on 419 real messages against "the recipient replied" (2026-10-06,
-/// `examples/triage_compare.rs`): at 0.1 it flags 65 and catches 19 of 26
-/// replied-to messages, against prompted Luna's 55 / 17 at 0.7. Retune from the
-/// shadow queue, never from a fixture.
+/// The Decisions threshold: its probabilities are a distribution, unlike the prompted estimate. At
+/// 0.1 it caught
+/// 19 of 26 replied-to messages (`examples/triage_compare.rs`). Retune from the shadow queue, never
+/// from a fixture.
 pub const DECISIONS_NEEDS_RESPONSE_THRESHOLD: f32 = 0.1;
 
 impl TriageVerdict {

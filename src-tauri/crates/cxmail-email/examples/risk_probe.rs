@@ -1,13 +1,7 @@
-//! Calibrate `email::risk` against a copy of a real mailbox.
-//!
-//! Runs the deterministic risk check over the newest N inbox messages that
-//! have a cached body and prints only aggregates: the level distribution, how
-//! often each signal fired, and, per level, the signal codes of a few
-//! examples by uid. Never prints message text, subjects or addresses.
-//!
-//!   cargo run -p cxmail-email --example risk_probe -- <copy.db> [limit]
-//!
-//! Point it at a `.backup` copy, never the live file.
+//! Calibrate `email::risk` on a mailbox copy; prints only aggregates, never message text, subjects
+//! or addresses.
+//!     cargo run -p cxmail-email --example risk_probe -- <copy.db> [limit]
+//! Use a `.backup` copy, never the live file.
 
 use cxmail_email::email::risk::{self, RiskInput};
 use rusqlite::{Connection, OpenFlags};

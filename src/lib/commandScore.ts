@@ -1,9 +1,6 @@
 /**
- * Dependency-free ranking for the command palette. Replaces the old unranked
- * in-order-subsequence filter: results are scored per field (label > keywords
- * > category), with a recall-guarantee fallback that scores the concatenated
- * haystack exactly like the old filter matched it — so anything the old
- * palette found still appears, just ranked low.
+ * Per-field ranking (label > keywords > category), plus a fallback scoring the concatenated text
+ * like the old filter so nothing it found disappears.
  */
 
 export interface Scorable {

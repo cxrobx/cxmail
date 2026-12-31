@@ -1,27 +1,12 @@
-// Google OAuth client — registered as a "Desktop app" (installed application)
-// client, not "Web application" (a prior version of this comment was wrong
-// about that). Despite the Desktop type, Google's token endpoint still
-// REQUIRES client_secret on both the authorization-code exchange and every
-// refresh — verified live, twice, independently: a secret-less request is
-// rejected regardless of PKCE. Google's docs mark the field "Optional" for
-// installed apps, but the actual no-secret exemption applies only to
-// Android/iOS/Chrome-app client types, never Desktop. Do not re-attempt this
-// by registering a *new* Desktop client; that premise already regressed once
-// in 54c93ad and was independently re-verified as a dead end.
-//
-// The ID and secret are deliberately NOT in this file. The source is public
-// (source available), and Google's per-project OAuth user cap — 100 users, lifetime,
-// unresettable — belongs to the signed release build's project. A source
-// build carrying the same client would spend a slot on every self-builder's
-// Gmail sign-in. So:
-//   - the signed release build gets both from CI (CXMAIL_GOOGLE_CLIENT_ID /
-//     CXMAIL_GOOGLE_CLIENT_SECRET — see .github/workflows/release.yml);
-//   - a local dev build gets them from the Keychain via scripts/dev-signed.sh;
-//   - a build without them has no Gmail sign-in (`require_client_id` reports
-//     "not configured"); Gmail then connects with an app password (provider
-//     `imap`), or the builder exports their own Google client before building.
-// Google treats a Desktop client's secret as non-confidential, so the CI
-// injection is about the user cap, not secrecy.
+// Google "Desktop app" OAuth client. Its client_secret is still required on code exchange and
+// refresh even
+// with PKCE (verified; a new Desktop client won't change that) and Google treats it as
+// non-confidential.
+// Both values stay out of this public source to protect the release project's 100-user lifetime
+// cap.
+// Release builds get them from CI, dev builds from the Keychain (scripts/dev-signed.sh).
+// A build without them has no Gmail sign-in: use an app password or export your own client before
+// building.
 pub const GOOGLE_CLIENT_ID: &str = match option_env!("CXMAIL_GOOGLE_CLIENT_ID") {
     Some(value) => value,
     None => "",
@@ -33,19 +18,11 @@ pub const GOOGLE_CLIENT_SECRET: &str = match option_env!("CXMAIL_GOOGLE_CLIENT_S
 pub const GOOGLE_AUTH_URI: &str = "https://accounts.google.com/o/oauth2/auth";
 pub const GOOGLE_TOKEN_URI: &str = "https://oauth2.googleapis.com/token";
 
-// Microsoft (Outlook) — public client (PKCE, NO secret), registered in the
-// chriscxventures.onmicrosoft.com tenant as "CXMail": multitenant + personal
-// Microsoft accounts, "Allow public client flows" on, loopback redirect
-// `http://localhost` under publicClient (NOT web — a web redirect would make
-// Azure demand a client secret this app does not carry). Delegated Graph scopes:
-// offline_access, openid, email, IMAP.AccessAsUser.All, SMTP.Send.
-//
-// The default is the real production ID, mirroring GOOGLE_CLIENT_ID above, so
-// local and dev builds can add Outlook accounts. Defaulting to "" instead meant
-// every build without the CI env var reported Outlook as "not configured" —
-// invisible until someone tried to add an account. Unlike Google's, this is a
-// public identifier with no accompanying secret, so shipping it in source is safe.
-// CI may still override via CXMAIL_MS_CLIENT_ID.
+// Microsoft public client (PKCE, NO secret). Keep the `http://localhost` redirect under
+// publicClient, not web,
+// or Azure demands a client secret. The default is the real production ID (a public identifier,
+// safe in
+// source) so dev builds can add Outlook accounts; CI may override via CXMAIL_MS_CLIENT_ID.
 pub const MS_CLIENT_ID: &str = match option_env!("CXMAIL_MS_CLIENT_ID") {
     Some(value) => value,
     None => "be24a6c6-2d4d-46ed-b466-b1cb253f2224",

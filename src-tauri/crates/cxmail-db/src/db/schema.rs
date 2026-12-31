@@ -11,10 +11,9 @@ pub fn initialize(conn: &Connection) -> Result<()> {
     // Cap WAL file at 64 MB. After a checkpoint that resets the WAL, SQLite
     // truncates the file back to this size instead of letting it grow unbounded.
     conn.execute_batch("PRAGMA journal_size_limit = 67108864;")?;
-    // Sort/GROUP BY spills stay in RAM. With the default (FILE) every sync pass
-    // spilled dozens of 1-8 MB `etilqs_*` temp files — ~90 MB of SSD writes per
-    // 5-minute pass, ~26 GB/day (measured 2026-10-02). The daily VACUUM flips
-    // this back to FILE for its own run so its full-size copy never lands in RAM.
+    // Keep sort/GROUP BY spills in RAM: with FILE each sync pass wrote ~90 MB of temp files to the
+    // SSD. The daily
+    // VACUUM switches back to FILE so its full-size copy never lands in RAM.
     conn.execute_batch("PRAGMA temp_store = MEMORY;")?;
 
     let version = get_schema_version(conn)?;
@@ -169,10 +168,9 @@ pub fn initialize(conn: &Connection) -> Result<()> {
         migrate_v48_stitch_orphan_threads(conn)?;
     }
     if version < 49 {
-        // v48 shipped without the reply-prefix gate and fused recurring
-        // notifications into giant threads (379 Synology alerts in one). The
-        // pass resets orphan roots before re-deriving, so re-running it with
-        // the corrected rule undoes that rather than compounding it.
+        // v48 first shipped without the reply-prefix gate and fused notifications into giant
+        // threads; the pass resets
+        // orphan roots first, so re-running undoes that.
         migrate_v48_stitch_orphan_threads(conn)?;
     }
     if version < 50 {
@@ -323,24 +321,13 @@ pub fn initialize(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
-/// v79: `messages.short_id`, the 7 characters of a `cx-…` email code, derived
-/// from the Message-ID (`cxmail_core::mail::short_id`). `""` means the message
-/// can have no code; NULL means not computed yet, and [`initialize`] backfills
-/// those. No unique constraint: copies of one email share a code, and so, very
-/// rarely, do two different emails. `db::short_ids` is what tells those apart.
-///
-/// The app and the MCP can both start on an old database at once, so losing the
-/// race to add the column is not an error.
-///
-/// `departed_emails` is what lets a code outlive its row. Archiving, moving or
-/// deleting a message removes the row, and the archive is not kept in sync, so
-/// the code would otherwise die with the click. A hash cannot be searched for
-/// on a mail server; the Message-ID behind it can (`fetch_missing`). Written by
-/// a trigger because five places delete from `messages`. It never holds drafts
-/// (every save mints an id nobody was given), and goes with its account: the
-/// `EXISTS` keeps the cascade from re-adding rows for one. The other columns
-/// are what tell a reused Message-ID from the same email coming back. A row that left before its code was computed is kept under `''` for the
-/// backfill. If stored dates or subjects are ever re-normalized, do these too.
+/// v79: `messages.short_id`. `""` means no code is possible, NULL means not computed
+/// ([`initialize`] backfills). No unique constraint.
+/// App and MCP may migrate at once, so losing the add-column race is not an error.
+/// `departed_emails` keeps codes working after rows are deleted (trigger-written, never drafts,
+/// `EXISTS` stops cascade re-adds).
+/// Uncomputed rows are kept under `''`. If stored dates or subjects are re-normalized, do these
+/// too.
 fn migrate_v79_short_ids(conn: &Connection) -> Result<()> {
     if !table_has_column(conn, "messages", "short_id")? {
         if let Err(e) = conn.execute_batch("ALTER TABLE messages ADD COLUMN short_id TEXT;") {
@@ -417,22 +404,11 @@ pub(crate) fn migrate_v57_invite_notifications(conn: &Connection) -> Result<()> 
     )
 }
 
-/// v58: `accounts.hidden_from_aggregates` — the per-account switch that keeps
-/// an account (a warm-up mailbox, say) out of every cross-account surface:
-/// All Inboxes, the account folders, rule-based inbox groups, Needs You,
-/// nudges, unscoped search, the category counts and the dock badge. The mail
-/// is still synced and still there when the account itself is clicked.
-///
-/// Enforced in the DB queries through the single predicate
-/// `db::accounts::visible_in_aggregates_sql` — no aggregate query reads the
-/// `accounts` table otherwise, so "all accounts" has always meant "every row
-/// in `messages`". Guarded like v41 so a re-run (an older binary stamping the
-/// version back down, gotchas #26/#37) never fails and never clobbers a
-/// choice. No seed: the flag is flipped from the account's context menu.
-/// v59: attachment bytes for drafts we authored, so reopening one does not
-/// re-download the whole message from IMAP. See `db::draft_blobs`. No
-/// backfill — drafts saved before this fill in on their next save or their
-/// next IMAP-fallback open.
+/// v58: `accounts.hidden_from_aggregates`, enforced only through
+/// `db::accounts::visible_in_aggregates_sql`.
+/// Guarded so a re-run after an older binary lowers the version (gotchas #26/#37) keeps the user's
+/// choice.
+/// v59: draft attachment bytes (see `db::draft_blobs`); no backfill.
 pub(crate) fn migrate_v59_draft_attachment_blobs(conn: &Connection) -> Result<()> {
     super::draft_blobs::create_table(conn)
 }
@@ -445,12 +421,9 @@ pub(crate) fn migrate_v60_drafts(conn: &Connection) -> Result<()> {
     super::drafts::create_table(conn)
 }
 
-/// v63: `withheld_reason`, so a message the gate refused leaves the queue.
-///
-/// Without it the pass livelocked: withheld messages stayed pending, and
-/// `list_pending` is newest-first with a small limit, so the same few were
-/// re-picked every tick forever. Additive and nullable — every existing row is
-/// a real verdict and reads as one.
+/// v63: `withheld_reason`, so refused messages leave the queue instead of being re-picked every
+/// tick forever.
+/// Additive and nullable.
 pub(crate) fn migrate_v63_triage_withheld(conn: &Connection) -> Result<()> {
     if !table_has_column(conn, "triage_verdicts", "withheld_reason")? {
         conn.execute_batch("ALTER TABLE triage_verdicts ADD COLUMN withheld_reason TEXT;")?;
@@ -498,11 +471,9 @@ pub(crate) fn migrate_v62_triage_tokens(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
-/// v61: the AI triage pass. `accounts.triage_enabled` (default OFF — the
-/// v58 `hidden_from_aggregates` shape; Chris opts individual accounts in) and
-/// `triage_verdicts`, a cascading side table on the message triple. Additive;
-/// no backfill — the app's background pass fills it lazily, newest first,
-/// under a spend cap.
+/// v61: AI triage: `accounts.triage_enabled` (default OFF, opt-in per account) and
+/// `triage_verdicts`.
+/// Additive; the app fills it lazily under a spend cap.
 pub(crate) fn migrate_v61_triage(conn: &Connection) -> Result<()> {
     if !table_has_column(conn, "accounts", "triage_enabled")? {
         conn.execute_batch(
@@ -527,10 +498,9 @@ pub(crate) fn migrate_v72_campaign_start_date(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
-/// v67: CXMail Campaigns (`specs/campaigns.md`). Adds `accounts.campaign_sender`
-/// (default OFF so primary domains can never be used for cold outreach by
-/// accident) plus the campaign, step, recipient, send, approval, event,
-/// suppression, and settings tables. Additive and idempotent.
+/// v67: CXMail Campaigns (`specs/campaigns.md`). `accounts.campaign_sender` defaults OFF so primary
+/// domains are
+/// never used for cold outreach by accident. Additive and idempotent.
 pub(crate) fn migrate_v67_campaigns(conn: &Connection) -> Result<()> {
     if !table_has_column(conn, "accounts", "campaign_sender")? {
         conn.execute_batch(
@@ -650,13 +620,9 @@ fn migrate_v56_claude_repos(conn: &Connection) -> Result<()> {
 /// `voice_examples_json` is untouched on purpose: those are verbatim excerpts
 /// of mail the user actually sent.
 fn migrate_v55_scrub_dash_claims_from_voice_profiles(conn: &Connection) -> Result<()> {
-    // (table, json column). Addressed by `rowid`, not by a named key:
-    // `voice_profiles_recipient` and `voice_archetypes` both have COMPOSITE
-    // primary keys and no `id` column at all. None of the three is
-    // WITHOUT ROWID, so `rowid` is the one addressing scheme all three share.
-    //
-    // Guarded on existence because the MCP can reach `initialize` against an
-    // older DB via its non-fatal migration path.
+    // (table, json column). Addressed by `rowid` because two of these have composite keys and no
+    // `id` column.
+    // Guarded on existence since the MCP can reach `initialize` on an older DB.
     const TARGETS: &[(&str, &str)] = &[
         ("voice_profiles", "voice_profile_json"),
         ("voice_profiles_recipient", "profile_json"),
@@ -732,13 +698,10 @@ fn migrate_v54_repair_mojibake_snippets(conn: &Connection) -> Result<()> {
     let mut last_id: i64 = 0;
     let mut repaired = 0usize;
     loop {
-        // Materialize the page before opening the write transaction so the
-        // SELECT statement is dropped first (same shape as v53).
-        //
-        // Unfiltered beyond "has a snippet": the corruption is not expressible
-        // as a SQL predicate, and `repair_double_encoded_utf8` rejects a clean
-        // string on its first char, so scanning them is cheaper than trying to
-        // out-guess it in SQL.
+        // Materialize before the write transaction so the SELECT is dropped. Unfiltered on
+        // purpose: the corruption
+        // can't be expressed in SQL, and `repair_double_encoded_utf8` rejects clean strings
+        // cheaply.
         let rows: Vec<(i64, String)> = {
             let mut stmt = conn.prepare(
                 "SELECT id, snippet FROM messages
@@ -837,12 +800,9 @@ fn migrate_v53_recorrect_detected_events(conn: &Connection) -> Result<()> {
     let mut last_id: i64 = 0;
     let mut corrected = 0usize;
     loop {
-        // Materialize the page before opening the write transaction, so the
-        // SELECT statement is dropped first (same shape as v38).
-        //
-        // Scoped by an EXISTS on a `source='detected'` row, so the scan visits
-        // only messages that can actually be corrected — a few dozen rather than
-        // the whole mailbox.
+        // Materialize before the write transaction so the SELECT is dropped. The
+        // `source='detected'` EXISTS limits the
+        // scan to correctable messages.
         let rows: Vec<Row> = {
             let mut stmt = conn.prepare(
                 "SELECT m.id, m.account_id, m.folder_name, m.uid,
@@ -1043,14 +1003,9 @@ fn migrate_v51_voice_pinned_rules(conn: &Connection) -> Result<()> {
     )
 }
 
-/// v85: `voice_pinned_rules.kind`, so a preference can be stored as a suggestion
-/// and not as an absolute. Everything already there was pinned as a rule and
-/// stays one: only the user knows which of them were taste.
-///
-/// An older binary still running reads both kinds as rules, which is what it did
-/// before. It also puts the schema version back, so this has to be safe to repeat,
-/// and the app and the MCP can both get here at once, so losing the race to add
-/// the column is not an error.
+/// v85: `voice_pinned_rules.kind` (suggestion or rule); existing pins stay rules. Must be safe to
+/// repeat: older
+/// binaries lower the version, and app and MCP can race to add the column.
 fn migrate_v85_voice_suggestions(conn: &Connection) -> Result<()> {
     if !table_has_column(conn, "voice_pinned_rules", "rule")?
         || table_has_column(conn, "voice_pinned_rules", "kind")?
@@ -1068,11 +1023,9 @@ fn migrate_v85_voice_suggestions(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
-/// v86: keep every draft version and what the user asked to change, and let a
-/// learned pattern wait for the user's answer. Additive and idempotent. The
-/// original `ai_draft` / `sent_body` pairs are never rewritten: the cleaned
-/// copies sit beside them and are filled by `voice_edits::fill_cleaned`, so an
-/// older binary can keep writing rows and a downgrade loses nothing.
+/// v86: keep draft versions and requested changes. Additive; original `ai_draft` / `sent_body`
+/// pairs are never
+/// rewritten (cleaned copies sit beside them), so a downgrade loses nothing.
 fn migrate_v86_voice_history(conn: &Connection) -> Result<()> {
     let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
     tx.execute_batch(
@@ -1115,17 +1068,10 @@ fn migrate_v86_voice_history(conn: &Connection) -> Result<()> {
     tx.commit()
 }
 
-/// v48: one-time repair of threads fragmented by missing `In-Reply-To`.
-///
-/// Unlike v46's headers, this one CAN be backfilled — the evidence (subject and
-/// participants) is already in the DB, which is the whole reason a subject
-/// fallback works at all. Scoped to 365 days: older mail is not what anyone is
-/// looking at, and every extra day widens the window in which two unrelated
-/// conversations can share a subject.
-///
-/// A failure here is logged and swallowed rather than aborting the migration.
-/// Thread grouping is a display concern; refusing to open the app because a
-/// cosmetic repair failed would be a far worse outcome than un-stitched threads.
+/// v48: one-time repair of threads split by missing `In-Reply-To`, limited to 365 days to avoid
+/// merging unrelated
+/// same-subject mail. Failures are logged and swallowed: a cosmetic repair must not block the app
+/// opening.
 fn migrate_v48_stitch_orphan_threads(conn: &Connection) -> Result<()> {
     match crate::db::messages::stitch_orphan_threads(conn, 365, true) {
         Ok(n) => log::info!("migrate_v48: stitched {n} orphaned messages into existing threads"),
@@ -1389,12 +1335,9 @@ fn get_schema_version(conn: &Connection) -> Result<i32> {
 }
 
 fn set_schema_version(conn: &Connection, version: i32) -> Result<()> {
-    // The schema_version table has no UNIQUE/PK on `version`, so INSERT OR
-    // REPLACE has no conflict target and would append a fresh row on every
-    // launch (BUG-05: unbounded growth — observed at 500+ rows). Keep a single
-    // high-water-mark row by clearing first. Wrapped in a transaction so a
-    // concurrent reader never sees an empty table mid-update. This also collapses
-    // any rows accumulated by older builds on the next launch.
+    // `schema_version` has no UNIQUE/PK, so INSERT OR REPLACE appends a row every launch. Clear
+    // first, in a
+    // transaction so readers never see it empty.
     let tx = conn.unchecked_transaction()?;
     tx.execute("DELETE FROM schema_version", [])?;
     tx.execute(
@@ -2076,10 +2019,9 @@ fn migrate_v21_in_reply_to_index(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
-/// v29: introduce `thread_root_id` so the list query can collapse threads.
-/// Computed in Rust via `compute_thread_root_id` to handle the raw RFC 5322
-/// `References` header (whitespace-separated `<id> <id>`) which a single-pass
-/// SQL `SUBSTR/INSTR` cannot parse correctly.
+/// v29: `thread_root_id`, computed in Rust (`compute_thread_root_id`) because SQL `SUBSTR/INSTR`
+/// can't parse the
+/// `References` header.
 fn migrate_v29_thread_root_id(conn: &Connection) -> Result<()> {
     use cxmail_core::mail::message_id::compute_thread_root_id;
 
@@ -2175,11 +2117,7 @@ fn migrate_v23_sync_state_error_columns(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
-/// v30: per-sender allowlist for remote-image rendering. Global (no
-/// `account_id`): trusting `newsletters@x.com` once should apply to every
-/// inbox the user has, since the trust is about the sender, not the receiving
-/// mailbox. Different shape from `unsubscribed_senders` (which is per-account
-/// because the IMAP unsubscribe action is per-account).
+/// v30: remote-image allowlist, global rather than per-account because trust is about the sender.
 fn migrate_v30_trusted_image_senders(conn: &Connection) -> Result<()> {
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS trusted_image_senders (
@@ -2190,10 +2128,9 @@ fn migrate_v30_trusted_image_senders(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
-/// v32: backfill cleanup for subjects with literal JSON-style `\"` and `\\`
-/// escapes (Amazon's templating engine emits these into the RFC 5322 Subject
-/// header). Going forward, both ingress paths normalize on parse — see
-/// `normalize_unstructured_header` in `cxmail_core::mail::text`.
+/// v32: clean literal `\"` and `\\` escapes from subjects (Amazon emits them). New mail is
+/// normalized on parse by
+/// `normalize_unstructured_header`.
 fn migrate_v32_unescape_subjects(conn: &Connection) -> Result<()> {
     let mut stmt = conn.prepare(
         "SELECT id, subject FROM messages WHERE subject IS NOT NULL AND instr(subject, '\\') > 0",
@@ -2215,11 +2152,9 @@ fn migrate_v32_unescape_subjects(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
-/// v33: per-recipient voice profiles + AI-clustered archetypes.
-/// `voice_profiles_recipient` caches a distilled voice JSON for each (account, recipient).
-/// `voice_archetypes` stores free-form clustered email archetypes (e.g. "warm personal", "terse ops").
-/// `message_archetype` assigns sent messages to archetypes; folder_name is required because UIDs are folder-scoped.
-/// Also adds nullable `recipient_email` to `ai_draft_edits` for future recipient-scoped learning.
+/// v33: per-recipient voice profiles and archetypes. `message_archetype` needs folder_name because
+/// UIDs are
+/// folder-scoped.
 fn migrate_v33_recipient_voice_and_archetypes(conn: &Connection) -> Result<()> {
     conn.execute_batch(
         "BEGIN;
@@ -2274,13 +2209,9 @@ fn migrate_v33_recipient_voice_and_archetypes(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
-/// v34: backfill `messages.to_list` / `cc_list` from `message_bodies.to_json`
-/// for old prefetched messages. Pre-v34, the IMAP sync path hardcoded these
-/// columns to `"[]"` (gotcha: `messages.to_list` was unusable for the voice
-/// per-recipient queries). Going forward, `parse_fetch_to_header` populates
-/// them from the IMAP envelope. This migration recovers what we can from
-/// already-cached body data so the voice feature works on existing DBs
-/// without forcing a re-sync.
+/// v34: backfill `messages.to_list` / `cc_list` (sync once stored `"[]"`) from
+/// `message_bodies.to_json`, without
+/// forcing a re-sync.
 fn migrate_v34_backfill_to_list(conn: &Connection) -> Result<()> {
     // Both columns must already exist on the messages table — they've been
     // there since v1. We're only changing how they're populated.
@@ -2374,19 +2305,9 @@ fn migrate_v37_drop_thread_count(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
-/// v38: backfill heuristic-detected calendar events for already-synced mail.
-/// Detection previously ran only at sync-ingest (`persist_parsed_metadata`), so
-/// plain-text meeting invites sitting in cached messages — e.g. a forwarded
-/// Zoom invite with no `text/calendar` part — never reached the calendar. Re-run
-/// `detect_events` over every message that has no calendar event yet and insert
-/// any result at confidence >= 0.6 (the same threshold the live path uses).
-///
-/// Keyset-paginated by `messages.id` (not OFFSET) so inserting events mid-scan
-/// can't shift a page window; each page commits in its own transaction to avoid
-/// one giant write lock. Idempotent: the `NOT EXISTS` filter plus
-/// `insert_detected`'s existing-row guard prevent duplicates and preserve any
-/// user-set `dismissed` flag. Per-row insert errors are logged and skipped so
-/// one bad row can't abort the whole backfill.
+/// v38: run `detect_events` over mail without events (confidence >= 0.6, as live). Keyset-paginated
+/// so inserts
+/// can't shift pages; idempotent, preserving `dismissed`; row errors are logged and skipped.
 fn migrate_v38_backfill_detected_events(conn: &Connection) -> Result<()> {
     const PAGE: usize = 1000;
     type Row = (
@@ -2499,12 +2420,8 @@ fn migrate_v31_cid_resolved(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
-/// v39: add `message_bodies.bcc_json`, mirroring the v11 `to_json` / `cc_json`
-/// columns. A saved draft's MIME carries a `Bcc:` header (build_draft_raw), but
-/// nothing persisted it into the local body cache, so reopening/re-saving a
-/// same-session draft silently dropped Bcc. New column is nullable; existing
-/// rows stay NULL (the reopen path treats NULL as "no Bcc"). Guarded so re-runs
-/// are no-ops.
+/// v39: `message_bodies.bcc_json`, so reopening a saved draft no longer drops Bcc. NULL means no
+/// Bcc.
 fn migrate_v39_bcc_json(conn: &Connection) -> Result<()> {
     if !table_has_column(conn, "message_bodies", "bcc_json")? {
         conn.execute("ALTER TABLE message_bodies ADD COLUMN bcc_json TEXT;", [])?;
@@ -2615,21 +2532,11 @@ pub(crate) fn migrate_v40_fts5(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
-/// v50: connection details for the generic `imap` provider.
-///
-/// Every default is chosen so this migration is a **no-op for the three
-/// existing providers** — the rows end up describing exactly what
-/// `connect_gmail` / `connect_icloud` / `connect_outlook` already hardcoded:
-/// implicit TLS on IMAP 993, STARTTLS on SMTP 587 (`implicit_tls(false)`),
-/// and authenticating as the account's own email address (NULL username).
-///
-/// `folders.special_use` records whether `folder_type` came from an RFC 6154
-/// SPECIAL-USE attribute the server declared, rather than from a name guess.
-/// It exists to make `db::folders::folder_of_type`'s ordering deterministic —
-/// a server declaration outranks a heuristic — so it defaults to 0 for every
-/// existing row, which is the truth: all of them were classified by name.
-///
-/// Guarded per column so a re-run cannot fail on an already-migrated DB.
+/// v50: generic `imap` settings. Defaults must be a no-op for existing providers (IMAP 993 TLS,
+/// SMTP 587 STARTTLS, email as username).
+/// `folders.special_use` marks server-declared RFC 6154 types, which outrank name guesses (default
+/// 0).
+/// Guarded per column so re-runs are safe.
 fn migrate_v50_generic_imap(conn: &Connection) -> Result<()> {
     if !table_has_column(conn, "accounts", "imap_security")? {
         conn.execute_batch(
@@ -2714,10 +2621,9 @@ mod tests {
         assert_eq!(temp_store, 2, "temp_store must be MEMORY (2)");
     }
 
-    /// v54 repairs snippets the Latin-1 bug double-encoded, and — the assertion
-    /// that matters — leaves everything else byte-for-byte alone. It runs over
-    /// every stored snippet, so a transform that "fixed" legitimate accented
-    /// prose would corrupt the mailbox at scale rather than repair it.
+    /// v54 repairs double-encoded snippets and must leave everything else byte-for-byte alone,
+    /// since it runs over
+    /// every stored snippet.
     #[test]
     fn migrate_v54_repairs_only_mojibake_snippets_and_is_idempotent() {
         let conn = Connection::open_in_memory().unwrap();
@@ -2761,20 +2667,15 @@ mod tests {
         assert_eq!(snippet(2).as_deref(), Some("Caf\u{e9} au lait"));
     }
 
-    /// v55 stops stored profiles from prescribing the punctuation the pinned
-    /// rule bans. Both fixtures are the REAL strings from the live DB.
-    ///
-    /// The assertion that matters is the third one: a profile with no dash
-    /// claim must come through byte-for-byte. This runs over every stored
-    /// profile, and a transform that mangled ordinary style prose would be fed
-    /// into every future draft rather than caught by anything.
+    /// v55 stops profiles prescribing punctuation the pinned rule bans; a profile with no dash
+    /// claim must come
+    /// through byte-for-byte. Fixtures are real strings.
     #[test]
     fn migrate_v55_scrubs_only_dash_claims_and_is_idempotent() {
         let conn = Connection::open_in_memory().unwrap();
-        // Schemas copied from the real ones. The first draft of this test
-        // invented an `id` column on `voice_profiles_recipient`, which has a
-        // COMPOSITE primary key and no such column — the test passed and the
-        // migration failed against every real database.
+        // Schemas copied from the real ones: an invented `id` on `voice_profiles_recipient` once
+        // let the test pass while
+        // the migration failed on real databases.
         conn.execute_batch(
             r#"CREATE TABLE voice_profiles (
                    id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -2857,11 +2758,9 @@ mod tests {
         assert_eq!(account(2), before.1);
     }
 
-    /// v52 must add the Zoom side table and touch nothing else — and the second
-    /// assertion is the tripwire that matters. If someone later "simplifies" the
-    /// side table back into a `gcal_events.zoom_meeting_id` column, this fails
-    /// immediately rather than after a sync silently nulls a real meeting id.
-    /// See the migration's own docstring for the two failure modes.
+    /// v52 adds the Zoom side table only. Turning it into a `gcal_events.zoom_meeting_id` column
+    /// must fail here, or a
+    /// sync would null real meeting ids.
     #[test]
     fn migrate_v57_invite_notifications_is_additive_idempotent_and_unlinked() {
         let conn = Connection::open_in_memory().unwrap();
@@ -2911,20 +2810,18 @@ mod tests {
             "a CASCADE here would silently destroy delivery evidence"
         );
 
-        // THE TRIPWIRE: this must never become a column on `gcal_events`.
-        // `upsert_remote_event` rewrites that table wholesale from Google's
-        // payload, which knows nothing about who we notified, so a column would
-        // be nulled on the very next sync tick.
+        // This must never become a column on `gcal_events`: `upsert_remote_event` rewrites that
+        // table from Google's
+        // payload and would null it on the next sync.
         assert!(
             !table_has_column(&conn, "gcal_events", "notified_at").unwrap(),
             "the delivery ledger cannot live on gcal_events; see gotcha #44"
         );
     }
 
-    /// v58 adds one column with a safe default and nothing else. Idempotent
-    /// because `initialize` re-runs the ladder whenever an older binary stamps
-    /// the version back down — and a re-run must not reset a choice the user
-    /// made in between.
+    /// v58 adds one column with a safe default. `initialize` re-runs after an older binary lowers
+    /// the version, and
+    /// must not reset the user's choice.
     #[test]
     fn migrate_v59_draft_attachment_blobs_is_additive_idempotent_and_cascades() {
         let conn = Connection::open_in_memory().unwrap();
@@ -3798,12 +3695,9 @@ https://us02web.zoom.us/j/87654321098?pwd=abcdEFGH\n";
         assert_eq!(remaining, 0);
     }
 
-    /// v50 must be a no-op for the three providers that predate it: every
-    /// default has to describe what `connect_gmail` / `connect_icloud` /
-    /// `connect_outlook` already hardcoded, or an existing account silently
-    /// changes handshake on the next launch. Re-running must also be safe —
-    /// an old binary re-stamps `schema_version` downward (see gotcha #26), so
-    /// this migration WILL run more than once on a real machine.
+    /// v50 must be a no-op for older providers, or an account silently changes handshake. It WILL
+    /// re-run (old binaries
+    /// lower `schema_version`, gotcha #26).
     #[test]
     fn migrate_v50_is_idempotent_and_defaults_match_the_hardcoded_providers() {
         let conn = Connection::open_in_memory().unwrap();

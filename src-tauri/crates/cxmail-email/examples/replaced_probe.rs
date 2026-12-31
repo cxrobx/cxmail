@@ -1,15 +1,9 @@
-//! Try the replaced-mailbox check (gotcha #75) on real mail, changing nothing
-//! real: it reads the server and writes only to a copy of the database.
-//!
-//! ```bash
-//! # Every folder of every account, compared email by email. Nothing should differ.
-//! replaced_probe healthy ~/Library/Application\ Support/com.cxmail.app/cxmail.db
-//! # One account on a private COPY: set the old mail aside, load the new.
-//! replaced_probe replace /path/to/copy.db someone@example.org
-//! ```
-//!
-//! Prints counts only. Build it under `secret run` for the Google client and
-//! sign it as `com.cxmail.app`, or every account is a Keychain prompt (#31).
+//! Try the replaced-mailbox check (gotcha #75) on real mail; reads the server, writes only to a
+//! copy of the database.
+//!     replaced_probe healthy ~/Library/Application\ Support/com.cxmail.app/cxmail.db
+//!     replaced_probe replace /path/to/copy.db someone@example.org
+//! Prints counts only. Build under `secret run` and sign as `com.cxmail.app`, or every account
+//! prompts Keychain (#31).
 
 use cxmail_email::db::{self, accounts::Account};
 use cxmail_email::email::sync::{self, NewStart};

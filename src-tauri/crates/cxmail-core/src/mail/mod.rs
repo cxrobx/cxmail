@@ -1,14 +1,7 @@
-//! The dependency-light half of the mail domain.
-//!
-//! Everything here is a pure function or a serde shape: no IMAP, no SMTP, no
-//! network, no `mail_parser`, no `ammonia`. It lives below `cxmail-db` because
-//! the database layer genuinely needs it — threading keys, snippet cleanup,
-//! event detection, calendar DTOs — and before the split that need was an
-//! import cycle between `db` and `email`.
-//!
-//! `cxmail-email` re-exports each of these under its historical path, so
-//! `email::message_id`, `email::needs_you`, `email::parser::clean_snippet` and
-//! friends all still resolve.
+//! The dependency-light half of the mail domain: pure functions and serde shapes, no network. It
+//! sits below
+//! `cxmail-db`, which needs it, to avoid an import cycle between `db` and `email`. `cxmail-email`
+//! re-exports each module under its historical path.
 
 pub mod dashes;
 pub mod date;

@@ -15,23 +15,14 @@ const IDLE_KEEPALIVE: Duration = Duration::from_secs(4 * 60);
 /// consecutive failures double it, up to `RECONNECT_DELAY_MAX`.
 const RECONNECT_DELAY: Duration = Duration::from_secs(30);
 
-/// A session that stayed up this long is treated as healthy, so the NEXT
-/// failure starts the backoff over.
-///
-/// The signal has to be duration rather than "did connect succeed", because the
-/// normal healthy lifecycle also ends in `Err`: the loop re-issues IDLE every 4
-/// minutes and a keepalive that eventually fails is routine. Without this,
-/// every account would ratchet to the 15-minute cap over a long session and
-/// real mail would sit unfetched. One keepalive cycle is the natural threshold.
+/// A session up this long is healthy, so backoff resets. Duration, not connect success, because
+/// healthy sessions
+/// also end in `Err` and would ratchet to the cap.
 const SESSION_HEALTHY_AFTER: Duration = IDLE_KEEPALIVE;
 
-/// Reconnect delay for the Nth consecutive failure (1-based).
-///
-/// Delegates to `imap::connect_backoff` so this loop and the periodic
-/// `sync_all_inboxes` back off on ONE schedule. They are both reacting to the
-/// same refused account, and two schedules would mean the slower one's restraint
-/// is undone by the faster one's retries — which is exactly what happened when
-/// only this loop had backoff.
+/// Delegates to `imap::connect_backoff` so this loop and `sync_all_inboxes` share ONE schedule;
+/// otherwise the
+/// faster one undoes the other's restraint.
 fn backoff_delay(consecutive_failures: u32) -> Duration {
     imap::connect_backoff(consecutive_failures)
 }
@@ -174,14 +165,8 @@ async fn run_idle_session(
 
     let mut session = imap::connect_for_account(account).await?;
 
-    // Every `?` below abandons `session` — the value dies, `Drop` closes the
-    // socket, and no LOGOUT is attempted. That is unavoidable for most of them
-    // (once `session.idle()` consumes it, the session lives inside the handle
-    // and cannot be recovered to log out), but it must still be COUNTED: this
-    // loop reconnects hardest on the sickest account, so leaving it unaccounted
-    // is what made the old `believed_open` read 14 for an account with ~2
-    // sockets. The guard rides on the scope so a future error path cannot
-    // reopen the hole by forgetting.
+    // Every `?` below drops `session` without LOGOUT; the guard still counts it, or the ledger
+    // misreads it as open.
     let mut accounting = imap::SessionGuard::new(email);
 
     tokio::time::timeout(IDLE_OP_TIMEOUT, session.select("INBOX"))
@@ -259,13 +244,9 @@ async fn run_idle_session(
     }
 }
 
-/// Quick sync triggered by IDLE NewData: prepare → fetch headers → apply →
-/// reconcile, with small lock scopes. New headers land in the DB before we
-/// emit the idle-new-mail event so the frontend (or any other listener) sees
-/// fresh data the moment it refreshes. Errors are logged and swallowed —
-/// the IDLE loop must keep running.
-///
-/// Adapted from `src-tauri/src/bin/helper.rs::mini_sync`.
+/// IDLE NewData quick sync with small lock scopes; headers land before the idle-new-mail event.
+/// Errors are
+/// swallowed so the loop keeps running. Adapted from `mini_sync` in `src-tauri/src/bin/helper.rs`.
 pub(crate) async fn mini_sync(
     state: &AppState,
     app: &AppHandle,

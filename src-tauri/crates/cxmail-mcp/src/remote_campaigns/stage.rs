@@ -83,12 +83,9 @@ pub const WAITING_WORDING: &str = "Newer wording is waiting for this draft, and 
 would send the old text. Open the campaign in CXMail on your Mac or iPhone to review the new \
 wording. If it doesn’t appear there, the prepared plan is out of date and needs a refresh first.";
 
-/// A draft with a prepared plan nobody has applied yet. Its stored templates are
-/// the text the plan replaces, so ordinary approval would send the wrong emails.
-/// A plan that is stale or unreadable still counts: that means nobody has
-/// reviewed current wording, not that the old wording is right. Once a person has
-/// approved a campaign its own text is what they chose. Status alone doesn't say
-/// that: an agent can pause a draft, and approval accepts a paused campaign.
+/// A draft with an unapplied prepared plan: ordinary approval would send the wrong emails, even if
+/// the plan is
+/// stale. A person-approved campaign's own text stands; status alone can't tell.
 pub fn wording_waiting(conn: &rusqlite::Connection, id: &str) -> Result<bool, AppError> {
     waiting_in(conn, &directory()?, id)
 }
@@ -122,11 +119,9 @@ pub fn valid_id(id: &str) -> bool {
         })
 }
 
-/// Every email this campaign still has to send, for the owner's check to read.
-/// Also each suggested edit, so a person sees the verdict before deciding.
-/// Two versions while prepared wording waits: a campaign that is already running
-/// keeps sending the first until a person applies the second. A draft can only
-/// ever send the second, because approval refuses the text it replaces.
+/// Emails still to send plus suggested edits. While prepared wording waits, a running campaign
+/// checks both
+/// versions, a draft only the second.
 pub fn emails_to_check(db_path: &str, id: &str) -> Result<Vec<Email>, AppError> {
     emails_from(db_path, &directory()?, id)
 }

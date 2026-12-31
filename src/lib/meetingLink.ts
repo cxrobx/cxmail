@@ -54,27 +54,14 @@ function scan(text: string | null | undefined): MeetingLink | null {
 }
 
 /**
- * The fenced block CXMail writes into an event description when it attaches a
- * Zoom meeting (`email::zoom_sync::zoom_block`). Fenced so the backend can find,
- * replace and remove it exactly — but the fence markers are machine plumbing and
- * must never be shown to a person.
- *
- * Non-greedy, so two blocks (which should not happen, but might after a manual
- * edit) are each removed rather than everything between the first and last.
- * Also swallows the blank line the backend inserts before it, so removing the
- * block does not leave a gap in the middle of the user's prose.
+ * The `email::zoom_sync::zoom_block` fence markers must never be shown to a person. Non-greedy so
+ * two blocks don't eat the text between; also removes the blank line before.
  */
 const MANAGED_BLOCK = /\n{0,2}\[cxmail:zoom\][\s\S]*?\[\/cxmail:zoom\]\n{0,2}/g;
 
 /**
- * A description with CXMail's managed join block removed, for display.
- *
- * The block is redundant wherever a Join button is rendered from the same URL,
- * and its `[cxmail:zoom]` markers read as junk. Returns `null` when nothing
- * printable is left, so callers can skip the paragraph entirely instead of
- * rendering an empty one.
- *
- * Display-only — never write this back to the event, or the join link is gone.
+ * Display-only: never write this back to the event, or the join link is gone. Returns `null` when
+ * nothing printable is left.
  */
 export function descriptionForDisplay(
   description: string | null | undefined,
@@ -85,11 +72,8 @@ export function descriptionForDisplay(
 }
 
 /**
- * Extract the first recognizable meeting-join URL from an event, scanning
- * `location` → `description` → `raw_ics` in that order. Falls back to a bare
- * URL sitting alone in `location`. Returns `null` if nothing is found.
- *
- * Pure function — unit-testable, no side effects.
+ * First join URL from `location`, then `description`, then `raw_ics`, else a bare URL alone in
+ * `location`; `null` if none.
  */
 export function extractMeetingLink(event: CalendarEvent): MeetingLink | null {
   if (event.hangout_link) {

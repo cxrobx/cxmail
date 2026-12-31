@@ -2,22 +2,9 @@ import { api } from "@/lib/tauri";
 import type { MessageSummary } from "@/types/email";
 
 /**
- * Resolve the UIDs that an action against `message` should affect, expanding
- * collapsed thread rows to every member in the SAME folder.
- *
- * Single-message rows return `[message.uid]` immediately — no backend
- * roundtrip. For multi-message threads, the backend's
- * `get_thread_uids_in_folder` is authoritative (it walks the full
- * `thread_root_id` index and only returns members within the displayed
- * folder).
- *
- * Cross-folder members (Sent copies, etc.) are intentionally excluded —
- * matches Gmail's behavior: archiving in Inbox does not also archive the
- * Sent copy.
- *
- * Falls back to `[message.uid]` if the IPC fails for any reason; this
- * keeps the action's blast radius bounded under network/IPC errors rather
- * than silently no-op'ing.
+ * UIDs an action should affect: collapsed threads expand to members in the SAME folder
+ * (`get_thread_uids_in_folder`). Sent copies are excluded on purpose, as Gmail does.
+ * Falls back to `[message.uid]` if IPC fails.
  */
 export async function uidsForThreadAction(
   message: Pick<MessageSummary, "uid" | "thread_root_id" | "thread_count"> &

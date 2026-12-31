@@ -1,23 +1,14 @@
 #!/bin/bash
-# Install a new phone send helper (CXMAIL_SEND_BIN) for CXMail Remote.
-#
+# Install a new phone send helper (CXMAIL_SEND_BIN).
 #   remote/install-send-helper.sh <signed cxmail-mcp>
-#
-# The phone's draft review, edit and send run this helper, not the desktop app,
-# so a helper built without the Google client works until a Gmail token needs
-# renewing and then fails every review (gotcha #70). This refuses that binary,
-# refuses one signed differently from the current helper (a Keychain prompt on
-# every read, gotcha #31), keeps the old file in a dated rollback-send-* folder
-# and swaps with mv, so a running send keeps the old file.
-#
-# Build the binary with the Google client first:
+# Refuses a binary without the Google client (gotcha #70) or signed differently (gotcha #31);
+# keeps rollback, swaps with mv.
+# Build with the Google client first:
 #   secret run -k CXMAIL_GOOGLE_CLIENT_ID -k CXMAIL_GOOGLE_CLIENT_SECRET -- \
 #     cargo build --release --bin cxmail-mcp
 # then codesign it with the Developer ID (default identifier cxmail-mcp).
-#
-# The helper path comes from CXMAIL_SEND_BIN, else from the Remote LaunchAgent.
-# With neither, Remote uses the desktop app's own cxmail-mcp and there is
-# nothing to install.
+# Helper path: CXMAIL_SEND_BIN, else the Remote LaunchAgent; with neither there is nothing to
+# install.
 set -euo pipefail
 
 NEW=${1:?usage: remote/install-send-helper.sh <signed cxmail-mcp>}

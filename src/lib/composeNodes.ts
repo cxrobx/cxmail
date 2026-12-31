@@ -1,37 +1,14 @@
 import { Node } from "@tiptap/core";
 
-// All three nodes are atomic — they appear as a single block in the editor that
-// the user can position around or delete entirely. The raw HTML is stashed in an
-// `html` attribute and rendered verbatim via innerHTML.
-//
-// This is the only way to preserve arbitrary email HTML (tables, <span>/<font>
-// styling, inline styles, <sup>/<sub>, class hooks) through the round-trip:
-//   defaultBody → setContent → editor → getHTML → IMAP append → fetch → display
-//
-// Routing the inner HTML through TipTap's normal parse/serialize would silently
-// drop anything its registered extensions don't recognize — which is most
-// real-world email content.
-//
-// Signature and quoted blocks are sealed: the user can't edit inside them (Gmail
-// and Apple Mail behave the same way). Customizing the signature is done in
-// identity settings; replacing it per-message means deleting the block and
-// retyping. HtmlBlock is the exception — see `editable` below.
+// Atomic nodes that keep raw HTML in an `html` attribute, the only way arbitrary email HTML
+// survives the round-trip; TipTap's parser would drop it.
+// Signature and quoted blocks are sealed. HtmlBlock is the exception (see `editable` below).
 
 export const HTML_BLOCK_CLASS = "cx-html-block";
 
-// Editable-block plumbing
-//
-// Inside an editable block ProseMirror never sees the keystrokes: `stopEvent`
-// and `ignoreMutation` hand the whole subtree to the browser's native
-// contentEditable, which is exactly what preserves the surrounding inline styles
-// while the user retypes a word. The cost is that the node's `html` attribute —
-// the thing `getHTML()` serializes and the thing the plain-text serializer reads
-// — goes stale the moment the user types.
-//
-// Each mounted editable block registers a flush here. Anything that serializes
-// the editor must call `flushHtmlBlockEdits()` first, or it persists pre-edit
-// HTML. `buildOutgoingEmail()` in ComposeModal is that choke point: autosave,
-// send, schedule-send, and pop-out all route through it.
+// In editable blocks native contentEditable handles typing, so the node's `html` goes stale.
+// Anything that serializes the editor must call `flushHtmlBlockEdits()` first;
+// `buildOutgoingEmail()` in ComposeModal is that choke point.
 const pendingBlockFlushes = new Set<() => void>();
 
 /** Push every pending in-block edit into the ProseMirror document, synchronously. */
@@ -43,12 +20,8 @@ export function flushHtmlBlockEdits(): void {
 }
 
 /**
- * True when the caret currently sits inside an editable styled-HTML block.
- *
- * Formatting commands must branch on this: ProseMirror's selection is stale
- * while the user edits in a block (we stop the events that would update it), so
- * `editor.chain().focus().toggleBold()` would apply the mark at whatever
- * position ProseMirror last knew about — somewhere else in the draft.
+ * Formatting commands must branch on this: ProseMirror's selection is stale inside a block, so
+ * `toggleBold()` would apply somewhere else.
  */
 export function isEditingHtmlBlock(): boolean {
   if (typeof document === "undefined") return false;
@@ -60,11 +33,8 @@ export function isEditingHtmlBlock(): boolean {
 }
 
 /**
- * Snapshot the caret so it can be put back after something steals focus — a
- * `window.prompt`, a toolbar button. Returns null when there is nothing to
- * restore. The restore refocuses the editing host too, because
- * `document.execCommand` acts on the focused editable and silently does nothing
- * without one.
+ * Restore also refocuses the editing host, because `document.execCommand` silently does nothing
+ * without one. Returns null if there is nothing to restore.
  */
 export function captureCaret(): (() => void) | null {
   if (typeof document === "undefined") return null;
@@ -107,22 +77,8 @@ function insertPlainTextAtCaret(text: string): void {
 }
 
 /**
- * The formatting shortcuts a text editor is expected to have, mapped to the
- * contentEditable command that performs them.
- *
- * They have to be bound by hand inside an editable block, because BOTH of the
- * layers that normally supply them are absent there:
- *
- *  - ProseMirror never sees the keystroke (`stopEvent` below), so TipTap's own
- *    `Mod-b` / `Mod-i` / `Mod-u` keymap — the thing that makes Cmd+B work
- *    everywhere else in the composer — never runs.
- *  - macOS does not supply them either. Cocoa has no Cmd+B key binding; bold in
- *    a native editing host comes from a Format menu item, and a WKWebView app
- *    with no such menu (CXMail has none) leaves the combo unclaimed. Safari's
- *    contenteditable responds to Cmd+B because *Safari* has that menu.
- *
- * Without this, the toolbar buttons are the only way to bold a word inside a
- * designed email — which is exactly how it looked: type freely, format never.
+ * Bound by hand in editable blocks: ProseMirror never sees the keys, and macOS gives a WKWebView
+ * with no Format menu no Cmd+B.
  */
 function nativeCommandForShortcut(e: KeyboardEvent): string | null {
   // Cmd on macOS, Ctrl elsewhere. Alt combinations belong to other commands.
@@ -177,11 +133,8 @@ function createAtomicBlock({ name, tagName, marker, className, editable = false 
     atom: true,
     selectable: true,
     defining: true,
-    // StarterKit's Blockquote parses `blockquote` at the default priority of 100
-    // and would otherwise win the parse rule for QuotedBlock's `blockquote[data-cx-quote]`,
-    // flattening tables/styles inside the quote. A higher priority forces our
-    // attribute-bearing rule to match first. Same precaution for SignatureBlock
-    // (no extension claims `div.email-signature` today, but cheap insurance).
+    // StarterKit's Blockquote (priority 100) would otherwise win over `blockquote[data-cx-quote]`
+    // and flatten the quote; SignatureBlock gets the same precaution.
     priority: 1000,
 
     addAttributes() {
@@ -234,26 +187,10 @@ function createAtomicBlock({ name, tagName, marker, className, editable = false 
           return { dom };
         }
 
-        // The editable content lives in a CHILD, and the node view's own root
-        // stays uneditable. That is not cosmetic: a contenteditable="true"
-        // nested directly inside another contenteditable="true" is not a
-        // separate editing host — the browser treats the whole subtree as one,
-        // so focus stays on the ProseMirror root and every keyboard event
-        // targets it. `stopEvent` is dispatched by event target, so it would
-        // never be consulted, and ProseMirror would apply the keystroke to its
-        // own NodeSelection — replacing the entire styled card with the single
-        // character just typed. Verified in Chromium: card gone on keystroke one.
-        //
-        // An editable child of an UNeditable parent is a genuine editing host.
-        // It takes focus, so keydown/beforeinput target it, `stopEvent` fires,
-        // and ProseMirror keeps its hands off. The wrapper is node-view-only —
-        // `renderHTML` builds the serialized output, so it never reaches the
-        // draft, the sent message, or the database.
-        //
-        // setAttribute rather than the `.contentEditable` property throughout:
-        // ProseMirror only skips stamping its own contenteditable="false" when
-        // the ATTRIBUTE is already present, and jsdom's property doesn't
-        // reflect to the attribute.
+        // Editable content lives in a CHILD of an uneditable root: nested directly, keys target
+        // ProseMirror and the first keystroke replaces the whole card.
+        // The wrapper is node-view-only. Use setAttribute, not `.contentEditable`: ProseMirror
+        // checks the ATTRIBUTE, and jsdom doesn't reflect the property.
         dom.setAttribute("contenteditable", "false");
 
         const host = document.createElement("div");
@@ -287,10 +224,8 @@ function createAtomicBlock({ name, tagName, marker, className, editable = false 
           const target = view.state.doc.nodeAt(pos);
           if (!target || target.type.name !== name) return;
 
-          // Dispatching re-runs ProseMirror's selection sync, which would write
-          // its own (stale — we stop the events that would have updated it)
-          // selection into the DOM and yank the caret out of the block. The DOM
-          // range survives because update() leaves our nodes in place on an echo.
+          // Dispatching would re-sync ProseMirror's stale selection into the DOM and yank the
+          // caret out; the DOM range survives because update() leaves nodes in place on an echo.
           const sel = document.getSelection();
           const savedRange =
             sel && sel.rangeCount > 0 && host.contains(sel.anchorNode)
@@ -412,20 +347,10 @@ export const QuotedBlock = createAtomicBlock({
   className: "cx-quote",
 });
 
-// Generic "rich HTML" block. The cxmail MCP's `layout: "card" | "rich"` drafts
-// wrap their styled markup (table layout, inline-styled <div>s, etc.) in a
-// `div.cx-html-block`. Like the signature/quote blocks, this is the only way to
-// carry arbitrary email HTML through the compose round-trip — StarterKit would
-// otherwise flatten tables and custom-styled divs the moment the draft is opened
-// to send. Survival hinges on the `class` selector: ammonia strips the
-// `data-cx-html` marker (not in its attribute allowlist) but keeps `class`, so
-// `div.cx-html-block` is what re-claims the block as atomic on reopen.
-//
-// Unlike the other two this block is editable, so a typo in a designed email is
-// a click-and-retype instead of a round-trip through Chat. Native
-// contentEditable does the editing, which is precisely why the surrounding
-// inline styles survive a word swap untouched — structural changes (add a table
-// row, restyle a button) still belong to whoever authored the HTML.
+// Rich HTML block for MCP `layout: "card" | "rich"` drafts. ammonia strips `data-cx-html` but
+// keeps `class`, so `div.cx-html-block` re-claims it on reopen.
+// Unlike the others it is editable (typo fixes keep inline styles); structural changes belong to
+// whoever authored the HTML.
 export const HtmlBlock = createAtomicBlock({
   name: "htmlBlock",
   tagName: "div",

@@ -1,10 +1,7 @@
-//! The `zoom_meetings` side table: which Zoom meeting backs which Google
-//! Calendar event, and what Zoom is believed to currently hold.
-//!
-//! Pure SQL only — every decision about *what should happen* lives in
-//! `email::zoom_sync`, so it can be unit-tested without a network double. See
-//! `db::schema::migrate_v52_zoom_meetings` for why this is a side table keyed on
-//! the remote triple rather than a column on `gcal_events`.
+//! `zoom_meetings` side table: which Zoom meeting backs which calendar event. Pure SQL; decisions
+//! live in
+//! `email::zoom_sync`. See `db::schema::migrate_v52_zoom_meetings` for why it isn't a `gcal_events`
+//! column.
 
 use crate::error::AppError;
 use rusqlite::{params, Connection, OptionalExtension};
@@ -75,12 +72,9 @@ fn map_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ZoomMeetingRow> {
     })
 }
 
-/// Claim the link BEFORE the Zoom meeting exists.
-///
-/// Ordering is the point: the durable local record predates the remote object,
-/// so a crash between this and `record_created` leaves a visible `creating` row
-/// rather than a silent orphan. Re-running for the same triple resets the row
-/// (a retried create is a fresh attempt, not a second meeting).
+/// Claim the link BEFORE the Zoom meeting exists, so a crash leaves a visible `creating` row, not a
+/// silent orphan.
+/// Retrying the same triple resets the row.
 pub fn begin_create(
     conn: &Connection,
     account_id: &str,
@@ -125,10 +119,7 @@ pub fn record_created(
     Ok(())
 }
 
-/// Advance the believed-remote state after a 2xx PATCH — and only after one.
-///
-/// A failed push must leave these columns untouched so the next reconciler tick
-/// recomputes the same patch. Pinned by
+/// Advance state only after a 2xx PATCH, so a failed push is recomputed next tick. Pinned by
 /// `email::zoom_sync::tests::a_failed_push_does_not_advance_the_recorded_state`.
 pub fn record_pushed(
     conn: &Connection,
@@ -204,12 +195,10 @@ pub fn mark_delete_pending(conn: &Connection, id: i64) -> Result<(), AppError> {
     Ok(())
 }
 
-/// Undo a tombstone that turned out to be premature.
-///
-/// The delete paths write the tombstone *before* calling Google, so a Google
-/// delete that then fails (or degrades to "decline as an attendee") must put the
-/// row back — otherwise the reaper deletes a meeting still attached to a live
-/// event. Scoped to `delete_pending` so it can never resurrect a retired row.
+/// Undo a premature tombstone: deletes write it before calling Google, so when the Google delete
+/// fails or only declines as
+/// an attendee, the row must be restored or the reaper deletes a live event's meeting.
+/// Scoped to `delete_pending` so it can never resurrect a retired row.
 pub fn clear_delete_pending(conn: &Connection, id: i64) -> Result<(), AppError> {
     conn.execute(
         "UPDATE zoom_meetings
@@ -305,12 +294,9 @@ pub fn accounts_with_links(conn: &Connection) -> Result<Vec<String>, AppError> {
     Ok(rows)
 }
 
-/// Links whose Google mirror row no longer exists.
-///
-/// This is what a column could never give us: mirror deletion produces a work
-/// item instead of silence. It is NOT a delete list — a missing mirror row is
-/// ambiguous (a full re-sync sweep, a cancelled-event purge, an account removed,
-/// a fresh database), so the reconciler verifies against Google before acting.
+/// Links whose Google mirror row is gone. NOT a delete list: the absence is ambiguous (re-sync,
+/// purge, removed
+/// account, fresh database), so the reconciler verifies with Google first.
 pub fn list_orphans(conn: &Connection) -> Result<Vec<ZoomMeetingRow>, AppError> {
     let mut stmt = conn.prepare(&format!(
         "SELECT {}
@@ -390,10 +376,9 @@ mod tests {
         .unwrap()
     }
 
-    /// **The central regression test.** A Google sync knows nothing about Zoom,
-    /// and `upsert_remote_event` rewrites `gcal_events` wholesale from the remote
-    /// payload. If the link ever moves back onto that table as a column, this
-    /// fails.
+    /// Central regression test: `upsert_remote_event` rewrites `gcal_events` wholesale, so this
+    /// fails if the Zoom link
+    /// moves back onto that table.
     #[test]
     fn a_google_sync_cannot_null_the_zoom_link() {
         let conn = setup();

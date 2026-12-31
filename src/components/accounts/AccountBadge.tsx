@@ -15,11 +15,10 @@ interface AccountBadgeProps {
    * warning glyph. `title` carries the detail (last sync time + raw error)
    * as a native tooltip. */
   syncWarning?: { title: string };
-  /** The list is showing this account — its inbox or one of its folders. The
-   * row renders selected in the account's own colour, the treatment
-   * `FolderTree` gives the folder beneath it, so a collapsed account still
-   * says which mailbox is open. Without it the only feedback was `hover:`,
-   * which leaves with the pointer and is near-invisible on the dark sidebar. */
+  /**
+   * The list is showing this account (its inbox or a folder), so the row renders selected in the
+   * account's colour and a collapsed account still says which mailbox is open.
+   */
   isSelected?: boolean;
 }
 

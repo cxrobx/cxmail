@@ -1,66 +1,33 @@
-//! The AI triage pass: four judgments about one message, asked of the
-//! provider already configured for Reply with AI and Summarize.
-//!
-//! Every payload is built by `triage_gate::gate` and by nothing else. This
-//! module owns the prompt and the parsing; the gate owns what may leave.
-//!
-//! **Why this provider and not a System One model.** The measured case for
-//! Jev was 400 ms and $0.00006 per call, which matters at thousands of
-//! messages a day. The accounts worth triaging here see roughly one real
-//! correspondent message a day, so speed and price are irrelevant and the only
-//! axis that matters is whose servers the prose touches. This provider's terms
-//! are already accepted for this exact data class (CXMail sends full bodies to
-//! it whenever the user clicks Reply with AI). See the Jev note in the vault.
-//!
-//! **What is deliberately NOT in the prompt.** Whether the user has already
-//! replied is known locally and is a hard filter for CODE, never a hint for the
-//! model: handing it over invites the model to agree with the answer instead of
-//! reading the message. Same for "is this an established correspondent" — it is
-//! honest production context and highly predictive, which is exactly why mixing
-//! it in makes a weak judgment look strong. Both stay in `needs_you`, which is
-//! where local signals belong.
+//! AI triage via the Reply with AI provider, chosen over a System One model for privacy. Payloads
+//! come only from
+//! `triage_gate::gate`.
+//! Whether the user replied or knows the sender is deliberately NOT in the prompt: that would bias
+//! the model, and
+//! those signals belong in `needs_you`.
 
 use crate::email::inference::{CompleteOpts, InferenceClient, REASONING_EFFORTS};
 use crate::email::triage_gate::SafeMessage;
 use crate::error::AppError;
 use cxmail_core::mail::triage::TriageVerdict;
 
-/// Triage's own model, independent of `ai:model`.
-///
-/// The same reason `ai:writer:model` exists: `ai:model` drives Reply with AI,
-/// Adjust Tone and Summarize, where output QUALITY is the product. Triage
-/// produces a four-field JSON object, where it is not. Tying them together
-/// means a model chosen to classify cheaply also writes the drafts, and the
-/// regression shows up as worse email with nothing pointing at the cause.
+/// Triage's own model, separate from `ai:model` (where writing quality matters), so a cheap
+/// classifier never
+/// silently writes drafts.
 pub const TRIAGE_MODEL_KEY: &str = "ai:triage:model";
-/// Override key for `reasoning_effort`. Deliberately NOT surfaced in the UI.
-///
-/// It is a developer knob wearing a preference's clothes: nobody can choose
-/// between "high" and "medium" without running an experiment and reading token
-/// counts, so a dropdown on it is a decision the user cannot make, shown every
-/// time they open Settings. The value is set here from measurement; the key
-/// stays so it can be changed without a rebuild if measurement ever disagrees.
+/// Developer override for `reasoning_effort`, deliberately not in the UI: users can't judge it
+/// without
+/// experiments.
 pub const TRIAGE_EFFORT_KEY: &str = "ai:triage:effort";
 
-/// Cheap, and cheap in the dimension that matters here: $0.50/Mtok output
-/// (gpt-6-luna, since 2026-09-22) against gpt-5.4-mini's $4.50, which is most
-/// of the bill once `reasoning_effort` is turned up, because reasoning tokens
-/// bill as output.
-///
-/// The default is `decisions`: the same four questions asked of OpenAI's
-/// Decisions API (`gpt-6-luna` underneath) instead of a prompted chat call.
-/// Measured 2026-10-06 on 419 real messages: 93 ms p50 against 2,031, AUC 0.916
-/// against 0.826 for "the recipient replied", and cheaper (output is unmetered).
-/// Any chat model id — `gpt-6-luna` — still selects the prompted path.
+/// Default is `decisions` (OpenAI's Decisions API, `gpt-6-luna` underneath): faster, more accurate
+/// on "recipient
+/// replied" and cheaper. Any chat model id selects the prompted path, where reasoning tokens bill
+/// as output.
 pub const DEFAULT_TRIAGE_MODEL: &str = DECISIONS_ENGINE;
 pub const DEFAULT_TRIAGE_EFFORT: &str = "medium";
 
-/// Headroom for reasoning tokens.
-///
-/// 200 was right when the answer was a 40-token JSON object. At max effort the
-/// model may think for thousands of tokens before emitting it, and those count
-/// against the same ceiling — a low cap does not save money, it truncates the
-/// reply and turns every verdict into a parse error.
+/// Headroom for reasoning tokens, which count against the cap; a low one truncates replies into
+/// parse errors.
 const TRIAGE_MAX_TOKENS: u32 = 4000;
 
 /// The pure halves, so precedence is testable without a credential store —
@@ -124,24 +91,16 @@ pub fn save_effort(effort: &str) -> Result<(), AppError> {
     crate::keychain::store_credential(TRIAGE_EFFORT_KEY, &effort)
 }
 
-/// Bump on ANY change to the prompt below.
-///
-/// Stored beside each verdict, and `db::triage::list_pending` treats a verdict
-/// from a different version as absent — so a reworded question re-asks the
-/// mailbox instead of leaving two prompts' opinions mixed in one table.
+/// Bump on ANY prompt change: `db::triage::list_pending` treats other versions' verdicts as absent,
+/// so mail is
+/// re-asked.
 // v2 (2026-10-06): the default engine moved to Decisions. Bumped so the inbox is
 // re-asked by it rather than keeping prompted verdicts under the new threshold.
 pub const PROMPT_VERSION: &str = "v2";
 
-/// The four questions.
-///
-/// `needs_response` is the rewritten form, and the rewrite is the whole reason
-/// it works. The first version asked whether "a request is directed at me" and
-/// scored a Planet Fitness satisfaction survey 0.89 and five Indeed job alerts
-/// ~0.65 — all of which literally do ask the reader a question. Measured on 284
-/// real messages, saying what was actually meant ("a specific person is waiting
-/// on you", mass-sent mail excluded by name) took the survey to 0.03 and the
-/// flagged set from 14 to 1. Do not "simplify" this wording back.
+/// The four questions. Keep `needs_response`'s wording ("a specific person is waiting", mass mail
+/// excluded):
+/// the looser form flagged surveys and job alerts. Do not simplify it.
 pub const SYSTEM_PROMPT: &str = r#"You triage one email for its recipient and return ONLY a JSON object.
 
 Answer these four questions about the message given to you:
@@ -321,13 +280,8 @@ pub async fn classify(
                 model: Some(model),
                 reasoning_effort: Some(effort),
                 max_tokens: TRIAGE_MAX_TOKENS,
-                // Omitted, not zeroed. Temperature 0 was the right instinct —
-                // this is a judgment to be stored and thresholded, not prose,
-                // so two runs over the same mail should agree — but reasoning
-                // models refuse an explicit temperature outright
-                // (`400 ... does not support 0.0 with this model`), which
-                // failed every single call. Determinism is the thing given up
-                // to use them at all.
+                // Omit temperature: reasoning models reject even 0.0, failing every call, so
+                // determinism is given up.
                 temperature: None,
             },
         )
@@ -339,12 +293,9 @@ pub async fn classify(
     })
 }
 
-/// Parse the model's reply.
-///
-/// **A malformed reply is an ERROR, never a default.** Returning a zeroed
-/// verdict would store "nobody is waiting on you" for a message nobody read —
-/// the one failure direction this feature must not have. The caller stores
-/// nothing and the message stays pending.
+///  *A malformed reply is an ERROR, never a default**: a zeroed verdict would say nobody is waiting
+/// *on an unread
+/// message. The message stays pending.
 pub fn parse_verdict(raw: &str, model: &str) -> Result<TriageVerdict, AppError> {
     let cleaned = strip_fence(raw);
     let v: serde_json::Value = serde_json::from_str(cleaned).map_err(|e| {
@@ -424,10 +375,8 @@ mod tests {
 
     #[test]
     fn the_token_ceiling_leaves_room_to_reason() {
-        // At max effort the model thinks for thousands of tokens before it
-        // answers, and they count against this ceiling. A tight cap does not
-        // save money — it truncates the JSON and every verdict becomes a parse
-        // error.
+        // Reasoning tokens count against this cap; a tight one truncates the JSON into parse
+        // errors.
         assert!(TRIAGE_MAX_TOKENS >= 2000, "no headroom for reasoning tokens");
     }
 

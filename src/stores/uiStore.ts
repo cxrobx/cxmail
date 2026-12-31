@@ -23,14 +23,8 @@ export { TRANSPARENCY_DEFAULT, transparencyToAlphas, type Theme };
 export type DensityMode = "comfortable" | "compact" | "ultra-compact";
 
 /**
- * What the user *chose*. `system` is a deferral, not a third palette: it has no
- * floors, no CSS block and nothing to pin, and must be run through
- * `resolveTheme` before it reaches any of them.
- *
- * `vault` is a deferral too — to the Obsidian vault's palette as Onyx measures
- * it (`vaultLook.ts`). It resolves to the palette's own mode, and to `system`'s
- * answer while there is no palette yet, so choosing it can never paint
- * something neither light nor dark.
+ * What the user chose. `system` and `vault` are deferrals and must go through `resolveTheme`
+ * before reaching floors or CSS. `vault` with no palette yet resolves like `system`.
  */
 export type ThemePreference = Theme | "system" | "vault" | NamedThemeId;
 
@@ -42,10 +36,8 @@ export function isThemePreference(value: unknown): value is ThemePreference {
 }
 
 /**
- * True when the preference paints its own palette as inline variables
- * (`paintVaultVars`) — the vault look and every named theme. Anything that sets
- * `data-theme` below `<html>` must then set a value matching no CSS block, or
- * that block re-declares the built-in tokens and hides the palette (gotcha #65).
+ * True when the preference paints inline variables. Anything setting `data-theme` below `<html>`
+ * must use a value matching no CSS block, or it hides the palette (gotcha #65).
  */
 export function paintsOwnPalette(preference: ThemePreference): boolean {
   return preference === "vault" || isNamedTheme(preference);
@@ -61,16 +53,8 @@ export const ONYX_URL_DEFAULT = "http://127.0.0.1:8899";
 const DARK_QUERY = "(prefers-color-scheme: dark)";
 
 /**
- * What macOS is showing right now, or `dark` where there is nothing to ask.
- *
- * Guarded rather than called bare, because this module is imported by tests
- * that touch none of it: vitest runs on jsdom, and **jsdom does not implement
- * `matchMedia` at all**, so an unguarded read throws at import time and takes
- * every store test down with it.
- *
- * `dark` is the right fallback: it matches the store's default, the boot pin in
- * `lib.rs` and `tauri.conf.json`'s window theme, so a webview that cannot
- * answer lands where the app was already going to start.
+ * Guarded because jsdom lacks `matchMedia` and an unguarded read breaks every store test at
+ * import. `dark` matches the store default, `lib.rs` and `tauri.conf.json`.
  */
 function systemTheme(): Theme {
   if (typeof window === "undefined" || typeof window.matchMedia !== "function") return "dark";
@@ -85,27 +69,16 @@ export function resolveTheme(preference: ThemePreference): Theme {
 }
 
 /**
- * The vault palette being worn right now, derived — or `null` for the built-in
- * theme. Module state for the same reason `reduceTransparency` is: `applyWindow`
- * and `applyGlass` run on every frame of a slider drag and need the floor and
- * the window colour without re-deriving the palette each time. Only
- * `applyTheme` writes it.
+ * The derived vault palette, or `null`. Module state because `applyWindow` and `applyGlass` run
+ * every slider frame. Only `applyTheme` writes it.
  */
 let activeVault: VaultTheme | null = null;
 
 /**
- * Put the vault's tokens on `<html>` as inline custom properties, or take every
- * one of them off.
- *
- * Inline on the root beats the `[data-theme]` blocks in `globals.css`, and every
- * rule in the app reads those variables, so this repaints the whole UI with no
- * other change. Always clears first: a palette whose accent is rejected must
- * not inherit the previous palette's.
- *
- * ⚠ This works because `AppLayout`'s root carries `data-theme={preference}` —
- * `"vault"`, which matches no block. Were it ever given the RESOLVED theme, its
- * `[data-theme="light"]` block would re-declare the built-in tokens one level
- * down and hide every vault colour below it.
+ * Sets or removes the vault tokens as inline properties on `<html>`, clearing first so a rejected
+ * accent doesn't inherit the old one.
+ * Works only because `AppLayout`'s root `data-theme` is the preference (`"vault"`, matching no
+ * block), not the resolved theme.
  */
 function paintVaultVars(vault: VaultTheme | null): void {
   if (typeof document === "undefined") return;
@@ -117,44 +90,18 @@ function paintVaultVars(vault: VaultTheme | null): void {
 
 
 /**
- * The message body's own dial, as a VEIL laid over the glass it sits on.
- *
- * The body is where transparency stops being atmosphere and starts costing
- * reading: `EmailFrame` paints no background of its own, so a message's text
- * lands directly on the reading pane's glass and whatever is behind the window
- * runs straight under the words. So the body gets a second dial.
- *
- * **Never more see-through than the window.** The email dial can only ADD
- * opacity. The blur behind it belongs to the window — one CGS blur per window,
- * tuned for the window's own value — so a body glassier than its surroundings
- * would sit over a desktop blurred for less.
- *
- * **A veil, not a scoped token, and the reason is how `@theme` resolves.**
- * `--color-base` is declared on `:root` with `var(--alpha-pane)` inside it, and a
- * custom property's `var()`s are substituted where it is DECLARED — descendants
- * inherit the already-resolved colour. Overriding `--alpha-pane` on the body
- * therefore changes nothing at all, silently. Instead the body paints one extra
- * layer in the SAME colour as the surface beneath it, with an alpha solved so the
- * two layers let through exactly as much desktop as one pane at the email's
- * transparency would:
- *
- *     (1 − under)(1 − veil) = 1 − target   ⇒   veil = (target − under) / (1 − under)
- *
- * Same colour on both layers makes that exact, not an approximation.
- *
- * Two veils, because the body sits on two different things. In the
- * single-message view it lies on the reading pane (`bg-base`). In a thread it
- * lies on a card (`bg-surface`) that is itself laid over that pane, so its veil
- * is surface-coloured — a pane-coloured one would turn the card two-tone — and is
- * solved against the card's two-layer coverage, targeting the same card drawn at
- * the email's transparency.
+ * The message body gets a second dial, as a veil, since its text lands directly on the glass. It
+ * can only ADD opacity (one blur per window).
+ * A veil, not a `--alpha-pane` override: `--color-base` resolves at `:root`, so an override
+ * silently does nothing.
+ *     (1 − under)(1 − veil) = 1 − target ⇒ veil = (target − under) / (1 − under)
+ * Two veils: single view on `bg-base`, thread cards on `bg-surface` over it (surface-coloured, or
+ * the card turns two-tone).
  */
 export function emailVeilAlphas(transparency: number, emailTransparency: number, theme: Theme) {
   const windowT = clampTransparency(transparency);
-  // No explicit cap needed: a veil can only ADD coverage, so an email dial set
-  // glassier than the window solves to a negative alpha, which `solveVeil`
-  // clamps to 0 — exactly the window. The cap is the arithmetic of layering,
-  // not a rule someone can forget to apply.
+  // No explicit cap needed: a glassier email dial solves to a negative alpha, which `solveVeil`
+  // clamps to 0.
   const emailT = clampTransparency(emailTransparency);
   const w = transparencyToAlphas(windowT, theme);
   const e = transparencyToAlphas(emailT, theme);
@@ -164,11 +111,8 @@ export function emailVeilAlphas(transparency: number, emailTransparency: number,
 }
 
 /**
- * The alpha a layer needs over coverage `under` to reach coverage `target`.
- * Nothing to add when the layer beneath is already opaque — which is also what
- * keeps the opaque end of the window dial from dividing by zero. The clamp at 0
- * is load-bearing: it IS the email dial's cap (`emailVeilAlphas`), and it also
- * absorbs float error when the two dials are equal.
+ * Alpha needed to raise coverage `under` to `target`; returns nothing if already opaque (avoids
+ * divide by zero). The clamp at 0 IS the email dial's cap and absorbs float error.
  */
 function solveVeil(under: number, target: number): number {
   if (under >= 1) return 0;
@@ -176,31 +120,14 @@ function solveVeil(under: number, target: number): number {
 }
 
 /**
- * Push the transparency to the DOM: the three pane alphas, plus the two veils
- * that hold the message body at the email dial (`emailVeilAlphas`).
- *
- * Takes the THEME as well, and must be re-run on every theme change — the
- * mapping is theme-dependent (`PANE_FLOOR`), so leaving it alone when the theme
- * flips silently applies dark's floor to a light window, which is the
- * unreadable case this exists to prevent. `applyTheme` calls it for that
- * reason; there is no path that sets one without the other.
- *
- * The CSS write comes FIRST and is never gated on the native call. That
- * ordering is what keeps a drag smooth: the panes repaint every frame from these
- * three variables, and `applyGlass` only reaches AppKit on the frames where the
- * rounded blur radius actually changes. A failed IPC call can therefore leave
- * the blur stale, but never strand the window half-transparent.
- *
- * This used to be a pure CSS change, back when the blur was an
- * `NSVisualEffectView` installed once at startup and left alone. It isn't any
- * more: `glass_macos` takes a radius, and the radius is part of the same dial.
+ * Re-run on every theme change (`PANE_FLOOR` is theme-dependent).
+ * Write CSS FIRST, never gated on the native call, so drags stay smooth and a failed IPC can't
+ * strand the window half-transparent.
  */
 export function applyWindow(transparency: number, theme: Theme, emailTransparency: number): void {
   const windowT = effectiveTransparency(transparency);
-  // A vault palette may need a higher floor than the theme's to keep its text
-  // legible on the glass (`deriveVaultTheme`). The veils need no floor: the
-  // floor cancels out of `solveVeil` (the pane veil is 1 − t_email/t_window
-  // whatever the floor), which `vaultLook.test.ts` pins.
+  // A vault palette may need a higher floor. Veils don't: the floor cancels out of `solveVeil`,
+  // pinned by `vaultLook.test.ts`.
   const { pane, sidebar, surface } = transparencyToAlphas(windowT, theme, activeVault?.paneFloor);
   // Reduce Transparency pins both dials to 0, so the veils are 0 there too —
   // everything they would sit on is already opaque.
@@ -215,20 +142,9 @@ export function applyWindow(transparency: number, theme: Theme, emailTransparenc
 }
 
 /**
- * The desktop blur radius, as a function of the same slider.
- *
- * One dial, not two, and the coupling is not arbitrary: the more of the desktop
- * the panes let through, the more blur it takes to keep text on top of it
- * readable. Two independent controls would let you pick the one combination
- * that is always wrong — wide open and perfectly sharp — and would turn the
- * useful setting into a two-dimensional hunt instead of a drag.
- *
- * The band is narrower than the WindowServer's (`glass_macos::BLUR_MIN/MAX` is
- * only a sanity bound). Past roughly 48 a blurred wallpaper stops being a
- * wallpaper and becomes the same featureless smoke `NSVisualEffectView`
- * produced — the look this whole path exists to get away from. The floor is 10
- * rather than 0 because a slightly transparent window over a razor-sharp
- * desktop reads as a rendering fault, not a design.
+ * Blur radius follows the same slider, since more transparency needs more blur.
+ * Past about 48 the wallpaper becomes featureless smoke; the floor is 10 because a sharp desktop
+ * looks like a fault. `glass_macos::BLUR_MIN/MAX` is only a sanity bound.
  */
 const BLUR_RADIUS_MIN = 10;
 const BLUR_RADIUS_MAX = 48;
@@ -246,13 +162,8 @@ export function transparencyToBlurRadius(transparency: number): number {
 }
 
 /**
- * Each theme's opaque base colour, as the RGB triple Rust paints the window in
- * when glass is off.
- *
- * Must track `--bg-primary` in `globals.css`. Duplicated rather than read back
- * from the computed style because the dark value is also the LAUNCH colour,
- * which `lib.rs` paints before any JavaScript has run — so it lives in Rust a
- * third time. `glass.test.ts` reads all three and fails on drift.
+ * Opaque base RGB per theme. Must track `--bg-primary` in `globals.css` and the launch colour in
+ * `lib.rs`; `glass.test.ts` fails on drift.
  */
 export const THEME_BASE_RGB: Record<Theme, readonly [number, number, number]> = {
   dark: [28, 26, 23],
@@ -260,36 +171,17 @@ export const THEME_BASE_RGB: Record<Theme, readonly [number, number, number]> = 
 };
 
 /**
- * Glass is off until the first paint, then tracks the slider.
- *
- * `glassReady` exists because the native call has to come AFTER React has
- * painted. The window is `transparent: true`, and a clear window around an
- * empty webview is bare wallpaper with three floating traffic lights (gotcha
- * #59) — so `lib.rs` boots it opaque and `startGlass` flips it once there is a
- * mailbox to look at. Every earlier `applyWindow`, including `main.tsx`'s
- * pre-render `applyTheme`, moves only the CSS.
- *
- * `lastSent` is the IPC guard. `applyWindow` runs on every frame of a slider
- * drag, but the radius is an integer over a 38-wide band, so it changes at most
- * 38 times across a full sweep. Comparing before sending is what keeps the drag
- * the CSS operation it was designed as.
+ * Glass waits for first paint: a clear window around an empty webview is bare wallpaper (gotcha
+ * #59). `lib.rs` boots opaque; `startGlass` flips it.
+ * `lastSent` avoids IPC on every slider frame.
  */
 let glassReady = false;
 let lastSent: { enabled: boolean; radius: number; theme: Theme; base: string } | null = null;
 
 /**
- * macOS's **Accessibility → Display → Reduce transparency**, mirrored here.
- *
- * It pins the EFFECTIVE transparency to 0 — not merely the window's blur. The
- * native side goes opaque on its own (`glass_macos::set_state` refuses glass
- * while it is on), but the panes carry their own alpha, so leaving the CSS alone
- * would composite a translucent sidebar over an opaque window and land it a
- * shade off its own token. "The slider is at 0 right now" covers both halves
- * with one rule, and it is simply true: 0 is the opaque end of this dial.
- *
- * The stored slider is NOT moved. `transparency` stays where the user put it,
- * so turning the setting back off restores their window rather than stranding
- * them at opaque with no memory of what they had.
+ * macOS Reduce transparency pins the EFFECTIVE transparency to 0, CSS too, else translucent panes
+ * sit over an opaque window (`glass_macos::set_state`).
+ * The stored slider is not moved, so turning it off restores the user's setting.
  */
 let reduceTransparency = false;
 
@@ -299,26 +191,16 @@ function effectiveTransparency(transparency: number): number {
 }
 
 /**
- * Push the window's glass state to AppKit.
- *
- * Off at transparency 0 — a real off, not a radius of zero. At 0 the panes are
- * fully opaque, so the blur would be invisible anyway; making the NSWindow
- * genuinely opaque there means the opaque end gives an ordinary window with an
- * ordinary shadow, not a transparent one that happens to be painted over.
- *
- * Failures are swallowed for the reason `applyTheme` documents — no Tauri
- * bridge in a plain `vite dev` tab or a vitest run — and a window that renders
- * without its blur beats a white screen.
+ * Glass is truly off at transparency 0, giving a normal window and shadow. Failures are swallowed
+ * (no Tauri bridge in `vite dev` or vitest).
  */
 export function applyGlass(transparency: number, theme: Theme): void {
   if (!glassReady) return;
   const t = clampTransparency(effectiveTransparency(transparency));
   const enabled = t > 0;
   const radius = transparencyToBlurRadius(t);
-  // The opaque window colour is the vault's ground while one is worn — the
-  // built-in base would paint the window a different colour from every pane
-  // the moment glass turns off. Part of the guard, so a palette change with the
-  // theme unchanged still reaches AppKit.
+  // Use the vault's ground colour while worn, so window and panes match; it is part of the send
+  // guard.
   const rgb = activeVault?.base ?? THEME_BASE_RGB[theme];
   const base = rgb.join(" ");
   if (
@@ -349,14 +231,7 @@ export function applyGlass(transparency: number, theme: Theme): void {
   }
 }
 
-/**
- * Arm the glass, once, after the first paint.
- *
- * Called from `main.tsx` behind a double `requestAnimationFrame`: one frame to
- * get the render scheduled, the second to land after it has been composited. A
- * single frame fires early often enough to show the flash it exists to prevent,
- * and a `setTimeout` would only be a guess at the number rAF measures.
- */
+/** Arm glass once after first paint; `main.tsx` calls it behind a double `requestAnimationFrame`. */
 export function startGlass(): void {
   const paint = () => {
     const { transparency, emailTransparency, theme } = useUIStore.getState();
@@ -400,15 +275,8 @@ export function startGlass(): void {
 }
 
 /**
- * Push the theme to all three layers that have to agree.
- *
- * `data-theme` drives the CSS variables in `globals.css`. The pane alphas
- * follow, because their floors are theme-dependent. The native call drives
- * AppKit's `NSApp.appearance`, which CSS cannot reach — skip it and the
- * right-click NSMenu, sheets and scrollbars stay on the system theme (as does
- * the `NSVisualEffectView` fallback, on a Mac that has fallen back to it). The
- * glass moves too, through `applyWindow`: turning it off repaints the window
- * opaque in the theme's base colour, so that colour has to follow the theme.
+ * Push the theme to all three layers: `data-theme` CSS, theme-dependent pane alphas, and AppKit's
+ * `NSApp.appearance` (NSMenu, sheets, scrollbars). Glass-off repaint follows too.
  */
 export function applyTheme(
   preference: ThemePreference,
@@ -424,18 +292,11 @@ export function applyTheme(
   document.documentElement.setAttribute("data-theme", theme);
   const { transparency, emailTransparency } = useUIStore.getState();
   applyWindow(transparency, theme, emailTransparency);
-  // Fire-and-forget, and defended twice on purpose. `invoke` throws
-  // SYNCHRONOUSLY when the Tauri IPC bridge is not on `window` (a plain
-  // `vite dev` browser tab, or a vitest run), which a bare `.catch()` would
-  // sail straight past.
+  // Fire-and-forget with a try: `invoke` throws SYNCHRONOUSLY without the Tauri bridge, which a
+  // bare `.catch()` misses.
   try {
-    // Deliberately the PREFERENCE, not `theme`: under `system` the native side
-    // must clear the pin rather than set the resolved value. Sending the
-    // resolved value would look identical for one frame and then freeze —
-    // `NSApp.appearance` is what the webview derives `prefers-color-scheme`
-    // from, so a pin makes `watchSystemTheme` below permanently silent.
-    // `vault` with no palette yet is following the system, so it clears the
-    // pin the same way; with a palette it pins the palette's mode.
+    // Use the PREFERENCE, not `theme`: under `system` (or `vault` with no palette) clear the pin,
+    // or `prefers-color-scheme` freezes and `watchSystemTheme` goes silent.
     const followsSystem = preference === "system" || (preference === "vault" && !palette);
     void api.appearance.setNative(followsSystem ? null : theme === "dark").catch(() => {
       // Not macOS, or no window yet. The CSS half still applied.
@@ -446,17 +307,8 @@ export function applyTheme(
 }
 
 /**
- * Repaint when macOS flips, for as long as the preference stays `system`.
- *
- * Registered at module load rather than from a React effect on purpose:
- * `main.tsx` calls `applyTheme` before the first render precisely so no frame
- * paints at the wrong theme, and an effect-based listener would leave that
- * pre-render window unwatched. There is exactly one listener for the life of
- * the app, so it is never torn down.
- *
- * Reads the preference at fire time instead of unsubscribing when it changes:
- * the query keeps matching either way, and a stale-closure bug here would
- * either repaint a pinned window or stop tracking a system one.
+ * Registered at module load so the pre-render window is watched; never torn down. It reads the
+ * preference at fire time, avoiding stale closures.
  */
 function watchSystemTheme(): void {
   if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
@@ -504,11 +356,8 @@ interface UIState {
    * `transparency` and never more see-through than it (`emailVeilAlphas`). */
   emailTransparency: number;
   /**
-   * The last vault palette Onyx served, kept across launches. Persisted for two
-   * reasons: the first frame of a `vault` launch is painted from it before any
-   * IPC has run (`main.tsx` → `applyTheme`), and it keeps the app in the
-   * vault's colours while Onyx is not running. Re-validated on rehydrate —
-   * localStorage is hand-editable and these values become CSS.
+   * Last Onyx vault palette, persisted to paint the first frame and to hold while Onyx is off.
+   * Re-validated on rehydrate, since these values become CSS.
    */
   vaultLook: VaultPalette | null;
   /** Where `vaultLook` came from on the latest check. Not persisted. */
@@ -692,10 +541,8 @@ export const useUIStore = create<UIState>()(
         if (s && version < 1) {
           delete (s as { messageListWidth?: number }).messageListWidth;
         }
-        // v2 added the message-body dial. Seed it from the window's own value:
-        // equal dials mean a veil of exactly 0, so an upgrade looks identical,
-        // and the new slider starts where the user's window already is rather
-        // than at a default that would silently re-tint their mail.
+        // v2 added the body dial; seed it from the window's value (a veil of 0) so upgrades look
+        // identical.
         if (s && version < 2 && typeof s.emailTransparency !== "number") {
           s.emailTransparency =
             typeof s.transparency === "number" ? s.transparency : TRANSPARENCY_DEFAULT;

@@ -14,10 +14,8 @@ export interface ReplyTarget {
 }
 
 /**
- * Compose props for a new message answering `detail`. The one builder for
- * reply, reply-all and forward: the reading pane's inline reply and pop-out,
- * and selection feedback's "Use in reply", all go through it, so a threading
- * field cannot be remembered in one copy and forgotten in another (#39).
+ * The one builder for reply, reply-all and forward, so a threading field can't be forgotten in one
+ * copy (#39).
  */
 export function buildReplyComposeProps(
   detail: MessageDetail,
@@ -48,10 +46,8 @@ export function buildReplyComposeProps(
       ? { accountId: target.accountId, folder: target.folder, uid: target.uid }
       : undefined;
     if (mode === "reply-all") {
-      // Self-set = the receiving account's address + its send-as aliases.
-      // Normalize with the codebase's lowercase+trim convention (no shared
-      // helper exists). Reply-all should never Cc the user, and should dedupe
-      // the sender (already To) out of Cc.
+      // Self-set is the receiving account's address plus aliases (lowercase+trim). Reply-all never
+      // Ccs the user and dedupes the sender out of Cc.
       const norm = (e: string) => e.toLowerCase().trim();
       const self = new Set(
         [target.accountEmail, ...(target.aliasEmails ?? [])].filter(Boolean).map((e) => norm(e!)),

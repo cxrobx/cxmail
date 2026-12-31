@@ -1,12 +1,8 @@
-//! Google Calendar wire types.
-//!
-//! Serde shapes only — `GcalClient` and everything reqwest-flavoured stays in
-//! `email::gcal`. They live here because `db::gcal` and `db::zoom` persist
-//! these structs, and a DB layer that had to reach into the email crate for a
-//! DTO is what made `db` and `email` mutually dependent.
-//!
-//! `email::gcal` re-exports all of them, so `email::gcal::GcalEvent` still
-//! resolves.
+//! Google Calendar wire types, serde shapes only; `GcalClient` and reqwest code stay in
+//! `email::gcal`, which
+//! re-exports these. They live here because `db::gcal` and `db::zoom` persist them, and a DB
+//! dependency
+//! on the email crate made `db` and `email` mutually dependent.
 
 use serde::{Deserialize, Serialize};
 
@@ -49,12 +45,10 @@ pub struct EventPerson {
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
-/// One attendee. Every field is skipped when empty because this struct is used
-/// for BOTH directions: Google populates `displayName` / `responseStatus` /
-/// `self` / `organizer` on read, but rejects them on write. Serializing a
-/// `None` as an explicit `null` makes `events.insert` fail with a bare
-/// `400 Bad Request` — `responseStatus: null` is not a valid enum value, and
-/// `self` / `organizer` are output-only.
+/// Empty fields are skipped because this struct is used both ways: Google returns `displayName`,
+/// `responseStatus`, `self` and `organizer` but rejects them on write, and an explicit `null` (such
+/// as
+/// `responseStatus: null`) makes `events.insert` fail with a bare `400 Bad Request`.
 pub struct EventAttendee {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub email: Option<String>,
@@ -107,12 +101,10 @@ pub struct ConferenceData {
 #[serde(rename_all = "camelCase")]
 pub struct GcalEvent {
     pub id: Option<String>,
-    /// Explicit rename: `rename_all = "camelCase"` renders this field as
-    /// `iCalUid`, but Google's field is `iCalUID`. Without this the value never
-    /// deserialized, `gcal_events.ical_uid` stayed NULL for every remote row,
-    /// its index could never match, and `list_unified_by_range` could not
-    /// collapse a mailed .ics invite against the same event on the calendar —
-    /// so both showed up.
+    /// Google's field is `iCalUID`, but `rename_all = "camelCase"` renders `iCalUid`. Without this
+    /// the UID stays
+    /// NULL and a mailed .ics invite shows up beside the same calendar event instead of collapsing
+    /// into it.
     #[serde(rename = "iCalUID")]
     pub i_cal_uid: Option<String>,
     pub etag: Option<String>,
@@ -141,12 +133,10 @@ pub struct GcalEvent {
 mod tests {
     use super::*;
 
-    /// These types crossed a crate boundary in the workspace split, and their
-    /// serde attributes are the whole contract with Google. `EventAttendee`
-    /// documents the failure mode: an output-only field serialized as an
-    /// explicit `null` makes `events.insert` fail with a bare `400 Bad
-    /// Request`. Pin the wire shape so a lost attribute is a test failure
-    /// rather than a calendar invite that silently stops sending.
+    /// The serde attributes are the whole contract with Google: an output-only field sent as `null`
+    /// makes
+    /// `events.insert` fail with `400 Bad Request`. Pin the wire shape so a lost attribute fails a
+    /// test.
     #[test]
     fn attendee_omits_every_field_google_rejects_on_write() {
         let attendee = EventAttendee {
@@ -192,11 +182,9 @@ mod tests {
         assert_eq!(event.hangout_link.as_deref(), Some("https://meet.google.com/abc"));
         assert!(event.organizer.expect("organizer").self_attendee);
 
-        // The field Google spells `iCalUID`, which `rename_all = "camelCase"`
-        // alone renders as `iCalUid` and therefore never matched. This is the
-        // regression guard: without the explicit rename, every remote row's
-        // ical_uid is NULL and a mailed .ics invite shows up alongside the same
-        // event from the calendar instead of collapsing into it.
+        // Regression guard: without the explicit `iCalUID` rename, every remote row's ical_uid is
+        // NULL and a mailed
+        // .ics invite shows up alongside the same calendar event instead of collapsing into it.
         assert_eq!(event.i_cal_uid.as_deref(), Some("u1"));
 
         let cal: GcalCalendar =

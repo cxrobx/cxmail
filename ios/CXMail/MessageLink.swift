@@ -1,14 +1,9 @@
 import Foundation
 
-/// A link to one received email, or to its conversation:
-///
-///   cxmail://message/<Message-ID>?account=<address>&folder=<name>&uid=<n>
+/// cxmail://message/<Message-ID>?account=<address>&folder=<name>&uid=<n>
 ///   cxmail://thread/<Message-ID>?…
-///
-/// CXMail's MCP adds these to every message it shows an agent. The Message-ID is
-/// the key; the query values only pick the copy. Same rules as the Mac's
-/// `parseMessageLink` (src/lib/messageLink.ts). Navigation only: the phone looks
-/// the email up on its own configured mini, and a link can't change that server.
+/// Added by the MCP; Message-ID is the key. Same rules as `parseMessageLink`
+/// (src/lib/messageLink.ts). A link can't change the server.
 struct MessageLink: Hashable {
     enum Kind: String { case message, thread }
     var kind: Kind

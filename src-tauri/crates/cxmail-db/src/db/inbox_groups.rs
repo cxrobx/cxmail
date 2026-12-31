@@ -182,13 +182,9 @@ fn build_account_conditions(account_ids: &[String]) -> (Vec<String>, Vec<String>
     (conditions, values)
 }
 
-/// The rules half of [`build_group_filter`], usable on its own.
-///
-/// Split out so [`groups_with_rules_matching`] can ask "do this group's RULES
-/// match?" without the account membership that is OR'd in beside them —
-/// `claude_repos::resolve_for_message` ranks those two signals differently.
-/// One matcher, not two: the repo you land in has to agree with the group you
-/// see in the sidebar, and it only does that if both read the same SQL.
+/// The rules half of [`build_group_filter`], so [`groups_with_rules_matching`] can test RULES apart
+/// from account
+/// membership. One matcher, so the repo you land in agrees with the sidebar's group.
 fn build_rule_conditions(rules: &[InboxGroupRule]) -> (Vec<String>, Vec<String>) {
     let mut conditions = Vec::new();
     let mut values = Vec::new();
@@ -243,14 +239,11 @@ fn build_group_filter(
     (format!("({})", conditions.join(" OR ")), values)
 }
 
-/// The ids of every group whose **rules** match this one message, in the order
-/// the sidebar lists them.
-///
-/// Account membership is deliberately not consulted: it says the group contains
-/// this mailbox, not that it contains this message, and
-/// `claude_repos::resolve_for_message` wants those ranked apart. Groups with no
-/// rules are skipped rather than treated as matching everything — an empty
-/// condition list is vacuously true (the same trap `MailRule` has, gotcha #36).
+/// Ids of groups whose rules match this message, in sidebar order. Account membership is
+/// deliberately ignored
+/// (`claude_repos::resolve_for_message` ranks it apart). Groups with no rules are skipped, not
+/// treated as
+/// matching everything (gotcha #36).
 pub fn groups_with_rules_matching(
     conn: &Connection,
     account_id: &str,
@@ -467,12 +460,9 @@ mod tests {
         }
     }
 
-    /// `build_group_filter` was split into an account half and a rule half so
-    /// the rules could be evaluated alone. Splitting a SQL builder that four
-    /// live queries depend on is the kind of change that silently shifts the
-    /// group unread counts in the sidebar, so this pins the composed output
-    /// byte-for-byte — including the order the two halves are concatenated in,
-    /// which is what keeps the bound values lined up with the placeholders.
+    /// Pins the composed SQL byte for byte, including the order of the account and rule halves,
+    /// which keeps bound
+    /// values lined up with placeholders; a drift would silently shift sidebar unread counts.
     #[test]
     fn splitting_the_filter_did_not_change_the_sql_it_composes() {
         let rules = vec![
@@ -593,11 +583,9 @@ mod tests {
         );
     }
 
-    /// Hidden wins everywhere. `acct-warm` is BOTH an explicit member of
-    /// Business AND the sender of a message the Northwind rule matches; once it is
-    /// hidden, neither route puts its mail in a group — in the list or in the
-    /// sidebar's unread count. `acct-cxv` alongside it proves the group itself
-    /// still works.
+    /// Hidden wins everywhere: `acct-warm` is an explicit member of Business and matches the
+    /// Northwind rule, yet once
+    /// hidden it appears in neither list nor unread count. `acct-cxv` proves the group still works.
     #[test]
     fn a_hidden_account_is_absent_from_groups_by_membership_and_by_rule() {
         let conn = test_db();

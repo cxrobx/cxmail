@@ -1,12 +1,6 @@
-//! The one way a fetched message body reaches SQLite.
-//!
-//! Every path that fetches a full RFC822 message (the desktop's on-demand
-//! open, sync prefetch, the IDLE prefetch, the MCP and the phone's remote
-//! helpers) writes the same tables through [`persist_parsed_metadata`]: body,
-//! raw headers, snippet, address lists, attachments (which sets
-//! `attachment_metadata_checked`), knowledge index and calendar events. A path
-//! that wrote only some of them left rows the image policy then read as "no
-//! attachments", so the write lives here, below every caller.
+//! The one way a fetched body reaches SQLite, through [`persist_parsed_metadata`]. Partial writes
+//! left rows the
+//! image policy read as "no attachments", so every path writes here.
 
 use super::{detect_events, parser};
 use crate::{db, error::AppError};
@@ -31,10 +25,9 @@ pub fn index_documents(c: &Connection, id: i64, parsed: &parser::ParsedMessage) 
     Ok(())
 }
 
-/// Open the mail DB for a write from a process other than the desktop app.
-/// `busy_timeout` because the app, its helper and the MCP write the same file
-/// (the 0 ms default fails at once with SQLITE_BUSY during a sync); foreign
-/// keys because the schema's cascades depend on them per connection.
+/// Open the DB for writes from a non-app process: `busy_timeout` since several processes write, and
+/// foreign keys
+/// because cascades are per connection.
 pub fn open_for_write(db_path: &Path) -> Result<Connection, AppError> {
     let conn = Connection::open(db_path)?;
     conn.busy_timeout(Duration::from_secs(5))?;
@@ -57,13 +50,10 @@ pub fn is_fully_cached(conn: &Connection, account_id: &str, folder: &str, uid: u
         .is_some_and(|checked| checked != 0))
 }
 
-/// Store a body fetched on demand, in one transaction.
-///
-/// No row yet: the full [`persist_parsed_metadata`] write. A row that already
-/// exists (another process stored it meanwhile, or an older path wrote the
-/// body alone) keeps its body, summary and address lists (gotcha #14) and only
-/// gains what it lacks: raw headers, and the attachment list when it was never
-/// checked. Returns whether a new body row was written.
+/// Store an on-demand body in one transaction. An existing row keeps its body, summary and
+/// addresses (gotcha #14)
+/// and only gains missing headers or unchecked attachments. Returns whether a new body row was
+/// written.
 pub fn store_fetched_body(
     conn: &Connection,
     account_id: &str,
@@ -119,10 +109,10 @@ pub fn store_expected_body(
     Ok(wrote)
 }
 
-/// Is what was downloaded another email than the one stored at this UID? The
-/// folder may have started again meanwhile, or its mailbox been replaced
-/// (gotcha #75). One with a Message-ID and one without are two emails; two
-/// without can't be told apart. Nothing stored there is nothing to compare.
+/// Is the download another email than the one stored at this UID (folder restarted or mailbox
+/// replaced, gotcha #75)?
+/// Only one having a Message-ID means two emails; neither can't be told apart; nothing stored is
+/// nothing to compare.
 pub fn is_another(
     conn: &Connection,
     account_id: &str,
@@ -142,12 +132,9 @@ pub fn is_another(
     Ok(stored != found && (stored.is_none() || stored != by_parser))
 }
 
-/// Write the full set of parsed metadata (body, snippet, address lists,
-/// attachments, calendar events) for a single message inside an open
-/// transaction. Writes nothing when it [`is_another`]: one email's text must
-/// not end up under another's subject. Mirrors the cache-miss branch of
-/// `fetch_message_body` so that prefetch paths populate the same tables the
-/// on-demand read expects.
+/// Write all parsed metadata inside an open transaction. Writes nothing when it [`is_another`], so
+/// one email's
+/// text never lands under another's subject. Mirrors the cache-miss branch of `fetch_message_body`.
 pub fn persist_parsed_metadata(
     tx: &rusqlite::Connection,
     account_id: &str,
@@ -179,12 +166,9 @@ pub fn persist_parsed_metadata(
         log::warn!("Failed to store prefetched body for UID {uid}: {e}");
     }
 
-    // Free ride: this path always ran on a full raw RFC822 message, so the
-    // header block is already in hand and costs no extra IMAP. Everything that
-    // reaches here — sync body prefetch, the on-demand cache miss, mbox import
-    // — populates `message_headers` from now on. Best-effort: a failure here
-    // must never lose the body write (gotcha: headers are an audit nicety, the
-    // body is the product).
+    // The raw headers are already in hand, so store them in `message_headers`. Best-effort: a
+    // failure must never
+    // lose the body write.
     if let Some(ref headers) = parsed.raw_headers {
         if let Err(e) = db::messages::store_raw_headers(tx, account_id, folder, uid, headers) {
             log::warn!("Failed to store raw headers for UID {uid}: {e}");

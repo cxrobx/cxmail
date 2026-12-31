@@ -5,13 +5,9 @@
 
 use crate::error::AppError;
 
-/// How to establish TLS on a mail connection.
-///
-/// **There is deliberately no `Plain` / `None` variant, and adding one is not
-/// a small change.** The moment this enum can describe an unencrypted
-/// connection, something in the UI will eventually offer it, and CXMail's
-/// TLS-enforced invariant becomes a checkbox. A server that genuinely cannot
-/// do TLS is a server CXMail declines to talk to.
+///  *Deliberately no `Plain` / `None` variant**: once representable, the UI would offer it and TLS
+/// *enforcement
+/// becomes a checkbox. Servers without TLS are refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TlsMode {
     /// TLS from the first byte — IMAPS 993, SMTPS 465.
@@ -21,11 +17,8 @@ pub enum TlsMode {
 }
 
 impl TlsMode {
-    /// Parse the value stored in `accounts.imap_security` / `smtp_security`.
-    ///
-    /// Unknown values are an error rather than a silent fallback: guessing
-    /// here means guessing the handshake, and the failure mode of guessing
-    /// wrong on the permissive side is a plaintext-looking connection.
+    /// Unknown values are an error, not a fallback, since a wrong guess could mean a plaintext
+    /// connection.
     pub fn parse(value: &str) -> Result<Self, AppError> {
         match value {
             "implicit" => Ok(TlsMode::Implicit),
@@ -66,19 +59,11 @@ pub struct MailPreset {
     pub hint: &'static str,
 }
 
-/// Presets for hosts worth shipping. Deliberately excluded:
-///
-/// - **Proton Bridge.** Its `127.0.0.1:1143` listener presents a self-signed
-///   per-install certificate. Trusting it needs either a verification bypass —
-///   which becomes a checkbox users point at corporate MITM proxies — or CA
-///   pinning against a third-party app's internal files, in BOTH native-tls
-///   (IMAP) and rustls (SMTP). If it is ever wanted, ship it as a distinct
-///   `proton-bridge` provider with pinning, never as a generic trust toggle.
-/// - **Anything POP3-only.** CXMail has no POP3 client.
-///
-/// Gmail is present on purpose: an app-password connection is not OAuth, so it
-/// consumes none of the Cloud project's 100-consent lifetime cap and shows no
-/// unverified-app warning. OAuth stays the default in the picker.
+/// Excluded on purpose: Proton Bridge (self-signed cert; if ever added, a distinct provider with
+/// pinning, never a
+/// trust toggle) and POP3-only.
+/// Gmail app-password presets avoid the OAuth 100-consent lifetime cap; OAuth stays the picker
+/// default.
 pub const PRESETS: &[MailPreset] = &[
     MailPreset {
         id: "gmail",
@@ -211,11 +196,9 @@ pub fn preset_by_id(id: &str) -> Option<&'static MailPreset> {
     PRESETS.iter().find(|p| p.id == id)
 }
 
-/// The security mode implied by a port, for the ports where it is unambiguous.
-///
-/// Returns `Ok(None)` when the port is legitimate but tells us nothing, so the
-/// caller must have been given an explicit choice. **Never guesses** — picking
-/// wrong here picks the wrong handshake.
+/// Security implied by an unambiguous port; `Ok(None)` means the caller must have an explicit
+/// choice. **Never
+/// guess** the handshake.
 pub fn security_for_port(port: u16) -> Result<Option<TlsMode>, AppError> {
     match port {
         993 | 465 => Ok(Some(TlsMode::Implicit)),
@@ -235,11 +218,7 @@ pub fn security_for_port(port: u16) -> Result<Option<TlsMode>, AppError> {
     }
 }
 
-/// Validate a user-supplied hostname.
-///
-/// Rejects a pasted URL rather than trying to salvage one: `imaps://host/` in
-/// a host field means the user copied the wrong thing, and silently stripping
-/// the scheme hides that from them.
+/// Reject a pasted URL rather than salvage it, so the user learns they copied the wrong thing.
 pub fn validate_host(host: &str) -> Result<String, AppError> {
     let host = host.trim();
     if host.is_empty() {
@@ -260,11 +239,7 @@ pub fn validate_host(host: &str) -> Result<String, AppError> {
     Ok(host.to_ascii_lowercase())
 }
 
-/// Narrow a stored `accounts.imap_port` / `smtp_port` to a real port number.
-///
-/// The column is `INTEGER` and surfaces as `i32`, so this is a real range
-/// check and not a formality — `as u16` would wrap 65536 to 0 and 70000 to
-/// 4464, both of which connect somewhere unintended instead of erroring.
+/// Range-check the stored `i32` port: `as u16` would wrap 65536 to 0 and 70000 to 4464.
 pub fn port_from_i32(port: i32, label: &str) -> Result<u16, AppError> {
     match u16::try_from(port) {
         Ok(0) | Err(_) => Err(AppError::General(format!(
@@ -321,10 +296,8 @@ mod tests {
         assert!(preset_for_email("trailing@").is_none());
     }
 
-    /// An app-password Gmail account and an OAuth Gmail account must take the
-    /// SAME SMTP wire path — otherwise "it sends over OAuth but not over app
-    /// password" becomes a bug with no obvious cause. These literals are
-    /// copied from `smtp::get_smtp_transport`'s "gmail" arm.
+    /// App-password Gmail must take the SAME SMTP path as OAuth Gmail; literals are copied from
+    /// `smtp::get_smtp_transport`.
     #[test]
     fn gmail_preset_smtp_matches_the_oauth_gmail_path() {
         let gmail = preset_by_id("gmail").unwrap();
@@ -425,10 +398,8 @@ mod tests {
         assert_eq!(70000i32 as u16, 4464);
     }
 
-    /// The TS mirror in `src/lib/mailPresets.ts` is duplicated deliberately
-    /// (same call as gotcha #36), which means it can drift. This parses that
-    /// file and fails when it does — a prefilled-wrong-host form is a support
-    /// ticket that looks like a broken server.
+    /// Parses the deliberately duplicated TS mirror `src/lib/mailPresets.ts` and fails on drift
+    /// (gotcha #36).
     #[test]
     fn ts_mirror_matches_the_rust_table() {
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../src/lib/mailPresets.ts");

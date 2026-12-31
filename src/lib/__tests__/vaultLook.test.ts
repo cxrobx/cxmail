@@ -13,12 +13,9 @@ import { PANE_FLOOR, TRANSPARENCY_DEFAULT, transparencyToAlphas } from "@/lib/wi
 import { applyTheme, emailVeilAlphas, resolveTheme, useUIStore } from "@/stores/uiStore";
 
 /**
- * The vault palette on CXMail's glass.
- *
- * Onyx mixes its text shades for an opaque window, and CXMail's is not, so the
- * light shades are re-mixed here to hold the floors the built-in palette is
- * pinned to (`windowTransparency.test.ts`). The fixture is what Onyx actually
- * served on 2026-09-25 for the AnuPpuccin vault in light mode.
+ * Onyx mixes shades for an opaque window, so light ones are re-mixed for CXMail's glass (floors
+ * pinned in `windowTransparency.test.ts`).
+ * The fixture is Onyx's AnuPpuccin light vault.
  */
 
 const ANUPPUCCIN_LIGHT: VaultPalette = {
@@ -233,11 +230,8 @@ describe("wearing the vault palette", () => {
   });
 
   /**
-   * Why the veils are solved without the palette's floor: the floor cancels.
-   * Coverage is `1 − t·(1 − floor)`, so what the body lets through is
-   * `t·(1 − floor)` and the veil that brings the window's `t_w` down to the
-   * email's `t_e` is `1 − t_e/t_w`, floor-free. If the alpha formula ever
-   * changes shape this stops being true, and the veil would need the floor.
+   * The palette floor cancels out of the veil (`1 − t_e/t_w`). If the alpha formula changes shape,
+   * the veil would need the floor.
    */
   it("solves the email veils identically at any floor", () => {
     for (const [tw, te] of [[1, 0.5], [0.6, 0.2], [0.3, 0.3], [0.9, 0]]) {

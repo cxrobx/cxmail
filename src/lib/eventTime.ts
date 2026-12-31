@@ -34,12 +34,8 @@ export function isAllDay(dtstart: string | null | undefined): boolean {
 }
 
 /**
- * Parse a `dtstart`/`dtend` into a `Date`, honouring the contract.
- *
- * An all-day value is built from its components so it lands on **local**
- * midnight; anything else is left to `Date`, which handles the `Z` and floating
- * forms correctly. Returns `null` rather than an `Invalid Date`, so callers must
- * decide what to render instead of accidentally printing "Invalid Date".
+ * All-day values are built from components so they land on local midnight. Returns `null` rather
+ * than `Invalid Date`.
  */
 export function parseEventDate(value: string | null | undefined): Date | null {
   if (!value) return null;

@@ -1,12 +1,8 @@
-//! Set / get / clear the configured default writer model in the credential
-//! store THIS process resolves — outside a .app bundle that is the file store
-//! (credentials.dat), which is exactly what the loose MCP binary reads first.
-//! E2E harness for the configured-default half of the writer-model precedence
-//! (per-call `writer_model` > this setting > built-in default).
-//!
-//!   cargo run -p cxmail-email --example writer_model_probe -- get
-//!   cargo run -p cxmail-email --example writer_model_probe -- set gemini-3.6-flash-low
-//!   cargo run -p cxmail-email --example writer_model_probe -- clear
+//! Set, get or clear the default writer model in the credential store this process resolves
+//! (outside a .app, credentials.dat, as the loose MCP).
+//!     cargo run -p cxmail-email --example writer_model_probe -- get
+//!     cargo run -p cxmail-email --example writer_model_probe -- set gemini-3.6-flash-low
+//!     cargo run -p cxmail-email --example writer_model_probe -- clear
 
 use cxmail_email::email::external_writer;
 

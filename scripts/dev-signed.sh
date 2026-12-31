@@ -1,25 +1,9 @@
 #!/bin/bash
-# Dev loop that does NOT fire Keychain prompts.
-#
-# `npx tauri dev` is unusable on a machine with connected Google Calendar
-# grants: it runs `target/debug/cxmail`, which cargo leaves ad-hoc
-# ("linker-signed") with no TeamIdentifier. That fails two of gotcha #31's
-# three conditions, and lib.rs's 30-second tick calls `is_gcal_connected` for
-# every Gmail account — two Keychain-only keys each — so you get a dialog
-# storm that Deny does not stop.
-#
-# The fix is the same one ship.md step 2b applies to cxmail-mcp: sign the loose
-# binary with the Developer ID. The Keychain ACL stores a **designated
-# requirement** (identifier + team OU), not a path, so a signed debug binary
-# matches the entry the installed app already has — no new grants, no prompts.
-#
-# `--identifier com.cxmail.app` is load-bearing: for a bare Mach-O, codesign
-# defaults the identifier to the FILENAME ("cxmail"), which does not satisfy
-# the bundled app's requirement. Verified 2026-08-05.
-#
-# Why not just `tauri dev`? Every Rust rebuild re-links and drops the
-# signature, so it must be re-applied after each build — which is what this
-# script does. Frontend changes still hot-reload through Vite untouched.
+# Dev loop without Keychain prompts: `npx tauri dev` runs an ad-hoc binary, and the 30-second gcal
+# tick
+# causes a dialog storm (gotcha #31). Sign with the Developer ID after every build.
+# `--identifier com.cxmail.app` is load-bearing: the default "cxmail" doesn't match the app's
+# requirement.
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

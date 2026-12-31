@@ -61,10 +61,8 @@ describe('ReadingPane account resolution', () => {
     (api.identities.list as ReturnType<typeof vi.fn>).mockResolvedValue([]);
   });
 
-  // Regression: opening a message from Needs You (a view that is neither the
-  // unified inbox nor a group) fetched the UID from whatever account was
-  // browsed last, producing "Not found: Message UID N not found" on a message
-  // that was cached under its real account the whole time.
+  // Regression: opening from Needs You fetched the UID from the last browsed account, giving
+  // "Message UID N not found" for a cached message.
   it('fetches from the account the selected message belongs to, not the last browsed one', async () => {
     useMailStore.setState({
       specialView: 'needs_you',

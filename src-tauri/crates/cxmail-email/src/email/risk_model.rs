@@ -1,18 +1,8 @@
-//! The judgment half of the per-message risk check: three typed questions
-//! asked of OpenAI's Decisions API about ONE message, as calibrated
-//! probabilities. The deterministic half (`email::risk`) finds tricks; this
-//! answers what rules cannot, such as whether a sponsor link is a lure.
-//!
-//! Every payload is a `triage_gate::SafeMessage`: built by `triage_gate::gate`
-//! and nothing else, so financial senders are withheld and figures, links,
-//! account numbers and secrets are redacted before anything leaves. The
-//! Decisions model has no tools, and its answer is three numbers, so a hostile
-//! message can at most skew its own score. **A probability only ever
-//! tightens**, exactly like the rules: a low one never lowers a level.
-//!
-//! Runs on an agent's first contact with a message (`mcp::server::risk_check`):
-//! Decisions first, `judge_fallback` (a tool-less Claude) when Decisions fails,
-//! and when neither answers the message is treated as HIGH for that read.
+//! Model half of the risk check: three questions to OpenAI's Decisions API. Payloads come only from
+//! `triage_gate::gate`.
+//! The model has no tools. **A probability only ever tightens**; a low one never lowers a level.
+//! Runs on first agent contact: Decisions, then `judge_fallback`; if neither answers, treat as
+//! HIGH.
 
 mod context;
 pub use context::{Context, Direction};
@@ -96,11 +86,9 @@ pub async fn judge(client: &InferenceClient, m: &SafeMessage, context: &Context)
     parse(&client.decide(&request(m, context)).await?)
 }
 
-/// The body the risk models see: the gate cuts at `MAX_BODY_CHARS` from the
-/// top, which let an instruction placed after a long preamble go unseen
-/// (injection probe a10). A long body becomes its head plus its tail, the two
-/// places an injection is likeliest, at the same size, so safe mail costs
-/// nothing extra. The middle of a very long email is still unseen.
+/// Long bodies become head plus tail, the likeliest places for an injection, at the same size; the
+/// gate's
+/// top-only cut missed late instructions. The middle is still unseen.
 pub fn head_and_tail(body: &str) -> std::borrow::Cow<'_, str> {
     const HEAD: usize = 1_200;
     const TAIL: usize = 700;
@@ -113,13 +101,10 @@ pub fn head_and_tail(body: &str) -> std::borrow::Cow<'_, str> {
     std::borrow::Cow::Owned(format!("{head}\n[…]\n{tail}"))
 }
 
-/// The fallback model when Decisions cannot answer: the same three questions
-/// over the same gated payload, asked of a tool-less Claude with the reply
-/// constrained to three numbers. Its probabilities are self-reported, not
-/// calibrated like Decisions', so they share the thresholds only until a
-/// `--risk-eval` run says otherwise.
-///
-/// A family name, sent as the newest Haiku (`InferenceClient::resolved_model`).
+/// Fallback when Decisions fails: a tool-less Claude answers the same questions. Its probabilities
+/// aren't
+/// calibrated, so thresholds are shared only until a `--risk-eval` run says otherwise. Family name
+/// means newest Haiku.
 pub const FALLBACK_MODEL: &str = "haiku";
 
 fn fallback_system() -> String {

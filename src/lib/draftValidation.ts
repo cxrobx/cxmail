@@ -1,16 +1,8 @@
 /**
- * Deterministic pre-send checks for a compose draft.
- *
- * Pure functions over a plain snapshot — no editor, no IPC, no clock — so the
- * whole set is unit-testable and runs instantly with zero API cost. The LLM
- * review (`api.ai.validateDraft`) is a second, slower wave that covers what
- * cannot be decided mechanically: tone, unanswered questions, pinned-rule
- * compliance.
- *
- * Precision over recall is the rule here. A false positive makes Validate feel
- * like noise and trains the user to ignore it, which costs more than the miss
- * would have. Every heuristic below is anchored (word boundaries, exact-token
- * matching) and declines when it is unsure.
+ * Deterministic pre-send checks, pure functions with no editor, IPC or clock;
+ * `api.ai.validateDraft` covers judgement.
+ * Precision over recall: false positives train users to ignore Validate, so heuristics are
+ * anchored and decline when unsure.
  */
 import type { AiDraftFinding } from "@/types/email";
 
@@ -18,13 +10,8 @@ export type FindingSeverity = "error" | "warning" | "info";
 export type FindingSource = "instant" | "ai";
 
 /**
- * What clicking the finding's primary button does.
- *
- * `replace` and `subject` are mechanical edits we can make correctly on our
- * own. `ask` hands off to the chat side of the panel with a seeded instruction
- * — the hybrid's whole point, for findings where the fix needs judgement (or
- * information we don't have, like the URL that should have been pasted in).
- * `null` means there is nothing to automate and the user has to act.
+ * The primary button's action: `replace` and `subject` are safe mechanical edits, `ask` hands to
+ * chat with a seeded instruction, `null` means the user must act.
  */
 export type FindingAction =
   | { kind: "replace"; find: string; with: string; label: string }
@@ -45,13 +32,7 @@ export interface Finding {
   detail: string;
   /** Exact text from the draft, when the finding points at a span of it. */
   quote?: string;
-  /**
-   * The proposed wording, shown whatever the action turns out to be.
-   *
-   * Kept separate from `action` on purpose: a finding we can't apply
-   * mechanically still has advice worth reading, and burying it inside an
-   * `ask` prompt would hide the most useful sentence in the finding.
-   */
+  /** Separate from `action` so advice stays visible even when it can't be applied mechanically. */
   suggestion?: string;
   /** e.g. "pinned rule" — shown as a badge. */
   badge?: string;
@@ -74,12 +55,7 @@ export interface DraftSnapshot {
 
 /* Address checks */
 
-/**
- * Deliberately permissive. This is a typo net, not an RFC 5322 parser — the
- * SMTP server is the authority, and a regex strict enough to reject exotic-but-
- * legal addresses would block real mail. It catches the mistakes people
- * actually make: a missing @, a missing TLD, a stray space.
- */
+/** Deliberately permissive typo net, not an RFC 5322 parser; a strict regex would block real mail. */
 const ADDRESS_RE = /^[^\s@,;]+@[^\s@,;.]+(\.[^\s@,;.]+)+$/;
 
 export function isPlausibleAddress(email: string): boolean {
@@ -119,16 +95,8 @@ function wordCount(s: string): number {
 }
 
 /**
- * Is a bracketed run a template slot, or is it just prose in brackets?
- *
- * Two signals, either sufficient. **Capitalisation** — real slots are written
- * `[Name]` / `[INSERT DATE]`, while bracketed asides are lowercase (`[as we
- * discussed]`, `[sic]`, `[emphasis mine]`). And a **keyword**, which rescues
- * the lowercase slots people do write, like `[insert date here]`.
- *
- * Length alone cannot separate these — `[as we discussed]` and `[First Name]`
- * are both short — which is why the word cap is a backstop rather than the
- * test.
+ * A bracketed run is a template slot if capitalised (`[Name]`) or containing a keyword (`[insert
+ * date here]`); lowercase asides like `[sic]` aren't. The word cap is only a backstop.
  */
 function looksLikeSlot(inner: string): boolean {
   if (wordCount(inner) > 3) return false;
@@ -164,12 +132,7 @@ export interface DeadLink {
   text: string;
 }
 
-/**
- * Anchors whose href goes nowhere. Uses DOMParser rather than a regex because
- * the body is real HTML from TipTap and attribute order/quoting is not stable.
- * `example.com` counts as dead — it is the placeholder domain, never a real
- * destination in outgoing mail.
- */
+/** DOMParser, not regex, since attribute order and quoting vary. `example.com` counts as dead. */
 export function findDeadLinks(html: string): DeadLink[] {
   if (!html.trim()) return [];
   let doc: Document;
@@ -218,16 +181,8 @@ export interface Greeting {
 }
 
 /**
- * Pull the greeting off the first non-empty line.
- *
- * The hard part is knowing where the name ends, because a period is both an
- * honorific separator ("Bro. Ellis") and a sentence terminator ("Hi Sam. I
- * wanted to ask…"). The walk below accepts name-shaped tokens and stops at the
- * first period that is NOT an honorific or an initial — which distinguishes
- * those two cases without a name dictionary.
- *
- * Lowercase words are rejected, so "Hi team," yields an empty name and is
- * treated as unaddressed rather than as a person called "team".
+ * Stops at the first period that isn't an honorific or initial ("Bro. Ellis" vs "Hi Sam. I
+ * wanted"). Lowercase words are rejected, so "Hi team," is unaddressed.
  */
 export function parseGreeting(bodyText: string): Greeting | null {
   const firstLine = bodyText.split("\n").find((l) => l.trim().length > 0);
@@ -268,13 +223,8 @@ export function parseGreeting(bodyText: string): Greeting | null {
 }
 
 /**
- * Does the greeting plausibly address one of the recipients?
- *
- * Generous on purpose — nicknames, honorifics and last-name forms all have to
- * pass, because a false "wrong name" alarm on every "Hi Bro. Ellis," would be
- * worse than missing a genuine mixup. It matches when any token of the
- * greeting matches any token of a recipient's display name, or the local part
- * of their address. An empty greeting ("Hi,") always passes.
+ * Generous on purpose: any greeting token matching any recipient name token or address local part
+ * passes, as does an empty greeting.
  */
 export function greetingMatchesRecipient(
   greetingName: string,
@@ -316,10 +266,8 @@ export function hasReplyPrefix(subject: string): boolean {
 /* Attachment mention */
 
 /**
- * Kept byte-identical to `utils.detectAttachmentMention`, which drives the
- * existing pre-send warning. Duplicated rather than imported so this module
- * stays dependency-free and testable in isolation; the shared-constant test
- * pins them together.
+ * Must stay byte-identical to `utils.detectAttachmentMention`; duplicated so this module stays
+ * dependency-free, pinned by the shared-constant test.
  */
 export const ATTACHMENT_MENTION_RE =
   /\b(?:i(?:'ve|'m|\s+have|\s+am)\s+attach(?:ed|ing)|(?:please\s+)?(?:find|see)\s+(?:the\s+)?attach(?:ed|ments?)|attach(?:ed|ments?|ing)|enclos(?:ed|ing|ure))\b/i;
@@ -556,18 +504,8 @@ const CATEGORY_BADGE: Partial<Record<AiDraftFinding["category"], string>> = {
 };
 
 /**
- * Turn a backend finding into the shape the panel renders.
- *
- * The interesting part is choosing the action, and it's decided by what we
- * actually have rather than by category:
- *
- * - **quote + suggestion** → a mechanical `replace`. Safe because the Rust side
- *   has already verified the quote occurs verbatim in the body.
- * - **suggestion, no quote, at the end** → `append`. This is the "no next step"
- *   case: there's nothing to replace because the problem is an absence.
- * - **anything else** → `ask`, which hands the finding to the chat side with a
- *   seeded instruction. That's the hybrid doing its job: mechanical where we
- *   can be certain, conversational where judgement is required.
+ * A quote with suggestion becomes `replace` (Rust verified the quote is verbatim); a suggestion
+ * with no quote at the end becomes `append`; anything else becomes `ask`.
  */
 export function fromAiFinding(f: AiDraftFinding, index: number): Finding {
   const isSubject = f.where.toLowerCase() === "subject";

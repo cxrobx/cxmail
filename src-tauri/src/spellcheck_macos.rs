@@ -1,29 +1,10 @@
-//! Enable native macOS continuous spell checking (the red squiggles) in the
-//! WKWebView that hosts the app.
-//!
-//! Setting the HTML `spellcheck="true"` attribute on the compose editor and the
-//! subject `<input>` is NOT sufficient in WKWebView: continuous spell checking
-//! defaults to off, and until it's turned on natively, spelling is only checked
-//! via the right-click context menu — never as as-you-type underlines.
-//!
-//! Two mechanisms, applied together because neither is guaranteed alone:
-//!
-//! 1. **`WebContinuousSpellCheckingEnabled` user default** (the reliable one).
-//!    WebKit2's macOS `TextChecker` seeds its state from this `NSUserDefaults`
-//!    key — it's how Safari persists "Check Spelling While Typing". Because the
-//!    checker state is initialized lazily (first time an editable field is
-//!    focused), writing the default during app setup lands before it's read.
-//!
-//! 2. **`_setContinuousSpellCheckingEnabled:` on the WKWebView** (WebKit SPI).
-//!    Applies to the already-live view. Note the plain AppKit selector
-//!    `setContinuousSpellCheckingEnabled:` (no underscore) is an `NSTextView`
-//!    API that WKWebView does **not** implement — verified at runtime, it logged
-//!    "does not respond". Every selector here is sent only behind a
-//!    `respondsToSelector:` check, so a WebKit build lacking the SPI degrades to
-//!    mechanism 1 instead of crashing on an unrecognized selector.
-//!
-//! The `with_webview` closure runs on the main thread, which AppKit requires
-//! (gotcha #20).
+//! Turns on as-you-type spell checking in the WKWebView; HTML `spellcheck="true"` alone is NOT
+//! enough there.
+//! Sets the `WebContinuousSpellCheckingEnabled` user default (the reliable one, read lazily so
+//! setup is early enough) and calls the `_setContinuousSpellCheckingEnabled:` SPI on the live view.
+//! The non-underscore selector is NOT implemented by WKWebView.
+//! Every selector is sent only behind `respondsToSelector:`. `with_webview` runs on the main
+//! thread, as AppKit requires (gotcha #20).
 
 use objc2::runtime::AnyObject;
 use objc2::{class, msg_send, sel};

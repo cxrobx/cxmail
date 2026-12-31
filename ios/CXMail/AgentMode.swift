@@ -17,10 +17,9 @@ struct AgentModeConfig: Decodable, Equatable {
     var revision: Int? = nil
 }
 
-/// The account scope after toggling one account (N8). An empty list means
-/// every active account, so it is only ever chosen explicitly ("All active
-/// accounts"): deselecting from "all" narrows to the others, and deselecting
-/// the last selected account is refused (nil), never widened to all.
+/// Scope after toggling one account (N8). Empty means all accounts, so only chosen explicitly:
+/// deselecting the
+/// last one is refused (nil), never widened to all.
 enum AgentModeScope {
     static func toggled(_ current: [String], visible: [String], id: String) -> [String]? {
         let effective = current.isEmpty ? visible : current

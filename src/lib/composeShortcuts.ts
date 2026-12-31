@@ -1,14 +1,10 @@
 import { Extension } from "@tiptap/core";
 
 /**
- * Formatting shortcuts people bring from other mail clients, layered on top of
- * the ones StarterKit already binds (⌘B/⌘I/⌘U, ⇧⌘S strike, ⇧⌘7/⇧⌘8 lists,
- * ⇧⌘B quote, ⌘Z/⇧⌘Z). ⌘K (link) is not here: it has to open React UI and work
- * inside a styled HTML block, which ProseMirror never sees keys from — the
- * compose editor's wrapper handles it (ComposeModal).
- *
- * Mirrored for styled HTML blocks by `nativeCommandForShortcut` in
- * composeNodes.ts; change the two together.
+ * Extra shortcuts over StarterKit's. ⌘K is handled by the ComposeModal wrapper, since it opens
+ * React UI and must work inside styled blocks.
+ * Mirrored for styled HTML blocks by `nativeCommandForShortcut` in composeNodes.ts; change the two
+ * together.
  */
 export const ComposeShortcuts = Extension.create({
   name: "composeShortcuts",

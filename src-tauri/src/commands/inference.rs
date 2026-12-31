@@ -26,13 +26,9 @@ pub async fn test_ai_provider() -> Result<String, AppError> {
         .await
 }
 
-// ── External writer (agent draft writing via Antigravity `agy`) ──
-//
-// The model used when an MCP draft call passes `instruction` and omits
-// `writer_model`. Precedence: per-call `writer_model` > this setting > the
-// built-in default. Stored under `ai:writer:model` in the same credential
-// store as the inference `ai:*` keys, which is what makes it visible to the
-// loose MCP binary (credentials.dat first, Keychain fallback).
+// Writer model for MCP drafts with `instruction`: per-call `writer_model` > this setting >
+// default. Stored under
+// `ai:writer:model` so the loose MCP binary can see it.
 
 use crate::email::external_writer;
 

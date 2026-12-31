@@ -157,10 +157,9 @@ class Notifications:
                     reason TEXT NOT NULL, created REAL NOT NULL);
             ''')
         os.chmod(self.path, 0o600)
-        # Agent Mode's outcome outbox is optional: created in its own guarded
-        # step, so a damaged or foreign table can never stop ordinary
-        # notifications (or Remote) from starting. If it is unusable, outcome
-        # pushes are disabled and Agent Mode runs fall back to ordinary ones.
+        # The outcome outbox is optional and guarded, so a damaged table never stops ordinary
+        # notifications;
+        # if unusable, fall back to them.
         self.agent_outbox_ok = self._init_agent_outbox()
 
     AGENT_OUTBOX_COLUMNS = {'device', 'run_id', 'message', 'state', 'attempts', 'retry_at', 'created', 'updated'}
@@ -683,10 +682,9 @@ class Notifications:
         """
         now = time.time() if now is None else now
         cutoff = now - AGENT_RESERVATION_TTL
-        # The ordinary path's own table first, on its own: a reservation is
-        # `deliveries.state = 'agent'` (a confirmed outcome send is
-        # 'agent_sent'), so an expired one is released whatever state the
-        # outbox is in (H3).
+        # The ordinary table first: a reservation is `deliveries.state = 'agent'` (sent is
+        # 'agent_sent'),
+        # so an expired one is released whatever the outbox state (H3).
         try:
             c.execute("DELETE FROM deliveries WHERE state='agent' AND updated<?", (cutoff,))
             c.commit()

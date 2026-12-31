@@ -100,16 +100,10 @@ pub enum NewStart {
     LeaveToTheApp,
 }
 
-/// SELECT the folder, deal with a mailbox that is no longer the one stored
-/// here, and work out what to fetch. The one way any sync starts: the app, its
-/// IDLE watcher and the helper all call this, so none can skip the check.
-///
-/// Two things can have happened to the numbers stored here. The server
-/// renumbered the same mail (a new UIDVALIDITY): the folder's rows go, and the
-/// same mail comes back under its new numbers. Or there is another mailbox
-/// (gotcha #75): the mail stored here exists nowhere else, so it moves to old
-/// folders first. Rows are only ever deleted when the server has been seen to
-/// hold the same mail.
+/// The one way any sync starts (app, IDLE watcher, helper), so none skips the check.
+/// A new UIDVALIDITY drops and refetches rows; a replaced mailbox (gotcha #75) moves them to old
+/// folders first.
+/// Rows are only deleted once the server is seen to hold the same mail.
 pub async fn start_folder_sync<S: imap::ImapIo>(
     session: &mut async_imap::Session<S>,
     db: &Mutex<Connection>,
@@ -250,14 +244,10 @@ async fn look_at<S: imap::ImapIo>(
     Ok((judge(session, db, account_id, folder, &stored, &plan).await?, synced))
 }
 
-/// Headers of mail a search found in `folder`, to store outside a sync.
-///
-/// While the mailbox there is another one than the one stored here, new mail
-/// among the old would speak for it when the next sync asks (gotcha #75). So a
-/// folder that gets synced gets none: its sync brings them in. No sync comes to
-/// a folder that was only ever searched, so that one starts again right here.
-/// `started_over` is told so, and what the folder is called that has its mail
-/// now, before anything new is fetched: a window may be showing the old mail.
+/// Headers a search found, stored outside sync. If the mailbox was replaced, don't mix new mail
+/// into a synced
+/// folder (gotcha #75). A search-only folder restarts here, reporting `started_over` before
+/// fetching.
 pub async fn headers_to_store<S: imap::ImapIo>(
     session: &mut async_imap::Session<S>,
     db: &Mutex<Connection>,
@@ -486,10 +476,9 @@ pub fn classify_headers(
                 }
             };
 
-        // 3. Evaluate user rules. Rules see from / to / subject. The body is
-        // NOT available at classify time (headers only), so a `body` condition
-        // can never match — the MCP rejects them at creation for that reason,
-        // and `list_mail_rules` warns about any legacy rule that has one.
+        // Rules see only from / to / subject (headers only), so a `body` condition never matches;
+        // the MCP rejects them
+        // and `list_mail_rules` warns about legacy ones.
         if !rules.is_empty() {
             let subject = h.subject.as_deref().unwrap_or("");
             let actions =
@@ -506,10 +495,9 @@ pub fn classify_headers(
                     }
                     "mark_read" => rule_marked_read = true,
                     "mark_flagged" => rule_marked_flagged = true,
-                    // "move" and "delete" are intentionally not auto-applied
-                    // during sync — they're destructive/IMAP side-effects
-                    // that should be triggered from the UI or a dedicated
-                    // rules-runner command, not the hot sync path.
+                    // "move" and "delete" are intentionally not auto-applied during sync:
+                    // destructive IMAP side effects belong to the
+                    // UI or a rules runner.
                     _ => {}
                 }
             }
@@ -584,13 +572,9 @@ pub fn apply_header_batch(
         // gets it, and a new caller cannot forget it.
         classify_headers(conn, account_id, folder, headers);
         record_delivered_to(conn, account_id, folder, headers);
-        // Re-link drafts this software saved (v60): the compose window's
-        // autosave and any other CXMail instance mint a new UID per save, and
-        // the header is how the logical draft follows it through a sync.
-        // `link` is forward-only within this uidvalidity, so seeing the old
-        // and the new revision in either order cannot regress the pointer.
-        // Drafts only: a stranger can put the header on a message they send,
-        // and Gmail's Trash and All Mail hold copies of drafts that carry it.
+        // Re-link saved drafts (v60) so a logical draft follows each new UID; `link` is
+        // forward-only.
+        // Drafts only: strangers can send that header, and Trash and All Mail hold draft copies.
         let drafts = headers.iter().any(|h| h.draft_id.is_some())
             && db::folders::is_drafts_folder(conn, account_id, folder)?;
         for h in headers.iter().filter(|_| drafts) {
@@ -605,11 +589,9 @@ pub fn apply_header_batch(
     Ok(())
 }
 
-/// Final write at the end of a header sync. Always runs `sync_state::finish` (so
-/// a zero-batch sync still bumps `last_synced` and clears any stale
-/// `last_error`) and updates the folders-table metadata. Caller passes
-/// `final_last_uid` = batches.last().end_uid (or `plan.initial_last_uid` if
-/// no batches ran).
+/// Final header-sync write: always runs `sync_state::finish` (even with zero batches) and updates
+/// folder metadata.
+/// `final_last_uid` is the last batch's end_uid, or `plan.initial_last_uid`.
 pub fn finalize_header_sync(
     conn: &Connection,
     account_id: &str,

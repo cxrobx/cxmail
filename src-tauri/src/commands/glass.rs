@@ -1,22 +1,11 @@
-//! Let the frontend drive the window's desktop blur (`glass_macos`).
-//!
-//! Two setters rather than one, because they answer different questions and run
-//! at very different rates. `set_window_glass` is the *state* — glass on or off,
-//! once after first paint and again on every theme change. `set_blur_radius` is
-//! the *amount*, driven by the transparency slider, and only called when the
-//! rounded radius actually changes during a drag.
-//!
-//! All three hop to the main thread: `#[tauri::command]` bodies run on Tokio
-//! workers and every AppKit call underneath is main-thread-only (gotcha #20).
+//! Frontend control of the window blur (`glass_macos`): `set_window_glass` is state,
+//! `set_blur_radius` amount.
+//! All hop to the main thread since AppKit requires it (gotcha #20).
 
 use crate::error::AppError;
 
-/// Turn the glass on (with a starting radius) or off (repainting the window
-/// opaque in the theme's base colour).
-///
-/// The RGB triple is required even when enabling, so that disabling has
-/// somewhere to go without a second round trip — and so the colour is always
-/// the frontend's, never a constant in here that drifts from `globals.css`.
+/// Glass on (with radius) or off (opaque base colour). RGB is required even when enabling, so the
+/// colour is always the frontend's.
 #[tauri::command]
 pub async fn set_window_glass(
     app: tauri::AppHandle,
@@ -49,11 +38,7 @@ pub async fn set_window_glass(
     Ok(())
 }
 
-/// Change the blur radius without touching the window's glass state.
-///
-/// A no-op on the window when glass is off — `glass_macos::set_radius` records
-/// the value and applies nothing — so this layer does not have to track state
-/// the frontend already owns.
+/// Change only the blur radius; with glass off `glass_macos::set_radius` just records it.
 #[tauri::command]
 pub async fn set_blur_radius(app: tauri::AppHandle, radius: u8) -> Result<(), AppError> {
     #[cfg(target_os = "macos")]
@@ -77,19 +62,9 @@ pub async fn set_blur_radius(app: tauri::AppHandle, radius: u8) -> Result<(), Ap
     Ok(())
 }
 
-/// Is Reduce Transparency on right now?
-///
-/// The frontend needs it at hydrate so the CSS tint matches the window on the
-/// first paint — the native side goes opaque on its own, but the panes would
-/// otherwise stay translucent over it and the sidebar would land a shade off
-/// its token. Changes after that arrive as a `reduce-transparency-changed`
-/// event.
-///
-/// Unlike the setters this WAITS for the main thread and returns its answer.
-/// Reading it on the Tokio worker this body runs on is gotcha #20's shape:
-/// AppKit reads off the main thread can come back zeroed, and a zeroed BOOL
-/// here is `false` — an accessibility setting silently ignored. (cxtasks reads
-/// it on the worker; this is a deliberate departure.)
+/// Lets the CSS tint match on first paint; later changes arrive as `reduce-transparency-changed`.
+/// WAITS for the main thread: off-main AppKit reads can come back zeroed, silently ignoring the
+/// setting (gotcha #20).
 #[tauri::command]
 pub async fn get_reduce_transparency(app: tauri::AppHandle) -> Result<bool, AppError> {
     #[cfg(target_os = "macos")]

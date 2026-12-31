@@ -128,11 +128,7 @@ fn vault_look_endpoint(address: &str) -> Result<url::Url, AppError> {
     parsed.join("/api/vault-look").map_err(|_| refuse("not a URL"))
 }
 
-/// Read a validated palette out of an `/api/vault-look` payload.
-///
-/// Any missing or malformed colour means no palette at all — the same answer as
-/// Onyx being down — rather than a partial one that would mix the vault's
-/// colours with CXMail's.
+/// Any missing or bad colour means no palette, never a partial mix with CXMail's colours.
 fn parse_vault_look(body: &serde_json::Value) -> Option<VaultPalette> {
     if !body.get("ok")?.as_bool()? || !body.get("available")?.as_bool()? {
         return None;

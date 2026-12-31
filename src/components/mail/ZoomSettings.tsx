@@ -7,14 +7,8 @@ interface ZoomSettingsProps {
 }
 
 /**
- * Credentials panel for the Zoom Server-to-Server OAuth app.
- *
- * Same save-then-test flow and styling as `AIProviderSettings`. There is
- * deliberately no "create with Zoom" control here — Zoom is opt-in per MCP call
- * (`create_calendar_event` with `conference: "zoom"`), and the "Add Google Meet"
- * checkbox in `EventComposeModal` is untouched. This panel exists only so the
- * credentials have somewhere to be entered, and so a stuck link is visible
- * without reading a log.
+ * Credentials for the Zoom Server-to-Server OAuth app. Deliberately no "create with Zoom" control:
+ * Zoom is opt-in per `create_calendar_event` call with `conference: "zoom"`.
  */
 export default function ZoomSettings({ onClose }: ZoomSettingsProps) {
   const [status, setStatus] = useState<ZoomStatus | null>(null);

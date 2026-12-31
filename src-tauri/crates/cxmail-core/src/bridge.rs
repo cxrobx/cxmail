@@ -1,28 +1,10 @@
-//! Cross-process notification bridge.
-//!
-//! The standalone `cxmail-mcp` process and the running CXMail GUI share only the
-//! SQLite DB — when an MCP tool writes a draft (IMAP `APPEND` + local cache row),
-//! the GUI has no way to know. This bridge carries one-shot JSON notifications
-//! over a Unix-domain socket so the app can live-refresh without polling.
-//!
-//! Wire protocol: connect → write one JSON [`Envelope`] line → close. The app's
-//! accept loop (see `lib.rs::run()` `.setup()`) reads the line, parses it, and
-//! re-emits it to the frontend as the `mcp-activity` Tauri event.
-//!
-//! One kind is a question rather than a hint: [`FETCH_MISSING`]. The sender
-//! half-closes after its line, and the app answers with one [`FetchOutcome`]
-//! line once it has synced the folders that could hold the message
-//! ([`request_fetch`]). An app too old to know the kind just closes.
-//!
-//! Every failure on the sender side is swallowed (debug-logged only): if the app
-//! isn't running, the draft is already committed to SQLite and shows on the next
-//! open/sync, so a missing live update must NEVER turn into a tool error.
-//!
-//! Security: the socket lives in the user's app-data dir, so same-user/same-machine
-//! filesystem perms are the access control (no port, no token). The payload carries
-//! only identifiers — no credentials or message bodies cross the socket (consistent
-//! with the no-secrets-in-transit invariant) — and the app treats it strictly as a
-//! *hint to re-fetch from the DB*, never as trusted content.
+//! MCP to app notifications over a Unix socket: one JSON [`Envelope`] line, re-emitted as
+//! `mcp-activity`.
+//! [`FETCH_MISSING`] is the one question, answered with a [`FetchOutcome`] line
+//! ([`request_fetch`]).
+//! Sender failures are swallowed and never become a tool error.
+//! Filesystem permissions are the access control; only identifiers cross, and the app treats them
+//! as a hint.
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -40,10 +22,8 @@ pub const FETCH_MISSING: &str = "fetch-missing";
 /// far it got.
 pub const FETCH_REPLY_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Fixed socket location inside the shared app-data dir. Both processes resolve
-/// it identically: `dirs::data_dir()/com.cxmail.app/ipc.sock` — on macOS that is
-/// `~/Library/Application Support/com.cxmail.app/ipc.sock`, the same directory
-/// that holds `cxmail.db` (matching `bin/mcp.rs`'s db-path convention).
+/// Socket at `dirs::data_dir()/com.cxmail.app/ipc.sock`, the same directory as `cxmail.db`,
+/// resolved identically by both.
 pub fn socket_path() -> PathBuf {
     dirs::data_dir()
         .unwrap_or_else(|| PathBuf::from("."))
@@ -51,10 +31,9 @@ pub fn socket_path() -> PathBuf {
         .join("ipc.sock")
 }
 
-/// Something that is not in this Mac's cache, for the app to go and sync.
-/// Exactly one of `draft_id`, `message_id` and `code` is set. `account` (an
-/// address or an account id) and `folder` say where to look first; for an
-/// agent, `account` is the only place to look, because the caller named it.
+/// Something missing from this Mac's cache to sync. Exactly one of `draft_id`, `message_id`, `code`
+/// is set.
+/// `account` and `folder` say where to look first; for an agent, `account` is the only place.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FetchRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -165,13 +144,9 @@ impl Envelope {
     }
 }
 
-/// Connect to the app's socket and write one [`Envelope`] line, newline-terminated.
-///
-/// Best-effort: every failure path — app not running, slow/no accept, serialize
-/// error — is debug-logged and swallowed so the caller's tool result is untouched.
-/// The 500 ms timeout bounds the pathological case where the socket file exists but
-/// nothing is accepting (e.g. the app crashed without cleanup); a stale path usually
-/// fails fast with ECONNREFUSED, and the timeout is the backstop.
+/// Write one [`Envelope`] line, best-effort: all failures are swallowed. The 500 ms timeout covers
+/// a stale socket
+/// that nothing accepts.
 pub async fn notify(env: &Envelope) {
     match deliver(env).await {
         Ok(()) => {}

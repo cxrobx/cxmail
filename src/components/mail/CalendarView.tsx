@@ -134,13 +134,10 @@ function formatEventTime(dtstart: string, dtend?: string | null): string {
   }
 }
 
-// ── Guest delivery list ───────────────────────────────────────────────
-// The whole point of this panel: on Google's own data, "invited, hasn't
-// replied" and "never told, has no idea" are byte-identical — `responseStatus`
-// reads `needsAction` from the moment an attendee is attached, and nothing on
-// the event records whether an invitation was ever emailed. Every state below
-// is resolved in Rust (`db::invite_notifications::derive`) and rendered as-is;
-// re-deriving any of it here would give the app two answers to one question.
+// ── Guest delivery list ──
+// Google data can't distinguish "invited, no reply" from "never told" (both `needsAction`).
+// States are resolved in Rust (`db::invite_notifications::derive`); never re-derive them here, or
+// the app has two answers.
 
 function GuestDeliveryList({ attendees }: { attendees: AttendeeDelivery[] }) {
   if (attendees.length === 0) return null;
@@ -181,11 +178,8 @@ function GuestDeliveryList({ attendees }: { attendees: AttendeeDelivery[] }) {
 }
 
 
-// Day-list event row
-// Split into its own component so the meeting-link extraction can be
-// memoized per row (raw_ics can be large). The event body and its Join /
-// Dismiss actions are sibling buttons so the accessibility tree never nests
-// interactive controls.
+// Separate component so meeting-link extraction is memoized per row (raw_ics can be large). The
+// body and Join / Dismiss buttons are siblings, so interactive controls never nest.
 
 function EventRow({
   event,
@@ -286,13 +280,9 @@ export default function CalendarView({ fullScreen = false }: { fullScreen?: bool
   const [connectedAccounts, setConnectedAccounts] = useState<Record<string, boolean>>({});
   const [isSyncing, setIsSyncing] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
-  // Resolved server-side (`db::invite_notifications::derive`) and rendered as
-  // given. The old list here showed bare addresses, which could not distinguish
-  // "waiting on a reply" from "never told" — the gap this panel now closes.
-  // Deleting can put real mail in other people's inboxes, so it goes through a
-  // confirmation the way every other outbound path in the app does. Keyed off
-  // the panel rather than a modal because the user is already here and the
-  // consequences (who gets emailed) belong beside the guest list.
+  // Guest states are resolved server-side (`db::invite_notifications::derive`).
+  // Deleting can put real mail in other people's inboxes, so it needs confirmation, shown in the
+  // panel beside the guest list.
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   useEffect(() => {
     setConfirmingDelete(false);
@@ -306,11 +296,9 @@ export default function CalendarView({ fullScreen = false }: { fullScreen?: bool
     () => countUnsent(detailDelivery),
     [detailDelivery],
   );
-  // Who a cancellation actually reaches. Google notifies every attendee on the
-  // event, not just the ones we have a ledger row for, so the confirmation lists
-  // all of them minus yourself — naming a smaller set than Google will mail
-  // would understate the blast radius, which is the one direction this must not
-  // be wrong in.
+  // Google notifies every attendee on cancellation, not just those with a ledger row, so list all
+  // of them minus yourself. Understating who gets mail is the one direction this must not be wrong
+  // in.
   const detailNotifyRecipients = useMemo(
     () => detailDelivery.filter((a) => !a.is_self).map((a) => a.email),
     [detailDelivery],

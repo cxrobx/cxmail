@@ -29,22 +29,9 @@ const DENSITIES: { value: DensityMode; label: string }[] = [
 ];
 
 /**
- * Appearance settings.
- *
- * CXMail had no settings surface at all — theme and density were reachable only
- * through the command palette, which is a fine way to *run* a command and a bad
- * way to discover that a preference exists. A slider is not a command at all,
- * so the transparency dial forced the question.
- *
- * The dialog deliberately does NOT dim the app behind it. Every control in here
- * changes how the window itself looks, so the thing being adjusted has to stay
- * visible while it is adjusted; a standard scrim would black out the exact
- * surfaces the slider is moving. The `fixed inset-0` layer is a click-outside
- * catcher, nothing more — the same shape `KeyboardShortcutSheet` uses.
- *
- * The panel is `bg-base-solid` rather than `bg-base` for the reason spelled out
- * in `globals.css`: at high transparency a translucent settings panel over a
- * translucent window is two sheets of glass and no readable text.
+ * Appearance settings. Deliberately no dimming scrim, so the surfaces being adjusted stay visible;
+ * the `fixed inset-0` layer only catches outside clicks.
+ * The panel is `bg-base-solid` so it stays readable at high transparency (see `globals.css`).
  */
 const sections = [
   ["Appearance", "theme density transparency glass color vault onyx reader"],
@@ -109,10 +96,8 @@ export default function SettingsDialog() {
   const [onyxDraft, setOnyxDraft] = useState(onyxUrl);
   useEffect(() => setOnyxDraft(onyxUrl), [onyxUrl]);
 
-  // Dragging is done in the PAGE, with a transform — deliberately not with
-  // `data-tauri-drag-region`, which moves the OS window (gotcha #51). Grabbing
-  // this dialog's header must move the dialog, not slide CXMail across the
-  // desktop, and the two are one attribute apart.
+  // Drag the dialog with a transform, never `data-tauri-drag-region`, which would move the OS
+  // window (gotcha #51).
   const [offset, setOffset] = useState({ x: 0, y: 0 });
   const drag = useRef<{ x: number; y: number } | null>(null);
 

@@ -123,12 +123,9 @@ pub struct CompleteOpts<'a> {
     pub model: Option<&'a str>,
     pub reasoning_effort: Option<&'a str>,
     pub max_tokens: u32,
-    /// `None` omits the field entirely.
-    ///
-    /// Reasoning models refuse an explicit temperature — gpt-5.6-luna answers
-    /// `400 Unsupported value: 'temperature' does not support 0.0 with this
-    /// model` — so sending 0.0 for determinism fails EVERY call. Omitting it
-    /// costs the determinism and is the only way those models can be used.
+    /// `None` omits the field. Reasoning models refuse an explicit temperature, even 0.0, so
+    /// sending one fails every
+    /// call.
     pub temperature: Option<f32>,
 }
 
@@ -193,15 +190,10 @@ impl InferenceClient {
         })
     }
 
-    /// An Anthropic client from the stored Anthropic key, whichever provider is
-    /// active. For the risk check's fallback model, which must not depend on
-    /// the user's chosen provider for Reply with AI. Always the public API URL:
-    /// a custom base URL belongs to the active provider, not to this one.
-    ///
-    /// When CXMail's own store has no Anthropic key, the environment variable
-    /// `CXMAIL_ANTHROPIC_API_KEY` is used instead: the owner's MCP LaunchAgent
-    /// starts the server under `secret run -k CXMAIL_ANTHROPIC_API_KEY`, the
-    /// same way every other key on that machine is supplied.
+    /// Anthropic client from the stored key whichever provider is active, for the risk check's
+    /// fallback; always the
+    /// public API URL. Falls back to the `CXMAIL_ANTHROPIC_API_KEY` env var the owner's MCP
+    /// LaunchAgent supplies.
     pub fn anthropic_from_store(model: &str) -> Result<Self, AppError> {
         let api_key = anthropic_key_from(load_api_key(ProviderKind::Anthropic)?, std::env::var(ANTHROPIC_KEY_ENV).ok())
             .ok_or_else(|| {
@@ -239,12 +231,9 @@ impl InferenceClient {
         })
     }
 
-    /// The model id to send. `opus`, `sonnet` and `haiku` become the newest
-    /// model of that family; everything else is sent as written.
-    ///
-    /// The Messages API takes no unversioned names, so the family is looked up
-    /// in the provider's own model list and remembered for `FAMILY_TTL`. If the
-    /// list can't be read this is an error, not a guess at a version.
+    /// `opus`, `sonnet` and `haiku` become the newest model of the family, looked up and cached for
+    /// `FAMILY_TTL`.
+    /// An unreadable list is an error, not a guessed version.
     pub async fn resolved_model(&self) -> Result<String, AppError> {
         static RESOLVED: Mutex<Vec<(String, String, String, Instant)>> = Mutex::new(Vec::new());
         let family = self.model.trim().to_ascii_lowercase();
@@ -442,12 +431,8 @@ impl InferenceClient {
         crate::email::embeddings::parse_vectors(&value, input.len())
     }
 
-    /// A completion plus what it cost.
-    ///
-    /// `complete` throws the `usage` block away, which is how the first triage
-    /// run ended up with a cost that had to be ESTIMATED from prompt lengths
-    /// when the provider had reported it exactly. Anything that stores a result
-    /// should store what it paid for it.
+    /// A completion plus its cost. `complete` drops `usage`; anything that stores a result should
+    /// store what it paid.
     pub async fn complete_measured(
         &self,
         system_prompt: &str,
@@ -663,10 +648,9 @@ fn anthropic_body(
         "max_tokens": max_tokens
     });
 
-    // Sonnet 5 rejects non-default sampling parameters and enables adaptive
-    // thinking by default. CXMail's email helpers are short, direct generation
-    // tasks, so disable thinking and rely on prompt instructions for tone.
-    // Opus 4.7+ has the same sampling-parameter restriction.
+    // Sonnet 5 rejects non-default sampling and thinks by default, so disable thinking for these
+    // short helpers.
+    // Opus 4.7+ has the same sampling restriction.
     if anthropic_uses_fixed_sampling(model) {
         // No `thinking` field: `disabled` is refused by Opus/Fable 5.x and
         // Sonnet 5.5, and leaving it out gives a plain text reply on all of them.
@@ -794,20 +778,17 @@ fn openai_compatible_body(
 /// caller's answer budget.
 const OPENAI_REASONING_HEADROOM: u32 = 8_000;
 
-/// OpenAI's reasoning models (gpt-5 onward, o-series) accept only the default
-/// temperature and answer anything else with `400 Unsupported value:
-/// 'temperature'`, which failed every prose helper on the default gpt-6-luna.
-/// Only the gpt-4 and gpt-3.5 generations still take it.
+/// OpenAI reasoning models (gpt-5 onward, o-series) reject a non-default temperature; only gpt-4
+/// and gpt-3.5
+/// still take it.
 fn openai_uses_fixed_sampling(model: &str) -> bool {
     let m = model.trim();
     !(m.starts_with("gpt-4") || m.starts_with("gpt-3.5")) // model-pin-ok: generation check
 }
 
-/// Valid `reasoning_effort` values.
-///
-/// Sent verbatim, so an unrecognized string would be a 400 from the provider
-/// rather than a silently ignored setting — which is why the setter validates
-/// against this list rather than trusting whatever is stored.
+/// Valid `reasoning_effort` values. Sent verbatim, so the setter validates against this list or the
+/// provider
+/// returns 400.
 pub const REASONING_EFFORTS: &[&str] = &["minimal", "low", "medium", "high", "max"];
 
 #[allow(clippy::too_many_arguments)]
@@ -841,25 +822,18 @@ fn openai_compatible_body_with(
     if let Some(effort) = reasoning_effort {
         body["reasoning_effort"] = serde_json::json!(effort);
     } else if provider == ProviderKind::Compatible {
-        // Local thinking models (qwen3.5) otherwise reason before every short
-        // helper call: ~500 hidden tokens to answer one number. On Ollama's
-        // OpenAI endpoint "none" is the only switch that works (`think: false`
-        // and `/no_think` are ignored there), and a model without thinking,
-        // llama3.2 included, accepts it unchanged. Measured 2026-10-21.
+        // Stop local thinking models reasoning before short calls. On Ollama's OpenAI endpoint
+        // "none" is the only switch
+        // that works, and non-thinking models accept it.
         body["reasoning_effort"] = serde_json::json!("none");
     }
     body
 }
 
-/// The model to use: the stored one, else the provider's default.
-///
-/// `llama3.2` was the Compatible default until 2026-10-21, and choosing the
-/// provider in settings saved whatever default was showing. So a stored
-/// `llama3.2` almost always means "the default", not a choice, and keeping it
-/// would break every local AI call once the model is removed from Ollama.
-/// It is read as unset; any other stored model is honoured as written.
-/// To run llama3.2 on purpose (a machine short on memory), save it as
-/// `llama3.2:3b`: the same model, and not in the legacy list.
+/// The stored model, else the default. A stored `llama3.2` (the old Compatible default, saved
+/// unchosen) is read as
+/// unset, or local AI breaks once it is removed from Ollama. To run it on purpose, save
+/// `llama3.2:3b`.
 fn resolve_model(provider: ProviderKind, stored: Option<String>) -> String {
     stored
         .filter(|value| !value.trim().is_empty())

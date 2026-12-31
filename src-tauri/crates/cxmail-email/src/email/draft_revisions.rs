@@ -1,24 +1,10 @@
-//! A draft's revisions as the SERVER sees them (T666).
-//!
-//! `db::drafts` is each Mac's own belief about which UID is a draft's current
-//! revision. It is fed by that Mac's writers and its folder sync, so it lags
-//! whatever another machine wrote since. Two CXMail installs (or the app on
-//! one Mac and `cxmail-mcp` on another) editing one draft used to trust that
-//! belief: one Mac's compose window autosaved its stale text as a fresh
-//! revision over an agent's edit from another Mac, and that agent's next
-//! `edit_draft` by `draft_id` failed on a UID the window had already retired.
-//!
-//! The fix is to ask the server before every write. Every revision CXMail
-//! writes carries `X-CXMail-Draft-Id` (`draft_local::DRAFT_ID_HEADER`), and
-//! inside one UIDVALIDITY generation UIDs only ascend, so the highest UID in
-//! the Drafts folder carrying a draft's id IS its newest revision, whoever
-//! wrote it. This module is that one question (`scan`) plus the two pure rules
-//! every writer applies to the answer (`resolve`, `superseded`).
-//!
-//! The scan fetches only the header field, for the whole folder, and matches
-//! client-side. It deliberately does not use `UID SEARCH HEADER`: Gmail's
-//! IMAP search runs on its own index, and a custom `X-` header is not
-//! something to bet a draft on. A Drafts folder is small, so the fetch is too.
+//! A draft's revisions as the SERVER sees them. `db::drafts` lags other machines, so ask before
+//! every write, or
+//! a stale autosave overwrites another writer's edit.
+//! The highest UID carrying `X-CXMail-Draft-Id` is the newest revision. `scan` asks; `resolve` and
+//! `superseded` apply it.
+//! Headers are fetched and matched client-side, not `UID SEARCH HEADER`, which Gmail can't be
+//! trusted on for `X-` headers.
 
 use crate::email::draft_local::DRAFT_ID_HEADER;
 use crate::email::imap::{self, ImapIo};
@@ -28,10 +14,9 @@ use crate::{db, LockExt};
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
-/// Every CXMail draft revision in the currently relevant folder, grouped by
-/// draft id: `draft_id -> UIDs ascending`. Revisions without the header
-/// (another client's drafts, or a draft Gmail's web composer rebuilt) are not
-/// in it: they degrade to "unknown", never to a wrong match.
+/// `draft_id -> UIDs ascending`. Revisions without the header are left out, so they read as
+/// unknown, never a
+/// wrong match.
 pub type DraftIndex = BTreeMap<String, Vec<u32>>;
 
 /// What the folder held when it was scanned.
@@ -105,19 +90,12 @@ pub async fn scan<S: ImapIo>(session: &mut async_imap::Session<S>, folder: &str)
     Ok(DraftScan { uidvalidity, uidnext, drafts, names })
 }
 
-/// Does the server have the draft being edited here at `uid`? A new mailbox can
-/// have another one there (gotcha #75). `known` is its draft id, for a draft
-/// this Mac keeps track of, and `stored` its cached row
-/// (`old_mail::message_ids`).
-///
-/// Only a yes lets the UID be retired. Another draft must not be replaced, nor
-/// its id taken over. One that is gone leaves its number to whoever saves next,
-/// and one without a name could be anybody's: a duplicate can be deleted.
-///
-/// That the stored row is the one on the server says nothing about `known`:
-/// both can be a draft that got the number later. CXMail saves every revision
-/// with the draft's id, and with a Message-ID of its own, which speaks for a
-/// server that dropped the id.
+/// Is the server's message at `uid` still the draft being edited (a new mailbox may reuse it,
+/// gotcha #75)?
+/// Only a yes lets the UID be retired: never replace another draft or take its id; gone or unnamed
+/// is not ours.
+/// A matching stored row says nothing about `known`; the draft id and Message-ID on every CXMail
+/// revision decide.
 pub async fn is_same_draft<S: ImapIo>(
     session: &mut async_imap::Session<S>,
     scan: &DraftScan,
@@ -136,13 +114,9 @@ pub async fn is_same_draft<S: ImapIo>(
     }
 }
 
-/// The id under which the draft at `uid` goes on, or None when it needs a new
-/// one. `known` is the id a pointer here has for that number, and `ours` what
-/// [`is_same_draft`] said.
-///
-/// A pointer to another draft must not lend its id: whoever still edits that
-/// one by its id would replace this one. While the server has revisions of it
-/// somewhere else it was only moved on, which [`resolve`] reports.
+/// The id the draft at `uid` continues under, or None for a new one. A pointer to another draft
+/// must not lend its
+/// id, or its editor would replace this one; a merely moved draft is reported by [`resolve`].
 pub fn id_to_keep<'a>(scan: &'a DraftScan, uid: u32, known: Option<&'a str>, ours: bool) -> Option<&'a str> {
     match known {
         Some(id) => (ours || !scan.revisions(id).is_empty()).then_some(id),
@@ -176,10 +150,9 @@ pub enum Resolution {
     Unknown,
 }
 
-/// `revisions` ascending (from `DraftScan::revisions`). `follow_newest` is
-/// true for a writer that addressed the logical draft (`draft_id`, no
-/// `expected_uid`) and false for one holding a specific revision: the
-/// compose window's autosave, or an agent that named a UID.
+/// `revisions` ascending. `follow_newest` is true for writers addressing the logical draft
+/// (`draft_id`, no
+/// `expected_uid`), false for those holding a specific revision.
 pub fn resolve(revisions: &[u32], expected: u32, follow_newest: bool) -> Resolution {
     let Some(&newest) = revisions.last() else {
         return Resolution::Unknown;
@@ -191,11 +164,9 @@ pub fn resolve(revisions: &[u32], expected: u32, follow_newest: bool) -> Resolut
     }
 }
 
-/// The revisions to retire once `new_uid` is on the server: the one replaced
-/// (none unless [`is_same_draft`] said yes)
-/// plus every older revision of the same draft a lost race left behind, and
-/// never anything at or above `new_uid` (a revision another writer appended
-/// after ours is newer than ours, and is theirs to retire).
+/// Revisions to retire after `new_uid`: the replaced one (only if [`is_same_draft`] said yes) and
+/// older leftovers,
+/// never anything at or above `new_uid`, which is another writer's.
 pub fn superseded(revisions: &[u32], replaced: Option<u32>, new_uid: u32) -> Vec<u32> {
     let mut out: Vec<u32> = revisions
         .iter()
@@ -208,10 +179,9 @@ pub fn superseded(revisions: &[u32], replaced: Option<u32>, new_uid: u32) -> Vec
     out
 }
 
-/// Point this Mac's `drafts` rows at the newest revision `scan` saw of every
-/// draft in it. `db::drafts::link` is forward-only within a generation, so
-/// this never regresses a row, and it creates the row for a draft another
-/// machine started that this one has not synced yet.
+/// Point `drafts` rows at the newest revisions in `scan`. `db::drafts::link` is forward-only, so
+/// never regresses,
+/// and creates rows for drafts not yet synced.
 pub fn link_scan(
     conn: &rusqlite::Connection,
     account_id: &str,
@@ -229,11 +199,9 @@ pub fn link_scan(
     }
 }
 
-/// Retire `uids` from `folder`, one targeted `UID EXPUNGE` each (gotcha #57:
-/// a mailbox-wide EXPUNGE would also purge what another client marked
-/// `\Deleted`). Returns the ones actually retired, for [`evict`]. Failures are
-/// logged, never fatal: a revision left behind is a duplicate, and the next
-/// save's `superseded` retires it.
+/// Retire `uids` with targeted `UID EXPUNGE` (gotcha #57: a full EXPUNGE purges other clients'
+/// `\Deleted`).
+/// Returns those retired; failures are only logged, since the next save retires leftovers.
 pub async fn retire<S: ImapIo>(session: &mut async_imap::Session<S>, folder: &str, uids: &[u32]) -> Vec<Retired> {
     if uids.is_empty() {
         return Vec::new();

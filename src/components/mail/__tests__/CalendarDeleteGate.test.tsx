@@ -1,12 +1,6 @@
 /**
- * Deleting a calendar event can put real mail in other people's inboxes, so it
- * goes through a confirmation the way every other outbound path in this app
- * does. Before this gate existed, clicking Delete fired `SendUpdates::All`
- * immediately — one click, cancellation notices to a client's whole team, no
- * way back. These tests pin the two halves that matter: nothing is sent before
- * a human confirms, and the choice they make is the choice that reaches the API.
- *
- * See gotcha #50.
+ * Deleting a calendar event can send cancellation mail, so it needs confirmation: nothing is sent
+ * before a human confirms, and their choice is what reaches the API. See gotcha #50.
  */
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen, within } from "@testing-library/react";

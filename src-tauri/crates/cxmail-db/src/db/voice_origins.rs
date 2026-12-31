@@ -9,10 +9,9 @@ use std::sync::OnceLock;
 /// Longest change request kept with a draft version.
 const MAX_REQUEST_CHARS: usize = 500;
 
-/// Remember what the agent wrote. `ai_draft_origins` holds the latest version;
-/// `ai_draft_revisions` keeps all of them, because most changes are asked for
-/// in chat and reach the sent email through a new version. With only the last
-/// one, the draft always looked as if the user had changed nothing.
+/// `ai_draft_origins` holds the latest agent draft and `ai_draft_revisions` keeps all of them, or
+/// the draft would
+/// look unchanged by the user.
 pub fn record(
     conn: &Connection,
     draft_id: &str,

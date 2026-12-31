@@ -1,11 +1,7 @@
-//! Runs account sharing (`email::account_share`) in the app: the pairing, the
-//! background pass, and the switch in Settings. `docs/account-sharing.md` is the
-//! how-to, gotcha #74 the rules.
-//!
-//! Only the app does this. The helper can hand over a pairing key
-//! (`cxmail-helper --share-pair`), but the key does nothing until a person turns
-//! sharing on in Settings, and there is no way to do that, or to send an account,
-//! from the MCP, the socket bridge, a link or the phone.
+//! Account sharing in the app (`docs/account-sharing.md`, gotcha #74). Only the app does this.
+//! `cxmail-helper --share-pair` hands over a key that is inert until a person enables sharing in
+//! Settings; MCP,
+//! bridge, links and phone can't.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock};

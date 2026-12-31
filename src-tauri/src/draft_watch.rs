@@ -43,10 +43,7 @@ use tokio::sync::Notify;
 
 /// How often the held session asks the server for news (one NOOP).
 const POLL_EVERY: Duration = Duration::from_secs(3);
-/// Bound freshness by an explicit server read, not unsolicited notices.
-/// The real two-Mac T666 check saw NOOP notices lag 9–13 seconds on Gmail.
-/// Draft folders are small; read their identity headers on every poll even
-/// when the server's unsolicited queue is silent.
+/// Poll by explicit server reads, since Gmail's unsolicited notices lag 9–13 seconds.
 const RESCAN_EVERY: Duration = POLL_EVERY;
 /// Any one command on the held session must answer quickly or the socket is dead.
 const IDLE_OP_TIMEOUT: Duration = Duration::from_secs(15);
@@ -110,12 +107,9 @@ pub(crate) struct Change {
     pub new_uid: u32,
 }
 
-/// What a scan means, given what this watcher last saw (`baseline`, updated in
-/// place) and this Mac's belief for drafts it has not seen yet (`known`, the
-/// `drafts` row's current UID). A newer revision is announced unless this Mac
-/// wrote it (`own`) or is mid-write on that draft (`claimed`): the latter is
-/// left out of the baseline so the next scan looks again, by which time the
-/// writer has recorded its UID as its own.
+/// Announce newer revisions unless this Mac wrote them (`own`) or is mid-write (`claimed`); claimed
+/// ones stay out
+/// of `baseline` so the next scan re-checks.
 pub(crate) fn diff(
     baseline: &mut HashMap<String, u32>,
     scan: &draft_revisions::DraftIndex,
@@ -275,10 +269,9 @@ async fn run_session(
             return Ok(());
         }
 
-        // Scan, then decide, then sync, then announce. The order matters: the
-        // Drafts sync re-links `drafts` rows as it goes, so the comparison has
-        // to read them first; and the window reloads from the cache, so the
-        // new revision has to be in it before the event goes out.
+        // Order matters: compare before the Drafts sync re-links `drafts` rows, and sync before
+        // announcing so the window
+        // reloads the new revision.
         let scan = draft_revisions::scan(&mut session, &folder).await?;
         if *generation != Some(scan.uidvalidity) {
             baseline.clear();

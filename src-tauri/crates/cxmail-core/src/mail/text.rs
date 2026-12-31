@@ -1,13 +1,6 @@
-//! Pure text helpers shared by the parser and the database layer.
-//!
-//! These live in `cxmail-core` rather than `cxmail-email` because `cxmail-db`
-//! needs them — `db::messages::backfill_snippets_from_bodies` derives snippets
-//! and `db::schema` repairs mojibake during migration. Keeping them here is
-//! what makes the dependency edge point one way (`core <- db <- email`) instead
-//! of the cycle those two modules used to form.
-//!
-//! Nothing in here touches mail_parser, ammonia, or the network. `email::parser`
-//! re-exports every item, so `email::parser::clean_snippet` still resolves.
+//! Pure text helpers. They live in `cxmail-core` because `cxmail-db` needs them, keeping the
+//! dependency one way
+//! (`core <- db <- email`). `email::parser` re-exports every item.
 
 use serde::Serialize;
 
@@ -22,10 +15,9 @@ pub struct AttachmentMeta {
     pub content_sha256: Option<String>,
 }
 
-/// Un-escape JSON-style backslash sequences that some senders (notably Amazon)
-/// emit literally into RFC 5322 unstructured headers like Subject. Conservative:
-/// only `\"` and `\\` are unescaped; any other `\X` is left as-is so we don't
-/// silently corrupt headers that legitimately contain backslashes.
+/// Some senders (notably Amazon) emit JSON-style escapes into headers like Subject. Only `\"` and
+/// `\\` are
+/// unescaped, so headers with legitimate backslashes aren't corrupted.
 pub fn normalize_unstructured_header<S: AsRef<str>>(input: S) -> String {
     let s = input.as_ref();
     if !s.contains('\\') {
@@ -201,10 +193,9 @@ pub fn html_to_plain_text(html: &str) -> String {
 
     let bytes = html.as_bytes();
 
-    // ASCII-lowercased copy of `html` used only for case-insensitive tag sniffing.
-    // `str::to_lowercase` can change byte length for certain Unicode chars, which
-    // would misalign with `bytes[i]` and panic on `lower_bytes[i..]`. ASCII-only
-    // lowercasing preserves byte length.
+    // ASCII-only lowercasing for tag sniffing: `str::to_lowercase` can change byte length, which
+    // would misalign
+    // with `bytes[i]` and panic.
     let lower_owned: Vec<u8> = bytes.iter().map(|b| b.to_ascii_lowercase()).collect();
     let lower_bytes: &[u8] = &lower_owned;
 
@@ -242,13 +233,9 @@ pub fn html_to_plain_text(html: &str) -> String {
     strip_invisible_chars(&decoded)
 }
 
-/// Strip zero-width characters that clutter snippets.
-///
-/// Shared with `repair_double_encoded_utf8` on purpose: the Latin-1 bug mangled
-/// these into three-char sequences *before* this ran, so they slipped through
-/// and are still sitting in already-stored snippets. Un-mangling one restores a
-/// real U+200B, which then has to be stripped here or the repaired snippet ends
-/// up different from what the fixed code would have produced.
+/// Shared with `repair_double_encoded_utf8` on purpose: un-mangling stored snippets can restore a
+/// real U+200B,
+/// which must be stripped to match what the fixed code would have produced.
 fn strip_invisible_chars(s: &str) -> String {
     s.replace('\u{200C}', "") // &zwnj; zero-width non-joiner
         .replace('\u{200B}', "") // zero-width space
@@ -257,30 +244,12 @@ fn strip_invisible_chars(s: &str) -> String {
         .replace('\u{00AD}', "") // &shy; soft hyphen
 }
 
-/// Reverse a UTF-8-decoded-as-Latin-1 round trip ("mojibake"), or return `None`.
-///
-/// Repairs snippets written before `html_to_plain_text` stopped doing
-/// `bytes[i] as char` — `“` reaching the DB as `Ã¢â‚¬Å“`. Returns `None` unless
-/// all three guards hold, because the transform is only safe when the input
-/// really is a re-encoded byte string:
-///
-/// 1. every char is <= U+00FF, so each one *was* a single Latin-1 byte;
-/// 2. those bytes are STRICTLY valid UTF-8 (never `from_utf8_lossy` — a lossy
-///    decode would happily turn genuine Latin-1 prose into replacement chars);
-/// 3. the result actually differs from the input.
-///
-/// Legitimate text fails these: "Café" is `43 61 66 E9`, and a lone `E9` is not
-/// valid UTF-8; "âme" is `E2 6D 65`, and `6D` is not a continuation byte. Pure
-/// ASCII decodes to itself and is rejected by guard 3. Already-repaired text
-/// holds U+201C, which fails guard 1 — so this is idempotent.
-///
-/// Applied per PIECE, not to the whole string, because a stored snippet can
-/// legitimately mix the two: `clean_snippet` decodes HTML entities *after* the
-/// mangling ran, so a `&#847;` in a lululemon email is a correct U+034F sitting
-/// beside corrupted bytes. Whole-string guard 1 threw those rows away over a
-/// single good character. A piece is a maximal run of chars <= U+00FF and must
-/// still decode strictly *in its entirety*, so the guards lose no strength —
-/// one genuine accented char anywhere in a run still rejects that whole run.
+/// Reverse UTF-8-decoded-as-Latin-1 mojibake, or `None`. Safe only if every char is <= U+00FF, the
+/// bytes are
+/// STRICTLY valid UTF-8 (never `from_utf8_lossy`) and the result differs; so it is idempotent.
+/// Applied per PIECE (a maximal run of chars <= U+00FF, which must decode in its entirety), because
+/// one
+/// snippet can mix mangled text with correctly decoded HTML entities.
 pub fn repair_double_encoded_utf8(s: &str) -> Option<String> {
     let mut out = String::with_capacity(s.len());
     let mut buf: Vec<u8> = Vec::new();
@@ -309,14 +278,11 @@ pub fn repair_double_encoded_utf8(s: &str) -> Option<String> {
     Some(cleaned)
 }
 
-/// Decode one run of Latin-1 bytes back to UTF-8, or copy it through unchanged.
-///
-/// `allow_dangling_tail` is only ever true for the run that ends the string.
-/// `clean_snippet` truncates to 200 bytes on a *char* boundary — which, when
-/// the chars are mojibake, lands mid-logical-sequence and strands a lead byte
-/// with no continuation. Dropping up to 3 such bytes rescues the row; anywhere
-/// else in the string an incomplete sequence means the data really is malformed,
-/// so the run is left alone.
+/// Decode one Latin-1 run back to UTF-8, else copy it unchanged. `allow_dangling_tail` is only for
+/// the final
+/// run: `clean_snippet` truncation can strand a lead byte there, so up to 3 bytes are dropped;
+/// elsewhere
+/// an incomplete sequence means malformed data.
 fn flush_latin1_piece(
     buf: &mut Vec<u8>,
     out: &mut String,

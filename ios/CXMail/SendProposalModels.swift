@@ -1,10 +1,8 @@
 import Foundation
 
-/// Agent-proposed scheduled sends (specs/scheduled-send-proposals.md). Shapes
-/// are the serde output of `cxmail-db` `send_proposals::Proposal` /
-/// `ProposalItem` and `cxmail-mcp` `send_proposals::ApprovalOutcome`, decoded
-/// with the client's snake_case conversion. The digest fields the phone does
-/// not need (`draft_digest`, `body_sha256`) are deliberately not decoded.
+/// Agent-proposed sends (specs/scheduled-send-proposals.md), serde shapes from `send_proposals`
+/// (snake_case).
+/// `draft_digest` and `body_sha256` are deliberately not decoded.
 struct SendProposalItem: Decodable, Identifiable, Hashable {
     var position: Int
     var folder: String

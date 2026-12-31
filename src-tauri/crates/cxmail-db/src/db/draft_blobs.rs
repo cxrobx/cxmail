@@ -1,24 +1,8 @@
-//! Attachment BYTES for drafts this software authored, so reopening a draft
-//! does not re-download from IMAP what we had in hand when we saved it.
-//!
-//! Since 2026-06-18 (gotcha #25) opening a draft reloads its real attachments,
-//! because the compose window rebuilds the MIME on every save and an attachment
-//! it does not hold the bytes for is silently dropped. That reload went to IMAP:
-//! a fresh connection, a FETCH of the *entire* message, a LOGOUT — for every
-//! open. Invisible on a 40 KB PDF; a 25-second wait on an 8.8 MB draft sitting
-//! on an account whose Gmail connects were timing out (2026-08-25).
-//!
-//! The bytes were never far away. `persist_local_draft` receives the full raw
-//! MIME at save time and kept only the body and the attachment *metadata*. This
-//! table keeps the parts too, keyed on the draft's triple and cascade-evicted
-//! with the `messages` row exactly like `attachments` — a draft's UID moves on
-//! every autosave (`edit_draft` expunges and re-appends), and `delete_uids`
-//! takes the old blobs with it.
-//!
-//! **Cache, not truth.** IMAP holds the draft; an empty read here means "not
-//! cached" (drafts saved before this table, or by another client) and the reader
-//! falls back to IMAP. The reader is only ever called for a draft the metadata
-//! says has real attachments, so absence is never ambiguous in practice.
+//! Cache of attachment bytes for drafts we authored, so reopening doesn't re-download from IMAP:
+//! compose rebuilds
+//! MIME on every save and silently drops attachments it has no bytes for (gotcha #25).
+//! Keyed on the draft's triple and cascade-evicted with the `messages` row.
+//! Cache, not truth: IMAP holds the draft, and an empty read falls back to IMAP.
 
 use crate::error::AppError;
 use rusqlite::{params, Connection};
@@ -31,10 +15,9 @@ pub struct DraftBlob {
     pub data: Vec<u8>,
 }
 
-/// Above this many bytes per draft we do not cache and let the reader fall
-/// back to IMAP. Gmail caps a message at 25 MB, so this only bites on generic
-/// IMAP hosts with a huge draft — where writing it into SQLite on every
-/// autosave is the wrong trade.
+/// Over this many bytes per draft, don't cache; the reader falls back to IMAP. Only huge drafts on
+/// generic
+/// IMAP hosts hit it (Gmail caps at 25 MB).
 pub const MAX_CACHED_BYTES_PER_DRAFT: usize = 50 * 1024 * 1024;
 
 /// Split out of the migration so tests can build the table without replaying
@@ -58,10 +41,9 @@ pub(crate) fn create_table(conn: &Connection) -> rusqlite::Result<()> {
     )
 }
 
-/// Replace the cached parts for one draft. Idempotent: prior rows for the
-/// triple are deleted first, so a re-persist (sync raced the save, or a later
-/// IMAP-fallback open) never accumulates duplicates. Over the size cap the
-/// prior rows are still cleared and nothing is written.
+/// Replace one draft's cached parts. Idempotent: prior rows for the triple are deleted first, even
+/// when over
+/// the size cap and nothing is written.
 pub fn replace(
     conn: &Connection,
     account_id: &str,

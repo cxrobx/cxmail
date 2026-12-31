@@ -111,10 +111,9 @@ describe("Sidebar account selection", () => {
     expect(selectedRows()).toHaveLength(0);
   });
 
-  // The auto-select effect fills `selectedAccountId` with the first account
-  // whenever `!isUnifiedInbox` leaves it empty — every special view and every
-  // inbox group. A rule that reads the id alone lights an account up under
-  // Needs You; these two pin the terms that stop it.
+  // The auto-select effect fills `selectedAccountId` whenever `!isUnifiedInbox` leaves it empty,
+  // so reading the id alone lights an account under Needs You. These two tests pin the terms that
+  // stop it.
   it("shows no account as selected in a special view, whatever selectedAccountId says", async () => {
     useMailStore.setState({ isUnifiedInbox: false, specialView: "needs_you", selectedAccountId: "acc-1" });
     await renderSidebar();

@@ -150,13 +150,9 @@ export default function AIProviderSettings({ onClose, onReady }: AIProviderSetti
 }
 
 /**
- * Default model for agent draft writing — what an MCP compose/edit call with
- * `instruction` uses when it omits `writer_model` (the per-call parameter
- * still overrides, by design: model choice must not REQUIRE the UI).
- *
- * The dropdown is populated live from `agy models`; when that fails (agy
- * missing, not signed in, offline) it degrades to a free-text id field
- * rather than a dead control.
+ * Default model for MCP compose/edit calls with `instruction` that omit `writer_model` (the
+ * parameter still overrides).
+ * The list comes from `agy models`; if that fails it degrades to a free-text id field.
  */
 export function WriterModelSection() {
   const [writer, setWriter] = useState<WriterSettings | null>(null);

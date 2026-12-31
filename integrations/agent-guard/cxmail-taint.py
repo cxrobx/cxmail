@@ -170,11 +170,10 @@ def local_read(cmd):
     return True
 
 
-# Phishing-only session: these ask whatever hosts they name. Outbound mail
-# and sharing, the logged-in browser, payments and secrets are what a lure
-# wants; everything else asks only when it names one of the lure's hosts.
-# A child agent or thread starts without this session's mark, so starting one
-# always asks: it could do any of the above unchecked.
+# Phishing-only session: ask for outbound mail, sharing, browser, payments and secrets; other
+# tools only when
+# naming one of the lure's hosts. Starting a child agent or thread always asks, since it lacks the
+# mark.
 LURE_TOOLS = re.compile(
     r"^mcp__(?:zen-ext|zen-laptop|stripe|google-ads)__"
     r"|^mcp__.*__(?:send_message|send_email|share_file|manage_\w*access|set_\w*permissions|campaign_\w+)$"

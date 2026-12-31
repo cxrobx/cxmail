@@ -1,9 +1,6 @@
-//! cxmail's database layer.
-//!
-//! Deliberately Tauri-free, and provably so: nothing under `db/` has ever named
-//! a `tauri::` item, which is why this crate could be lifted out whole. It sits
-//! directly above `cxmail-core` and below `cxmail-email` — `email` still calls
-//! into `db`, but `db` no longer calls back.
+//! cxmail's database layer, deliberately Tauri-free. It sits above `cxmail-core` and below
+//! `cxmail-email`;
+//! `db` never calls into `email`.
 
 pub mod db;
 

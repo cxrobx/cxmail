@@ -1,31 +1,12 @@
-//! Which email a `cx-…` code names on THIS Mac.
-//!
-//! The code itself is derived from the Message-ID in
-//! `cxmail_core::mail::short_id` and stored in `messages.short_id` (v79) as
-//! each row is inserted. This module is the only thing that turns one back into
-//! a message: one matcher for the MCP, the app and the phone.
-//!
-//! Three answers, never a guess:
-//!
-//! - **Found** one email. It can still have several *copies* (Gmail's INBOX and
-//!   All Mail, or one message delivered to two of the user's accounts); the
-//!   best is picked by `folders::copy_rank_sql` and the rest are reported, so a
-//!   caller that writes can insist on a single account.
-//! - **Clash**: the code matches two different emails. Two are different when
-//!   their Message-IDs differ (a hash collision, which a sender can also craft)
-//!   or when one Message-ID carries a different sender, subject or date (a
-//!   sender chooses their own Message-ID, so a stranger can reuse one they have
-//!   seen). Two rows in ONE folder must match in size too; a message moved out
-//!   and back does. Recipients are not compared: rows stored by older versions
-//!   spell the same list differently, on thousands of real messages.
-//!   An email that has left this Mac still counts, so archiving the one a code
-//!   was copied from never leaves the code pointing at the other.
-//! - **Missing**: not on this Mac. The caller syncs and asks again
-//!   (`fetch_missing`). A hash cannot be searched for on the mail server, but
-//!   the Message-ID of an email that has been here and left can: [`departed`].
-//!
-//! Drafts never resolve: every save mints a new Message-ID, and they already
-//! have a stable `draft_id`. Nor does mail in an account that is switched off.
+//! Which email a `cx-…` code names on this Mac: the one matcher for MCP, app and phone. Never
+//! guesses.
+//! Found: one email, best copy by `folders::copy_rank_sql`, others reported so writers can insist
+//! on one account.
+//! Clash: different Message-IDs, or one ID with a different sender, subject or date (or size within
+//! ONE folder); departed mail counts.
+//! Missing: the caller syncs (`fetch_missing`; [`departed`] gives the Message-ID). Recipients are
+//! not compared.
+//! Drafts never resolve, nor does mail in a switched-off account.
 
 use rusqlite::{params, Connection, OptionalExtension};
 
@@ -121,13 +102,9 @@ fn same_email(a: &(Copy, Content), b: &(Copy, Content)) -> bool {
     a.0.message_id == b.0.message_id && a.1.same_as(&b.1)
 }
 
-/// Resolve a stored-form code (`short_id::parse`'s output). `account_id` limits
-/// the search to one account; it is how a caller settles a clash or picks
-/// between two accounts holding the same email.
-///
-/// Rows whose code was never computed (an older binary wrote them, or a backfill
-/// was interrupted) are read too, and judged by their Message-ID: a second email
-/// that isn't indexed yet must not make the first look unique.
+/// Resolve a stored-form code; `account_id` settles clashes. Rows without a computed code are
+/// judged by Message-ID,
+/// so an unindexed second email can't make the first look unique.
 pub fn resolve(conn: &Connection, code: &str, account_id: Option<&str>) -> Result<Resolution, AppError> {
     let mut stmt = conn.prepare(&copies_sql())?;
     let copies: Vec<(Copy, Content)> = stmt
@@ -270,11 +247,9 @@ pub fn departed_ids(conn: &Connection, code: &str) -> Result<Vec<(String, String
     Ok(ids)
 }
 
-/// Fill in `short_id` where it is still NULL, in short transactions so a
-/// running app or MCP is never locked out for long. Returns how many rows were
-/// filled. Costs one index probe when there is nothing to do, so it runs at
-/// every start: rows written by an older binary during an upgrade arrive with
-/// NULL, and [`resolve`] reads those the slow way until this has run.
+/// Fill NULL `short_id`s in short transactions so app and MCP aren't locked out. Cheap when idle,
+/// so it runs every
+/// start, catching rows written by older binaries.
 pub fn backfill(conn: &Connection) -> rusqlite::Result<usize> {
     backfill_departed(conn)?;
     let mut filled = 0;

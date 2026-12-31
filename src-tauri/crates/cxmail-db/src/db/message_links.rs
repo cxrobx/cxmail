@@ -1,21 +1,9 @@
-//! Where a `cxmail://message/…` or `cxmail://thread/…` link points on THIS Mac.
-//!
-//! The MCP hands these links out with every message it shows an agent
-//! (`read_email`, `read_thread`, `search_emails`), so an agent citing an email
-//! as evidence can give the user one click to that exact message. The link is
-//! keyed on the **Message-ID**, which survives a UID change, a move and a
-//! different Mac (account ids are per machine). The account address, folder
-//! and UID ride along as hints that pick the copy the agent actually read
-//! when the same Message-ID exists in several places (Gmail's INBOX + All
-//! Mail, or one message CC'd to two of the user's accounts). A hint never
-//! filters: a stale UID or a renamed folder still finds the message.
-//!
-//! One resolver for both callers that need it (the app's deep-link command
-//! `resolve_message_id_link`, and tests pinning the shape): "one matcher per question".
-//!
-//! Lookups bind both stored spellings of the Message-ID, `IN (?1, ?2)`, never a
-//! function on the column, so `idx_messages_message_id` carries the query
-//! (gotcha #30; pinned by `message_lookup_uses_the_message_id_index`).
+//! Where `cxmail://message/…` and `cxmail://thread/…` links point on this Mac, keyed on Message-ID
+//! because it survives
+//! UID changes, moves and other Macs. Account, folder and UID are hints that pick a copy and never
+//! filter.
+//! Lookups bind both spellings with `IN (?1, ?2)`, never a function on the column, to use
+//! `idx_messages_message_id` (gotcha #30).
 
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
@@ -38,10 +26,9 @@ pub struct LinkHints<'a> {
     pub uid: Option<u32>,
 }
 
-/// Every copy of the message, best first: the hinted account, then the hinted
-/// folder + UID, then the hinted folder, then the folder that holds the
-/// canonical copy (`folder_rank_sql`), then newest. Accounts must be switched on
-/// here, as in the phone's copy of this query (`remote/server.py`).
+/// Every copy, best first: hinted account, folder + UID, folder, then `folder_rank_sql`, then
+/// newest. Accounts
+/// must be switched on, as in the phone's copy of this query (`remote/server.py`).
 fn message_sql() -> String {
     format!(
         "SELECT m.account_id, m.folder_name, m.uid, m.thread_root_id

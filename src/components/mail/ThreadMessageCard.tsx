@@ -28,28 +28,11 @@ interface ThreadMessageCardProps {
 }
 
 /**
- * One thread member card. Three visual modes:
- *
- *  • Collapsed: avatar + sender + date + 1-line snippet, click to expand.
- *  • Expanded: From/To/Cc + body iframe + attachments, with an optional
- *    "•••" toggle that hides any trailing quoted-reply block.
- *  • Draft: an unsent reply. It reads as a draft and CANNOT expand.
- *
- * The draft mode exists because a thread's members come from every folder the
- * account has — the same query that pulls your Sent replies pulls the reply
- * you started and never sent, and it used to render identically to the
- * others. A message you never sent, printed in a thread beside messages you
- * did, is not a cosmetic problem: it is a false record of what the other
- * person has been told.
- *
- * Expanding is deliberately not offered. A read-only body is the one view of
- * a draft that is never useful — the thing you want with an unfinished reply
- * is to finish it — and it is also what made it look sent. Clicking hands off
- * to `openDraftForEdit`, which is idempotent under repeated clicks (#55).
- *
- * The toggle is rendered as a React button OUTSIDE the iframe so the
- * iframe sandbox can stay no-script (matches the security spec). Clicking
- * it changes the composed HTML and the iframe's `useMemo` rebuilds srcDoc.
+ * Thread card: Collapsed, Expanded (optional "•••" hides quoted reply), or Draft, which CANNOT
+ * expand.
+ * Thread members come from every folder, so an unsent draft would look like a sent message, a
+ * false record of what the other person was told. Clicking it calls `openDraftForEdit` (#55).
+ * The toggle is a React button outside the iframe so the sandbox stays no-script.
  */
 export default function ThreadMessageCard({
   member,

@@ -855,10 +855,8 @@ export const api = {
       invoke<unknown>("create_google_calendar_event", { input }),
     update: (eventId: number, update: CalendarEventUpdate) =>
       invoke<unknown>("update_google_calendar_event", { eventId, update }),
-    // `notify` is required, not defaulted: this is one of the few calls that
-    // puts real mail in other people's inboxes, so every caller has to have
-    // asked a human first. The backend clamps it — a caller can always choose
-    // silence, and can never force mail the cancellation rule would not send.
+    // `notify` is required: this puts real mail in others' inboxes, so every caller must have
+    // asked a human. The backend clamps it; a caller can always choose silence, never force mail.
     delete: (eventId: number, notify: boolean) =>
       invoke<void>("delete_google_calendar_event", { eventId, notify }),
     sendInvites: (eventId: number) =>
@@ -981,24 +979,18 @@ export const api = {
       invoke<void>("log_client_error", { scope, message }).catch(() => {}),
   },
   appearance: {
-    /** Pin AppKit's `NSApp.appearance`. The web layer cannot reach native
-     * chrome (NSMenu, sheets, scrollbars), so the theme toggle has to say it
-     * twice: once in CSS, once here. See `appearance_macos` on the Rust side.
-     *
-     * `null` means the `system` preference: stop pinning, follow macOS. It is
-     * not the same as sending the resolved value — a pinned appearance is also
-     * what the webview reads `prefers-color-scheme` from, so pinning would
-     * freeze the frontend's system-change listener. */
+    /**
+     * Pins AppKit's `NSApp.appearance`, which the web layer can't reach (see `appearance_macos`).
+     * `null` means `system`: stop pinning. Sending the resolved value would freeze
+     * `prefers-color-scheme` and the system-change listener.
+     */
     setNative: (dark: boolean | null) => invoke<void>("set_native_appearance", { dark }),
   },
   glass: {
-    /** Turn the window's desktop blur on or off (`glass_macos` on the Rust side).
-     *
-     * The RGB triple is the theme's base colour and is sent on BOTH edges:
-     * turning glass off has to repaint the window opaque in something, and the
-     * place that colour is authoritative is `globals.css`. Passing it from here
-     * rather than hardcoding it in Rust is what stops the two drifting the next
-     * time a theme token moves. */
+    /**
+     * The base RGB is sent on BOTH edges, since turning glass off repaints the window opaque.
+     * `globals.css` is authoritative, so don't hardcode it in Rust.
+     */
     set: (enabled: boolean, radius: number, rgb: readonly [number, number, number]) =>
       invoke<void>("set_window_glass", { enabled, radius, r: rgb[0], g: rgb[1], b: rgb[2] }),
     /** Change only the radius, for the transparency slider. Separate from

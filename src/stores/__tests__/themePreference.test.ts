@@ -2,15 +2,8 @@ import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { resolveTheme, applyTheme, useUIStore, transparencyToAlphas } from "@/stores/uiStore";
 
 /**
- * The `system` theme preference, and the two ways it goes wrong quietly.
- *
- * `system` is a deferral, not a palette: it has no `[data-theme]` block, no
- * pane floors and nothing to pin. Every one of those lookups is keyed by the
- * RESOLVED theme, and each fails silently if a preference reaches it — a
- * missing floor makes `transparencyToAlphas` return NaN, and a NaN alpha paints
- * the pane fully transparent, i.e. the window vanishes and leaves text floating
- * over the desktop. That is the same failure `clampTransparency` exists to
- * prevent, arriving by a different door.
+ * `system` is a deferral with no floors or CSS block; every lookup uses the RESOLVED theme, since
+ * a missing floor gives a NaN alpha and the window vanishes.
  */
 
 type Listener = () => void;
@@ -93,10 +86,8 @@ describe("following the system live", () => {
   });
 
   /**
-   * The listener is registered at module load, so the stub has to be in place
-   * BEFORE the import — hence `resetModules` + a dynamic import rather than the
-   * top-of-file one. In the app that ordering is free: the webview always has
-   * `matchMedia`.
+   * The listener registers at module load, so stub `matchMedia` BEFORE a dynamic import
+   * (`resetModules`).
    */
   async function freshStore(dark: boolean) {
     vi.resetModules();
@@ -121,10 +112,8 @@ describe("following the system live", () => {
     apply("dark");
 
     media.flip(false);
-    // Pinned means pinned — a light system must not drag a chosen dark window
-    // with it. (In the app the pin also stops `prefers-color-scheme` from ever
-    // reporting the change; this guard is what holds if that ever stops being
-    // true.)
+    // A light system must not drag a chosen dark window with it; this guard holds even if the pin
+    // stops suppressing `prefers-color-scheme`.
     expect(document.documentElement.getAttribute("data-theme")).toBe("dark");
   });
 });

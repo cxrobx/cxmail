@@ -1,15 +1,6 @@
-//! Storage for the AI triage pass: which messages still need a verdict, and
-//! the verdicts themselves.
-//!
-//! `triage_verdicts` is a side table on the message triple with `ON DELETE
-//! CASCADE` — the `claude_repos` shape, not the `zoom_meetings` one (gotcha
-//! #44), because a verdict on a message that no longer exists means nothing
-//! and must not survive as a tombstone. One row per message: a re-run under a
-//! new `prompt_version` REPLACES the old verdict rather than sitting beside it,
-//! so the table never mixes two prompts' opinions of the same mail.
-//!
-//! The pass runs in the app only. The MCP and the helper get the table through
-//! `initialize` like every other migration and never write to it.
+//! AI triage storage. Verdicts cascade with the message (not a tombstone, gotcha #44); one per
+//! message, so a new
+//! `prompt_version` REPLACES the old. Only the app writes; the MCP and helper never do.
 
 use crate::error::AppError;
 use cxmail_core::mail::triage::TriageVerdict;
@@ -57,12 +48,9 @@ pub struct PendingMessage {
     pub body: String,
 }
 
-/// Inbox messages on triage-enabled accounts that have a cached body and no
-/// verdict under `prompt_version`, newest first.
-///
-/// Newest first is deliberate: the queue is about what needs the user NOW, and
-/// a spend cap that cuts a backfill short should leave the recent mail done
-/// and the old mail waiting, never the reverse.
+/// Pending inbox messages on triage-enabled accounts, newest first on purpose, so a spend cap
+/// leaves the old
+/// mail waiting and never the recent.
 pub fn list_pending(
     conn: &Connection,
     prompt_version: &str,
@@ -103,17 +91,9 @@ pub fn list_pending(
     Ok(rows.collect::<Result<Vec<_>, _>>()?)
 }
 
-/// Record that the gate refused to send this message.
-///
-/// Without this the pass livelocks: withheld messages stayed pending, and
-/// `list_pending` is newest-first with a small limit, so the same five were
-/// re-picked every two minutes forever and nothing behind them was ever
-/// reached. Observed live — `0 classified, 4 withheld, 1 failed`, identical on
-/// every pass.
-///
-/// It is deliberately NOT a verdict. `get` filters these out, so a withheld
-/// message reaches Needs You as nothing at all rather than as "no reply
-/// needed" — the distinction the whole feature rests on.
+/// Record a gate refusal so withheld messages aren't re-picked forever. It is NOT a verdict: `get`
+/// filters it out,
+/// so Needs You sees nothing rather than "no reply needed".
 pub fn mark_withheld(
     conn: &Connection,
     account_id: &str,
@@ -193,11 +173,9 @@ pub fn get(
     Ok(v)
 }
 
-/// Verdicts written since `datetime('now', ...)` expression `since`.
-///
-/// The daily spend cap reads this rather than keeping a counter: the table IS
-/// the record of what was spent, so the cap cannot drift out of sync with
-/// reality or reset itself by being forgotten.
+/// Verdicts since `since`. The daily spend cap counts this table instead of keeping a counter, so
+/// it can't drift
+/// or reset.
 pub fn count_since(conn: &Connection, since_sql: &str) -> Result<i64, AppError> {
     Ok(conn.query_row(
         &format!("SELECT COUNT(*) FROM triage_verdicts WHERE created_at >= {since_sql}"),

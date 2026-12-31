@@ -479,12 +479,9 @@ pub fn list_all_inboxes(
 
     let offset = page * page_size;
     let param_offset = acct_params.len();
-    // MATERIALIZED is load-bearing on `eligible` and `aggregates` (here, in
-    // list_by_folder and in inbox_groups::list_messages_for_group). Inlined, SQLite made
-    // the unindexed `aggregates` the outer loop and re-ran `eligible` once per
-    // thread: 129 s for All Inboxes on the real mailbox (2026-10-05), past the
-    // frontend's 30 s timeout. Materialized, each runs once and the join gets
-    // an automatic index: 0.24 s, identical rows.
+    // MATERIALIZED is load-bearing on `eligible` and `aggregates` (also list_by_folder and
+    // inbox_groups::list_messages_for_group): inlined, All Inboxes took 129 s, past the frontend's
+    // 30 s timeout.
     let list_sql = format!(
         "WITH eligible AS MATERIALIZED (
             SELECT m.uid, m.account_id, m.subject, m.from_name, m.from_email, m.date, m.snippet,
@@ -582,25 +579,16 @@ pub struct ReclassifyRow {
     /// empty string on both this path and the sync path.
     pub to_list: String,
     pub category_source: Option<String>,
-    /// Whether the message carried a `List-Unsubscribe` header.
-    ///
-    /// It IS stored — `messages.list_unsubscribe` — and this path used to pass
-    /// `false` with a comment claiming otherwise. Half the unclassified inbox
-    /// (5,909 of 11,943 on the live mailbox) carries it, and without it the
-    /// classifier has no bulk signal at all and files them as Primary.
+    /// Whether the message had a `List-Unsubscribe` header. Without it the classifier has no bulk
+    /// signal and files
+    /// such mail as Primary.
     pub has_list_unsubscribe: bool,
 }
 
-/// List every message in an inbox-type folder for a full reclassification
-/// pass. Used by the backfill command — returns everything at once; the
-/// caller is responsible for chunking any expensive work.
-/// Inbox rows for the classifier.
-///
-/// `only_unclassified` narrows to rows that never got a category at all, which
-/// is what the startup backfill wants: it is idempotent by construction (after
-/// one pass nothing matches) and it cannot revisit a message whose category a
-/// rule or the user already decided. The RulesManager button passes `false` and
-/// re-decides everything, as it always has.
+/// Inbox rows for the classifier, returned all at once; the caller chunks expensive work.
+/// `only_unclassified`
+/// (startup backfill) never revisits a category a rule or the user set; `false` re-decides
+/// everything.
 pub fn list_for_reclassify(
     conn: &Connection,
     only_unclassified: bool,
@@ -786,15 +774,10 @@ pub fn upsert_body_preserving_metadata(
     Ok(true)
 }
 
-/// Cache the verbatim RFC 5322 header block for one message (v46).
-///
-/// Not part of the `insert_body` family — `message_headers` is its own table
-/// precisely so this write can happen without a `message_bodies` row existing
-/// (see `schema::migrate_v46_message_headers` for why that matters). Idempotent
-/// upsert: re-storing refreshes `fetched_at`, which is the honest thing to
-/// record since a re-fetch may legitimately return a different block (a message
-/// re-delivered under the same UID cannot happen, but a `BODY[HEADER]` fetch
-/// and a `BODY[]`-derived block can differ in whitespace).
+/// Cache one message's verbatim header block (v46) in its own `message_headers` table, so no
+/// `message_bodies`
+/// row is needed (see `schema::migrate_v46_message_headers`). Idempotent upsert refreshing
+/// `fetched_at`.
 pub fn store_raw_headers(
     conn: &Connection,
     account_id: &str,
@@ -816,17 +799,10 @@ pub fn store_raw_headers(
     Ok(())
 }
 
-/// Every address this message was addressed to, in the order a send-as match
-/// should consider them: `To`, then `Cc`, then the delivery headers
-/// (`Delivered-To` / `X-Original-To` / `Envelope-To`).
-///
-/// To/Cc come from the cached `messages` row and are always available. The
-/// delivery headers come from `message_headers`, which is populated only where
-/// a raw header block has already passed through (gotcha #37) — about 15% of
-/// the live mailbox — so this deliberately does NOT fetch: a reply's default
-/// From must not wait on an IMAP round trip. When the block is absent the
-/// To/Cc legs answer on their own, which is the common case; a forwarder that
-/// rewrote `To` simply falls back to the primary.
+/// Addresses for send-as matching: `To`, `Cc`, then delivery headers. The headers come from
+/// `message_headers`
+/// only when already stored (gotcha #37); this deliberately does NOT fetch, so a reply's From never
+/// waits on IMAP.
 pub fn recipients_for_send_as_match(
     conn: &Connection,
     account_id: &str,
@@ -913,10 +889,8 @@ pub fn set_delivered_to_batch(
     Ok(())
 }
 
-/// `to_list` / `cc_list` hold `serde_json::to_string(&Vec<EmailAddress>)`.
-/// A row written before those columns existed, or by a path that stored a bare
-/// string, degrades to no addresses rather than an error — this feeds a
-/// default, never a correctness decision.
+/// Old or bare-string `to_list` / `cc_list` rows degrade to no addresses; this only feeds a
+/// default.
 fn addresses_from_json(json: &str) -> Vec<String> {
     let Ok(value) = serde_json::from_str::<serde_json::Value>(json) else {
         return Vec::new();
@@ -960,20 +934,17 @@ pub fn store_address_lists(
     cc_json: &str,
     bcc_json: &str,
 ) -> Result<(), AppError> {
-    // `bcc_json` only lives on `message_bodies` (there's no `messages.bcc_list`
-    // column — Bcc is never surfaced in list/search views, only carried back
-    // into compose on draft reopen). So no `messages` sync for it, unlike
-    // to_list/cc_list below.
+    // `bcc_json` lives only on `message_bodies` (Bcc is only carried back into compose), so there
+    // is no
+    // `messages` sync for it.
     conn.execute(
         "UPDATE message_bodies SET to_json = ?1, cc_json = ?2, bcc_json = ?3
          WHERE account_id = ?4 AND folder_name = ?5 AND uid = ?6",
         params![to_json, cc_json, bcc_json, account_id, folder_name, uid],
     )?;
-    // Keep messages.to_list / cc_list in sync with the body's address lists so
-    // recipient search, voice per-recipient queries, and group `to_list` rules
-    // see the data (BUG-02: these drifted NULL because only the one-shot v34
-    // migration ever populated them). Only fill when the column is empty (never
-    // clobber a richer envelope-derived value) and only from a non-empty source.
+    // Keep messages.to_list / cc_list in sync with the body, or recipient search, voice queries
+    // and `to_list` rules
+    // miss them. Only fill an empty column, and only from a non-empty source.
     conn.execute(
         "UPDATE messages SET to_list = ?1
          WHERE account_id = ?2 AND folder_name = ?3 AND uid = ?4
@@ -1737,10 +1708,9 @@ pub fn stitch_orphan_threads(
     reset_first: bool,
 ) -> Result<usize, AppError> {
     if reset_first {
-        // Safe to undo unconditionally: an orphan carries no threading headers,
-        // so this restores exactly what `compute_thread_root_id` would derive.
-        // Messages WITH headers are untouched — their root is a fact, not a
-        // guess, and was never ours to rewrite.
+        // Safe to undo unconditionally: orphans have no threading headers, so this restores what
+        // `compute_thread_root_id`
+        // would derive. Messages with headers are untouched.
         conn.execute(
             "UPDATE messages
                 SET thread_root_id = COALESCE(message_id, 'uid:' || folder_name || ':' || uid)
@@ -1879,10 +1849,9 @@ pub fn stitch_orphan_threads(
     Ok(rewrites.len())
 }
 
-/// Whole days between two stored timestamps, tolerant of the formats this
-/// column holds (ISO-8601 with offset from sync, SQLite's space format from
-/// local writes). Unparseable → `i64::MAX`, which fails the window check
-/// closed: a date we cannot read is not evidence that two messages are related.
+/// Whole days between two stored timestamps (either format). Unparseable gives `i64::MAX`, failing
+/// the window
+/// check closed.
 fn days_between(a: &str, b: &str) -> i64 {
     fn parse(s: &str) -> Option<chrono::NaiveDateTime> {
         chrono::DateTime::parse_from_rfc3339(s)
@@ -1941,9 +1910,7 @@ pub fn update_thread_root_ids(
     Ok(())
 }
 
-/// Return all UIDs that belong to the given thread within one (account, folder).
-/// Used to fan out per-thread actions (archive/delete/markRead) to every member
-/// in the displayed folder, while leaving members in other folders (Sent, etc.)
+/// Thread UIDs within one (account, folder), so per-thread actions leave copies in other folders
 /// untouched.
 pub fn get_thread_uids_in_folder(
     conn: &Connection,
@@ -2187,10 +2154,9 @@ mod recipient_integrity_tests {
 mod reclassify_row_tests {
     use super::*;
 
-    /// The thread-list queries reference `eligible` twice and join it to
-    /// `aggregates`; without MATERIALIZED, SQLite inlines both and the join
-    /// goes quadratic (129 s for All Inboxes, 2026-10-05). An empty test DB
-    /// cannot reproduce that plan, so the source is the only place to pin it.
+    /// Without MATERIALIZED SQLite inlines both and the join goes quadratic; an empty test DB can't
+    /// reproduce
+    /// that plan, so this pins the source.
     #[test]
     fn thread_list_ctes_stay_materialized() {
         for (name, src, lists) in [
@@ -2213,11 +2179,7 @@ mod reclassify_row_tests {
         }
     }
 
-    /// `mail_rules` conditions on the `to` field were evaluated against an
-    /// empty string on BOTH the sync and the reclassify path, so they could
-    /// never match even though the model and the UI offered the field. The
-    /// recipient list was available all along. This pins the reclassify half:
-    /// if `to_list` drops out of the SELECT again, `to` rules go quietly dead.
+    /// If `to_list` drops out of the reclassify SELECT, `mail_rules` on `to` silently never match.
     #[test]
     fn list_for_reclassify_carries_the_recipient_list() {
         let conn = Connection::open_in_memory().unwrap();
@@ -2286,10 +2248,9 @@ mod reclassify_row_tests {
     }
 }
 
-/// Reply-source lookup (gotcha #30) and the guarded body write-back
-/// (gotcha #14 / #26). These run against the FULL production schema so the
-/// v40 FTS triggers, the composite FK, and the real column set are all in
-/// play — the shapes that actually broke.
+/// Reply-source lookup (gotcha #30) and guarded body write-back (gotcha #14 / #26), run against the
+/// FULL
+/// production schema so FTS triggers and the composite FK are in play.
 #[cfg(test)]
 mod reply_lookup_tests {
     use super::*;
@@ -2332,12 +2293,9 @@ mod reply_lookup_tests {
         .unwrap();
     }
 
-    /// ⭐ THE REGRESSION TEST. `messages.message_id` holds two spellings —
-    /// 29k bracketed rows from the IMAP sync and 16 bare ones minted by
-    /// `draft_local` — and the old exact-match lookup silently returned None
-    /// on any mismatch, which the MCP then reported as "original body not
-    /// cached". Both spellings of the *input* must resolve both spellings of
-    /// the *stored* row.
+    /// `messages.message_id` holds bracketed and bare spellings (from `draft_local`); both input
+    /// spellings must resolve
+    /// both stored spellings, or the MCP reports "original body not cached".
     #[test]
     fn get_reply_source_matches_bare_and_bracketed_message_id() {
         let conn = schema_conn();
@@ -2574,10 +2532,8 @@ mod reply_lookup_tests {
         assert_eq!(body.plain_text.as_deref(), Some("good body"));
     }
 
-    /// Gotcha #26 invariant 1, mirroring
-    /// `insert_or_replace_body_yields_one_searchable_row`: the upsert must
-    /// leave exactly one searchable FTS row, on both the insert and the
-    /// conflict branch.
+    /// Gotcha #26 invariant 1: the upsert must leave exactly one searchable FTS row on both insert
+    /// and conflict.
     #[test]
     fn upsert_body_keeps_one_searchable_row() {
         use crate::db::search::{self, SearchFilters};
@@ -2950,10 +2906,9 @@ mod raw_header_tests {
         assert_eq!(rows, 1);
     }
 
-    /// The header row must NOT double as a body-cache record. `message_headers`
-    /// is a separate table precisely so a lazy header fetch cannot make sync's
-    /// prefetch (`get_cached_body_uids`) or `read_email` (`get_body`) believe the
-    /// body is cached — see `schema::migrate_v46_message_headers`.
+    /// A header row must NOT count as a body cache, or `get_cached_body_uids` and `get_body` would
+    /// think the body
+    /// is cached (see `schema::migrate_v46_message_headers`).
     #[test]
     fn storing_headers_does_not_look_like_a_cached_body() {
         let conn = seeded();
@@ -2986,14 +2941,9 @@ mod raw_header_tests {
     }
 }
 
-/// One card per MESSAGE, and an unsent draft is not a message.
-///
-/// Both halves of the same defect: `get_thread` matches account-wide, and a
-/// message routinely occupies several folders at once, so the raw rows showed
-/// each of your own replies twice (Sent + Gmail's `[Gmail]/All Mail` mirror)
-/// and showed an unsent draft as though it had gone out. The counting queries
-/// had the identical blind spot, which is what put a wrong number in the
-/// list row's badge.
+/// One card per MESSAGE, and an unsent draft is not a message: `get_thread` once showed replies
+/// twice (Sent +
+/// `[Gmail]/All Mail`) and drafts as sent, and the counts did too.
 #[cfg(test)]
 mod thread_membership_tests {
     use super::*;
@@ -3068,10 +3018,7 @@ mod thread_membership_tests {
         );
     }
 
-    /// The rank orders; it must never filter. On iCloud and Outlook — and on
-    /// Gmail for anything you archived out of the inbox — the archive folder
-    /// holds the ONLY copy, and dropping it would delete the message from its
-    /// own thread.
+    /// The rank orders and must never filter: the archive often holds the ONLY copy.
     #[test]
     fn an_archived_message_with_no_other_copy_is_never_dropped() {
         let conn = setup();
@@ -3088,10 +3035,9 @@ mod thread_membership_tests {
     #[test]
     fn messages_with_no_message_id_are_never_merged_with_each_other() {
         let conn = setup();
-        // Two NULLs and two blanks: PARTITION BY groups equal values, and it
-        // treats NULLs as equal to each other, so a key of bare `message_id`
-        // would collapse each pair into one card. Only one of each would not
-        // catch that — the pairs are the test.
+        // Two NULLs and two blanks: PARTITION BY treats NULLs as equal, so a bare `message_id` key
+        // would collapse each
+        // pair; only one of each would not catch that.
         seed(&conn, "INBOX", 1, None, "<root@x>", "2026-06-03T13:05:06Z", true);
         seed(&conn, "INBOX", 2, None, "<root@x>", "2026-06-04T13:05:06Z", true);
         seed(&conn, "INBOX", 3, Some(""), "<root@x>", "2026-06-05T13:05:06Z", true);
@@ -3103,10 +3049,9 @@ mod thread_membership_tests {
         assert_eq!(uids, vec![1, 2, 3, 4, 5], "id-less messages are still messages");
     }
 
-    /// Drafts rank below ordinary folders on purpose. A draft that was sent
-    /// and whose Drafts row has not been expunged yet shares its Message-ID
-    /// with the Sent copy — and the safe reading of that pair is "this went
-    /// out", not "this is still unsent".
+    /// Drafts rank below ordinary folders on purpose: a sent draft not yet expunged shares its
+    /// Message-ID with the
+    /// Sent copy, and must read as sent.
     #[test]
     fn a_stale_draft_of_an_already_sent_message_loses_to_the_sent_copy() {
         let conn = setup();
@@ -3117,10 +3062,8 @@ mod thread_membership_tests {
         assert_eq!(folders_of(&rows), vec!["[Gmail]/Sent Mail"]);
     }
 
-    /// A genuine unsent draft still belongs in the thread — it is the caller's
-    /// job to render it as a draft rather than as correspondence. Hiding it
-    /// here would make an unfinished reply invisible in the one place you
-    /// would look for it.
+    /// A real unsent draft stays in the thread, rendered as a draft; hiding it would make an
+    /// unfinished reply invisible.
     #[test]
     fn a_genuine_unsent_draft_stays_in_the_thread() {
         let conn = setup();
@@ -3131,10 +3074,9 @@ mod thread_membership_tests {
         assert_eq!(folders_of(&rows), vec!["INBOX", "[Gmail]/Drafts"]);
     }
 
-    /// The reported bug, bottom half: the badge counted the draft as a message
-    /// that had been sent. It must count what was exchanged — and report the
-    /// draft separately, because the reading pane gates thread loading on the
-    /// count and a plain exclusion would stop the draft card ever rendering.
+    /// The badge must not count drafts as sent; it reports the draft separately because the reading
+    /// pane gates thread
+    /// loading on the count.
     #[test]
     fn an_unsent_draft_is_reported_separately_from_the_messages_exchanged() {
         let conn = setup();
@@ -3193,10 +3135,8 @@ mod thread_membership_tests {
         assert_eq!(rows[0].thread_draft_count, 1);
     }
 
-    /// An account whose folder list has not synced yet has no `folders` rows
-    /// at all. `is_draft_sql` is an EXISTS, so everything reads as ordinary
-    /// mail and the thread behaves exactly as it did before this existed —
-    /// the failure direction that shows too much rather than hiding mail.
+    /// With no synced `folders` rows, everything reads as ordinary mail: fail by showing too much,
+    /// never hiding.
     #[test]
     fn an_unsynced_folder_list_leaves_every_message_ordinary() {
         let conn = setup();

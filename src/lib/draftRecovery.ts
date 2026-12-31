@@ -1,24 +1,9 @@
 /**
- * Put back the structure another mail client stripped from a CXMail draft.
- *
- * CXMail keeps the signature and the quoted history out of TipTap's hands by
- * marking them: `div.email-signature` and `blockquote.cx-quote` parse into
- * atomic nodes that store their HTML verbatim. Gmail's editor keeps neither
- * class, so a draft saved there comes back as a `<div dir="ltr">` body and a bare
- * `<blockquote>`. Opened as-is, TipTap (which has no table node) flattened the
- * signature table into paragraphs, the quote lost its protection, and the
- * signature step found no marker and appended a second signature after the
- * quote (T186).
- *
- * This runs on the HTML of a reopened draft, before TipTap parses it:
- *  - a trailing top-level quote becomes a `cx-quote` block again;
- *  - every table outside a protected block is wrapped in a `cx-html-block`, so
- *    it survives as a table (the signature step then recognises the one that
- *    is the signature — see `claimExistingSignature`).
- *
- * A draft that still carries CXMail's markers is returned untouched: that is
- * the CXMail-to-CXMail round trip, which already works, and gotcha #34's
- * behaviour for designed HTML without `layout` is deliberately not changed here.
+ * Restores structure another client (Gmail) stripped from a CXMail draft, which otherwise
+ * flattened the signature table and added a second signature (T186).
+ * Before TipTap parses: a trailing top-level quote becomes `cx-quote`, and unprotected tables are
+ * wrapped in `cx-html-block`.
+ * Drafts that still carry CXMail markers are untouched; gotcha #34 behaviour is unchanged.
  */
 import { splitTrailingQuote } from "@/lib/quoteToggle";
 
@@ -75,17 +60,10 @@ function normalizedText(el: { textContent: string | null }): string {
 }
 
 /**
- * Whether the editor's HTML already contains the account's signature, and if so
- * the HTML with that copy re-marked as the signature block.
- *
- * - A `cx-html-block` whose text IS the signature's text becomes the signature
- *   block again (its own markup kept, so nothing the user sees changes).
- * - Otherwise, if the signature's text appears anywhere — e.g. already
- *   flattened into paragraphs by an earlier broken save — it counts as present:
- *   appending would put a second signature in the draft.
- *
- * Returns `{ present: false }` when the signature is nowhere, so the caller
- * appends one as before.
+ * A `cx-html-block` whose text is the signature's becomes the signature block again, keeping its
+ * markup.
+ * Signature text found anywhere counts as present, so a second one isn't appended. Returns `{
+ * present: false }` if nowhere.
  */
 export function claimExistingSignature(
   editorHtml: string,
@@ -163,17 +141,11 @@ export function hasStyledHtmlBlock(html: string): boolean {
 }
 
 /**
- * The compose window's one-time signature step, as a pure function: the HTML
- * to load into the editor, or null to leave it alone.
- *
- * - already marked → null (a CXMail draft reopened in CXMail)
- * - a reopened draft carrying a pre-existing styled HTML block (`cx-html-block`
- *   in `rawHtml`, before foreign-draft table recovery) → null
- * - a reopened draft that still holds any known signature → re-mark it, or leave
- *   it (T186: appending here is what produced two signatures)
- * - a CXMail-authored draft saved without a signature (e.g. `signature: "none"`
- *   or removed in Compose) → null, so reopening never re-injects a signature
- * - otherwise append the signature, above the quoted history
+ * The one-time signature step: the HTML to load, or null to leave it.
+ * Null if already marked, if a reopened draft has a pre-existing `cx-html-block` in `rawHtml`, or
+ * if a CXMail draft was saved without a signature.
+ * A reopened draft still holding a signature is re-marked or left (T186); otherwise append above
+ * the quoted history.
  */
 export function placeSignature({
   currentHtml,

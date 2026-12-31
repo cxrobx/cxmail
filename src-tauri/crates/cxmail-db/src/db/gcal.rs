@@ -94,16 +94,13 @@ pub struct UnifiedCalendarEvent {
     pub start_tz: Option<String>,
     pub sync_state: Option<String>,
     pub pending_notify: bool,
-    /// Per-attendee delivery state, resolved by
-    /// `db::invite_notifications::derive`. Computed in Rust rather than in the
-    /// component so the four-state rule has exactly one implementation
-    /// (gotcha #36's one-matcher rule) — the UI renders this and decides nothing.
+    /// Per-attendee delivery state from `db::invite_notifications::derive`, computed in Rust so the
+    /// four-state rule
+    /// has one implementation (gotcha #36); the UI only renders it.
     pub attendee_delivery: Vec<crate::db::invite_notifications::AttendeeDelivery>,
-    /// Whether deleting this event would actually email anyone, per
-    /// `invite_notifications::cancellation_should_notify`. Carried on the event
-    /// so the confirmation gate can name real consequences without the frontend
-    /// re-deriving the rule — a dialog that says "this will email 4 guests" when
-    /// no mail is sent is its own kind of lie.
+    /// Whether deleting this event would email anyone
+    /// (`invite_notifications::cancellation_should_notify`), so the
+    /// confirmation dialog states real consequences without the frontend re-deriving the rule.
     pub cancellation_notifies: bool,
 }
 
@@ -388,14 +385,10 @@ pub fn get_event(conn: &Connection, id: i64) -> Result<Option<GcalEventRow>, App
     .map_err(AppError::Database)
 }
 
-/// Look up a mirror row by its **remote** address rather than its local id.
-///
-/// This is the key `zoom_meetings` is keyed on, and the reason is that
-/// `gcal_events.id` is AUTOINCREMENT and never reused: a sweep-then-repull
-/// (routine — an expired sync token forces a full re-sync) gives the same event a
-/// brand-new local id, so anything holding the old one is silently orphaned. The
-/// triple survives that, and is exactly what `upsert_remote_event`'s
-/// `ON CONFLICT` clause matches on.
+/// Look up by remote address, the key `zoom_meetings` uses: a full re-sync gives the same event a
+/// new local id,
+/// silently orphaning anything holding the old one. The triple matches `upsert_remote_event`'s `ON
+/// CONFLICT`.
 pub fn get_by_remote_id(
     conn: &Connection,
     account_id: &str,
@@ -492,12 +485,9 @@ pub fn set_pending_notify(conn: &Connection, id: i64, pending: bool) -> Result<(
     Ok(())
 }
 
-/// The recipient set an approval was granted for, and the event it belongs to.
-///
-/// Returned by [`approved_invite`] so the app can deliver an invitation the MCP
-/// only requested. `recipients` is the normalized (trimmed, lowercased, sorted)
-/// snapshot captured at request time — compare the live attendee list against it
-/// before notifying anyone.
+/// What an approval was granted for. `recipients` is the normalized, sorted snapshot from request
+/// time; compare
+/// the live attendee list against it before notifying anyone.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ApprovedInvite {
     pub event_id: i64,
@@ -527,12 +517,9 @@ pub fn request_invite_approval(
     Ok(())
 }
 
-/// Look up the event and approved recipient snapshot behind an approval id,
-/// but only once the decision is actually `approved`.
-///
-/// The approval id is the only thing the UI hands back, and resolving it here —
-/// rather than trusting an event id supplied by the frontend — keeps invariant
-/// #6 intact: a decision can only ever deliver the event it was raised for.
+/// Event and recipient snapshot for an approval id, only once `approved`. Resolve here rather than
+/// trusting a
+/// frontend event id, so a decision can only deliver the event it was raised for (invariant #6).
 pub fn approved_invite(
     conn: &Connection,
     approval_id: &str,
@@ -563,11 +550,9 @@ pub fn approved_invite(
     }))
 }
 
-/// Clear approvals left pending longer than `max_age_hours`.
-///
-/// Nothing auto-denies any more, so an approval the user never answers would
-/// otherwise sit `pending` forever and block [`request_invite_approval`] from
-/// ever raising another one for that event. Returns the number cleared.
+/// Clear approvals pending longer than `max_age_hours`; nothing auto-denies, so an unanswered one
+/// would block
+/// [`request_invite_approval`] for that event forever. Returns the number cleared.
 pub fn sweep_stale_invite_approvals(
     conn: &Connection,
     max_age_hours: i64,
@@ -1107,10 +1092,9 @@ mod tests {
         assert_eq!(approved_invite(&conn, "request-1").unwrap(), None);
     }
 
-    /// Nothing auto-denies any more, so the sweep is the only thing keeping an
-    /// unanswered approval from wedging the event permanently. The fixture must
-    /// share today's date but sit in the past — a naive 2020 timestamp would
-    /// also pass a broken lexicographic comparison (gotcha #23).
+    /// The sweep is the only thing that unwedges an unanswered approval. The fixture must be
+    /// today's date but in
+    /// the past: an old date would also pass a broken lexicographic comparison (gotcha #23).
     #[test]
     fn sweep_clears_only_stale_pending_approvals() {
         let conn = setup();

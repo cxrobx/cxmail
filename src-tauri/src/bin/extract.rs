@@ -1,24 +1,9 @@
-//! cxmail-extract: text out of one attachment, in a process that can't hurt
-//! anything.
-//!
-//! `email::document_text::extract` runs this for PDF and DOCX instead of
-//! parsing in-process, launched under `sandbox-exec` with a profile that
-//! denies the network, file writes, forking and reads of the user's home
-//! folder (see `document_text::SANDBOX_PROFILE`). The parser itself is
-//! memory-safe Rust (`pdf-extract` has no `unsafe`, `lopdf` forbids it), so
-//! this is not about the buffer-overrun bugs behind PDF CVEs in native
-//! renderers; it is about the failures Rust does not prevent. A crafted PDF can
-//! loop, or inflate a few megabytes of deflate into gigabytes. Here that costs
-//! this process and nothing else:
-//!
-//! * CPU: `RLIMIT_CPU` of 5 s, plus the parent's wall-clock kill.
-//! * Memory: a counting allocator refuses past 512 MB and the process aborts.
-//!   macOS does not reliably enforce `RLIMIT_AS`, so the cap lives here.
-//! * Input: at most `document_text::MAX_BYTES` on stdin; output capped.
-//!
-//! Protocol: `cxmail-extract <name> <mime>`, the bytes on stdin, UTF-8 text on
-//! stdout, exit 0. Exit 3 = no text. Anything else = failure. Never writes a
-//! file and reads nothing but stdin.
+//! `cxmail-extract` runs PDF/DOCX parsing under `sandbox-exec` (`document_text::SANDBOX_PROFILE`),
+//! guarding against loops and bombs.
+//! Limits: `RLIMIT_CPU` 5 s plus wall-clock kill; 512 MB via a counting allocator (macOS doesn't
+//! reliably enforce `RLIMIT_AS`); input `document_text::MAX_BYTES`.
+//! `cxmail-extract <name> <mime>`, bytes on stdin, text on stdout; exit 0 ok, 3 no text, else
+//! failure.
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::io::{Read, Write};

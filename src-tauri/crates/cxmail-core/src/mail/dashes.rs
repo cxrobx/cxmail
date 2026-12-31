@@ -103,11 +103,8 @@ const MAX_SAMPLES: usize = 3;
 /// Characters of context on each side of a replacement in a sample.
 const SAMPLE_RADIUS: usize = 44;
 
-/// Rewrite every banned dash in `input` to house style.
-///
-/// Idempotent: the output contains no banned dash, so a second pass is a no-op.
-/// Char-safe throughout — the scan walks `char`s and never slices by byte
-/// offset (gotcha #21b: a length check is not a boundary check).
+/// Rewrite banned dashes to house style. Idempotent and char-safe, never byte offsets (gotcha
+/// #21b).
 pub fn normalize_dashes(input: &str) -> DashFix {
     let chars: Vec<char> = input.chars().collect();
     let lower: Vec<char> = chars.iter().map(|c| c.to_ascii_lowercase()).collect();
@@ -390,12 +387,9 @@ const FILLER: &[&str] = &[
     "is", "are", "in", "for", "to", "rare", "rarely", "often", "sometimes",
 ];
 
-/// Remove claims that the author uses long dashes from one prose string.
-///
-/// Returns `None` — meaning "leave it exactly as it was" — whenever the result
-/// would be degenerate or the dash claim survives. A voice profile is LLM prose
-/// with no fixed grammar; declining is always safe, and a bad rewrite here
-/// would be silently fed into every future draft.
+/// Remove dash-use claims from prose. Returns `None` (leave as is) if degenerate or the claim
+/// survives;
+/// declining is safe, a bad rewrite feeds every future draft.
 pub fn scrub_dash_claims(s: &str) -> Option<String> {
     if !dash_word_re().is_match(s) {
         return None;
@@ -476,13 +470,9 @@ fn is_filler_only(seg: &str) -> bool {
     !words.is_empty() && words.iter().all(|w| FILLER.contains(&w.as_str()))
 }
 
-/// Apply `scrub_dash_claims` to every string in a stored voice-profile JSON
-/// object. Returns `None` when nothing changed.
-///
-/// Deliberately NOT applied to `voice_examples`: those are verbatim excerpts of
-/// mail the user actually sent. They are evidence, and rewriting the record of
-/// what someone wrote is a different thing from governing what gets written
-/// next.
+/// Scrub every string of a voice-profile JSON (`None` if unchanged). Deliberately NOT
+/// `voice_examples`,
+/// which are verbatim sent mail.
 pub fn scrub_profile_json(json: &str) -> Option<String> {
     let mut value: serde_json::Value = serde_json::from_str(json).ok()?;
     if !scrub_value(&mut value) {
@@ -706,10 +696,7 @@ mod tests {
     }
 
     // ── voice-profile prose ───────────────────────────────────────────────
-    //
-    // All four inputs below are the REAL stored strings from the live DB at
-    // the time this shipped: two account profiles and two recipient profiles,
-    // every one of them prescribing the punctuation the pinned rule bans.
+    // The four inputs are REAL stored profiles, each prescribing the banned punctuation.
 
     #[test]
     fn scrubs_the_live_troy_recipient_profile() {

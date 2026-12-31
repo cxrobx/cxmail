@@ -219,10 +219,9 @@ final class MailStore {
             let message = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
             if !message.isEmpty { body["prompt"] = message }
             let data = try await api.data("/api/claude-thread", body: body)
-            // The mini follows CXMail Settings → Open sessions in. T3 returns its
-            // universal link for the new thread (the T3 app claims that path);
-            // Herdr returns `rex://`, which opens Rex, where the new tab waits.
-            // For now T3 threads open in CX Code (the T3 fork); the official app is the fallback.
+            // The mini follows Settings' Open sessions in: T3 returns a universal link, Herdr
+            // returns `rex://`.
+            // T3 threads currently open in CX Code, with the official app as fallback.
             if let link = Self.sessionURL(from: data) {
                 if await openValidatedSessionURL(link) { return }
             }
@@ -259,11 +258,9 @@ final class MailStore {
         return url
     }
 
-    /// Agent Mode push and run links come from Remote's own database, which
-    /// the phone does not trust either: only an exact T3 thread link,
-    /// `https://app.t3.codes/threads/<environment>/<thread>` with safe IDs (the
-    /// pattern Remote's `t3_thread_url` builds with), and no `rex://`, query,
-    /// fragment, port, user or extra path. The URL is rebuilt from the two IDs.
+    /// Run links come from Remote's database, which the phone doesn't trust: only exact
+    /// `https://app.t3.codes/threads/<environment>/<thread>` with safe IDs (`t3_thread_url`),
+    /// nothing extra; rebuilt from the IDs.
     nonisolated static func agentSessionURL(_ text: String?) -> URL? {
         let prefix = "https://app.t3.codes/threads/"
         guard let text, text.hasPrefix(prefix) else { return nil }
@@ -315,10 +312,9 @@ final class MailStore {
         pendingDraftLink = id; draftLinkError = nil; draftLinkRequest += 1
     }
     private func showingLinkedDraft(_ id: String) -> Bool { review != nil && linkedDraftId == id }
-    /// A new draft link replaces whatever window is open. A composer is kept in
-    /// Drafts on this iPhone first, exactly as its "Keep on this iPhone" does, so no
-    /// writing is lost; chat keeps its conversation in ChatStore. Returns nil when
-    /// the composer couldn't be kept, which leaves it open.
+    /// A new draft link replaces the open window; a composer is kept in Drafts first so nothing is
+    /// lost.
+    /// Returns nil if that fails, leaving it open.
     private func closeWindowsForDraftLink() -> Bool? {
         var closed = false
         if let draft = composer {
@@ -667,10 +663,8 @@ final class MailStore {
         if let url = error as? URLError, url.code == .cancelled { return true }
         return false
     }
-    /// Reply or Proposed Reply from a notification's press-and-hold menu. Both
-    /// open the normal reply composer; Proposed Reply then asks the mini for an
-    /// in-voice draft and hands it to that composer, which the person edits and
-    /// reviews before anything is sent.
+    /// Reply or Proposed Reply from a notification menu; a proposed draft is edited and reviewed
+    /// before anything is sent.
     func replyFromNotification(_ ref: MessageRef, proposed: Bool) async {
         let message: MailMessage
         do { message = try await self.message(ref) } catch { self.error = friendly(error); return }

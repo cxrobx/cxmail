@@ -14,12 +14,9 @@ use crate::db::claude_repos::{RepoKey, RepoMapping, RepoScope};
 use crate::error::AppError;
 use crate::{AppState, LockExt};
 
-/// A mapping plus whether its directory is on this filesystem right now.
-///
-/// `exists` is computed per read rather than stored: a repo on an unmounted
-/// volume is still a correct mapping, and the answer changes without anybody
-/// editing the row. The settings panel shows it so a stale path is visible
-/// before a handoff silently falls back to the scratch directory.
+/// `exists` is computed per read, not stored, since unmounted volumes return; the panel shows stale
+/// paths before
+/// a silent scratch fallback.
 #[derive(Debug, Clone, Serialize)]
 pub struct ClaudeRepoView {
     pub scope: RepoScope,

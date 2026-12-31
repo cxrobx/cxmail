@@ -20,10 +20,7 @@ pub mod spellcheck_macos;
 pub mod tracker;
 pub mod vibrancy_macos;
 
-// `error`, `keychain`, `secrets` and `LockExt` now live in `cxmail-core`, which
-// every crate can depend on. Re-exported at their historical paths so the ~83
-// files that say `crate::error::AppError`, the three `bin/` targets that say
-// `cxmail_lib::error::AppError`, and both `examples/` keep resolving unedited.
+// These live in `cxmail-core`; re-exported at old paths so existing files keep resolving.
 pub use cxmail_core::{error, keychain, secrets, LockExt};
 pub use cxmail_db::db;
 pub use cxmail_email::email;
@@ -45,12 +42,8 @@ use tauri::menu::MenuBuilder;
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{Emitter, Listener, Manager};
 
-/// The Tauri half of [`cxmail_core::EventSink`].
-///
-/// `email::oauth2` and `email::gcal_invite` used to take an `AppHandle` purely
-/// to emit and to reach `state.db`. They now take a `cxmail_core::AppCtx`, and
-/// this is where one gets built — the only place in the tree that knows both
-/// that events go out over Tauri and where the connection lives.
+/// The Tauri half of [`cxmail_core::EventSink`]; the only place that knows both Tauri events and
+/// the connection.
 struct TauriEvents(tauri::AppHandle);
 
 impl cxmail_core::EventSink for TauriEvents {
@@ -81,10 +74,9 @@ pub struct AppState {
     /// IPC and the backend periodic safety-net sync check this to avoid
     /// racing each other. Use compare_exchange/swap for atomic claiming.
     pub sync_in_flight: AtomicBool,
-    /// When the last full `sync_all_inboxes` finished, from either caller. The
-    /// backend safety-net sync reads it so it only runs when the frontend's own
-    /// 5-minute sync has stopped — otherwise the two schedules drift apart and
-    /// every account is synced twice per 5 minutes (T257).
+    /// Last full `sync_all_inboxes`, so the backend safety-net runs only when the frontend's
+    /// 5-minute sync has stopped,
+    /// avoiding double syncs.
     pub last_sync_finished: Mutex<Option<std::time::Instant>>,
 }
 
@@ -129,10 +121,8 @@ pub fn run() {
                     if url.host_str() == Some("localhost") {
                         return true;
                     }
-                    // mailto: — handle in-app. Emit to the frontend funnel, which
-                    // parses it (RFC 6068) and opens a prefilled compose. We must
-                    // NOT shell out to `open` here: once CXMail is the default
-                    // mailto handler, that would bounce the URL right back to us.
+                    // Handle mailto: in-app. Never shell out to `open`: as default handler it
+                    // would bounce back to us.
                     if scheme == "mailto" {
                         let _ = webview.app_handle().emit("mailto-open", url.as_str());
                         return false;
@@ -452,13 +442,8 @@ pub fn run() {
         ])
         .setup(|app| {
             quickask::start(app.handle().clone());
-            // Install logging in BOTH debug and release builds. Production
-            // logs land in ~/Library/Logs/com.cxmail.app/. Without this, prod
-            // bugs are invisible — see Apr 2026 sync-stuck incident.
-            //
-            // Note: Builder::default() already includes Stdout + LogDir as
-            // default targets, so we use .targets() to REPLACE them and
-            // avoid double-writing every log line.
+            // Log in release too, or prod bugs are invisible. `.targets()` replaces the defaults
+            // to avoid double-writing.
             let targets: Vec<tauri_plugin_log::Target> = if cfg!(debug_assertions) {
                 vec![
                     tauri_plugin_log::Target::new(tauri_plugin_log::TargetKind::Stdout),
@@ -494,64 +479,38 @@ pub fn run() {
             db::schema::initialize(&conn)?;
             db::tracking::migrate_legacy_api_key(&conn)?;
 
-            // One-time migration of credentials from the legacy encrypted file
-            // store into the macOS Keychain. No-op unless this is the signed app
-            // bundle; idempotent. Leaves the file store intact so local unsigned
-            // tools (e.g. the cxmail-mcp binary) keep working. See keychain::mod.
+            // One-time, idempotent credential migration to Keychain, signed bundle only. The file
+            // store is kept for unsigned
+            // tools like cxmail-mcp.
             if let Err(e) = crate::keychain::migrate_file_store_to_keychain() {
                 log::warn!("credential store migration skipped: {e}");
             }
 
-            // One-time repair of Keychain ACLs so cxmail-helper / cxmail-mcp can
-            // read items the app minted, without an authorization prompt. Must
-            // run here: the signed app is the only process trusted on every
-            // item, so it is the only one that can read them prompt-free in
-            // order to rewrite them. Gated on a marker file; see gotcha #31.
+            // One-time Keychain ACL repair so helper and cxmail-mcp read without prompts; must run
+            // in the signed app (gotcha #31).
             if let Err(e) = crate::keychain::repair_keychain_acls() {
                 log::warn!("keychain ACL repair skipped: {e}");
             }
 
             log::info!("Database initialized at {:?}", db_path);
 
-            // Pin native chrome (NSMenu, <select> popups, sheets, scrollbars)
-            // so it matches the UI instead of the system setting. `.setup()` is
-            // the main thread, which AppKit requires.
-            //
-            // Dark is the *boot* default only, matching `tauri.conf.json`'s
-            // window `"theme": "Dark"` — the real choice lives in the
-            // frontend's localStorage, which Rust cannot read from here. The
-            // frontend calls `set_native_appearance` on mount to correct it.
-            // That leaves at most a frame of native mismatch on a light-theme
-            // launch, and only for chrome that is not on screen yet.
+            // Pin native chrome to the UI; `.setup()` is the main thread, as AppKit requires. Dark
+            // is only the boot default;
+            // the frontend corrects it with `set_native_appearance`.
             appearance_macos::set_appearance(Some(true));
             #[cfg(target_os = "macos")]
             dock_menu_macos::install(app.handle());
 
-            // Paint the window OPAQUE for launch, and let the frontend turn the
-            // glass on once it has something to show (`startGlass` in
-            // `uiStore.ts`, behind a double rAF in `main.tsx`).
-            //
-            // The window is `"transparent": true` in `tauri.conf.json`, so
-            // without this it boots as a clear pane: between window creation and
-            // React's first paint there is nothing in it, and what the user sees
-            // is bare wallpaper with three traffic lights floating on it. The old
-            // `NSVisualEffectView` hid that gap by filling it with a material; a
-            // CGS blur paints nothing of its own, so the launch state has to be
-            // opaque and the flip deferred (gotcha #59).
-            //
-            // Dark's `--bg-primary`, matching the `"theme": "Dark"` boot default
-            // and the appearance pin above. A light-theme launch is corrected by
-            // the same frontend call that enables the glass. `glass.test.ts`
-            // pins this triplet against `globals.css`.
+            // Boot OPAQUE and let the frontend enable glass after paint (`startGlass`), or bare
+            // wallpaper shows (gotcha #59).
+            // Colour is dark `--bg-primary`; `glass.test.ts` pins it against `globals.css`.
             #[cfg(target_os = "macos")]
             glass_macos::with_main(&app.handle().clone(), |window| {
                 glass_macos::set_launch_background(window, 28, 26, 23);
             });
 
-            // Reduce Transparency used to be free — `NSVisualEffectView` went
-            // opaque by itself. A raw CGS blur reads no such setting, so we now
-            // watch for it. Registered once; the observer lives as long as the
-            // process (see `glass_macos` for why its block is leaked).
+            // A raw CGS blur ignores Reduce Transparency, so watch for it (block leaked, see
+            // `glass_macos`).
             #[cfg(target_os = "macos")]
             glass_macos::install_accessibility_observer(&app.handle().clone());
 
@@ -584,11 +543,9 @@ pub fn run() {
                 manager: Mutex::new(plugin_manager),
             });
 
-            // FTS5 search integrity net. The index lives in the DB and is
-            // maintained by triggers (schema v40), so app/helper/MCP writes
-            // all index automatically. This only repairs drift in either
-            // direction (ghosts or missing rows) or outright corruption —
-            // and never panics (the old Tantivy init could brick launch).
+            // FTS5 integrity net for drift or corruption (triggers normally maintain it); it must
+            // never panic and brick
+            // launch.
             db::search::verify_or_rebuild(&conn);
 
             // Reclaim disk from the abandoned Tantivy index directories.
@@ -609,10 +566,9 @@ pub fn run() {
                 last_sync_finished: Mutex::new(None),
             });
 
-            // Calendar-invite approvals no longer expire on their own, so one
-            // the user never answered would wedge its event permanently:
-            // `request_invite_approval` refuses to raise a second request while
-            // a decision is still pending. Clear anything older than a day.
+            // Invite approvals don't expire, and a pending one blocks `request_invite_approval`
+            // for its event, so clear those
+            // older than a day.
             {
                 let state = app.state::<AppState>();
                 let conn = state.db.safe_lock();
@@ -707,10 +663,8 @@ pub fn run() {
                     // callback, so a Google round trip can't stall the UI.
                     let delivery_handle = approval_handle.clone();
                     let approval_id = id.to_string();
-                    // Built from the `state` already resolved above rather than
-                    // re-querying: the guard at the top of this closure has
-                    // proven it, and a second fallible lookup here would add an
-                    // unreachable branch that reads like a real failure path.
+                    // Use the `state` already proven above; a second lookup would add an
+                    // unreachable failure branch.
                     let ctx = cxmail_core::AppCtx::new(
                         std::sync::Arc::new(TauriEvents(delivery_handle.clone())),
                         state.db.clone(),
@@ -745,12 +699,9 @@ pub fn run() {
                 });
             }
 
-            // Initialize native macOS notification delegate for click-to-open.
-            // UNUserNotificationCenter can throw an NSException in unsigned
-            // dev builds (bundleProxyForCurrentProcess is nil), and the throw
-            // happens later during NSApplicationDidFinishLaunching — outside
-            // the scope of any catch around `init` — which hard-crashes the
-            // app. Skip it entirely in debug builds.
+            // Skip notifications in debug builds: unsigned apps can get an uncatchable NSException
+            // from
+            // UNUserNotificationCenter that hard-crashes.
             #[cfg(not(debug_assertions))]
             match objc2::exception::catch(std::panic::AssertUnwindSafe(|| {
                 notify_macos::init(app.handle());
@@ -843,11 +794,9 @@ pub fn run() {
             // Start IMAP IDLE watchers for real-time new mail notifications
             let idle_shutdown = idle::start_idle_watchers(app.handle().clone());
 
-            // ── MCP → app live bridge ──────────────────────────────────────
-            // The standalone `cxmail-mcp` process writes one JSON Envelope per
-            // connection to a Unix socket when it mutates a draft/email; we
-            // re-emit each as a "mcp-activity" frontend event so the app
-            // live-refreshes (no polling). See `mcp/bridge.rs`.
+            // MCP to app live bridge: `cxmail-mcp` writes a JSON Envelope to a Unix socket per
+            // mutation, re-emitted as
+            // "mcp-activity". See `mcp/bridge.rs`.
             {
                 let socket = mcp::bridge::socket_path();
                 // Clear any stale socket from a previous (crashed) run before binding.
@@ -976,13 +925,9 @@ pub fn run() {
                                                                 "Event": event.summary.unwrap_or_else(|| "Event".to_string()),
                                                                 "Starts": email::gcal_invite::format_event_start(&event.dtstart),
                                                                 "Attendees": attendees,
-                                                                // Zoom first: on a Zoom-backed event
-                                                                // `hangout_link` is NULL, so the old
-                                                                // hardcoded "Meet" row read "None"
-                                                                // while the user approved notifying
-                                                                // attendees about a Zoom call. The
-                                                                // join link is part of what is being
-                                                                // approved, so it has to be shown.
+                                                                // Zoom first: `hangout_link` is NULL there, and the
+                                                                // join link must be shown as part of what is
+                                                                // approved.
                                                                 "Conferencing": zoom_join_url
                                                                     .map(|url| format!("Zoom — {url}"))
                                                                     .or_else(|| event
@@ -998,12 +943,9 @@ pub fn run() {
                                                                 "Failed to show calendar approval: {error}"
                                                             );
                                                         }
-                                                        // The approval card renders inside the main
-                                                        // window, so a backgrounded CXMail showed it
-                                                        // to nobody. Bounce the dock icon until the
-                                                        // app is looked at — this is the one signal
-                                                        // that survives Focus modes and whatever the
-                                                        // user's notification style is set to.
+                                                        // Bounce the dock icon: a backgrounded app shows the
+                                                        // approval card to nobody, and this survives Focus
+                                                        // modes.
                                                         if let Some(window) =
                                                             conn_handle.get_webview_window("main")
                                                         {
@@ -1088,20 +1030,10 @@ pub fn run() {
                         }
                     }
 
-                    // 1b. AI triage pass.
-                    //
-                    // Returns immediately in `off`, which is the default and
-                    // is what every account ships as. In `shadow` it records
-                    // verdicts and changes nothing on screen; only `on` lets
-                    // them reach Needs You.
-                    //
-                    // Every fourth tick — two minutes — rather than every one:
-                    // five messages per pass at that cadence still clears a
-                    // few-hundred-message backlog inside an hour, and it keeps
-                    // the provider request rate looking like a trickle rather
-                    // than a burst. The pass takes the DB lock only to read a
-                    // batch and to write each verdict, never across the HTTP
-                    // await (gotcha #11).
+                    // AI triage pass: returns at once in `off` (default); `shadow` records only;
+                    // `on` feeds Needs You.
+                    // Every fourth tick to keep request rate a trickle. DB lock never held across
+                    // HTTP (gotcha #11).
                     if tick_count % 4 == 0 {
                         commands::intelligence::spawn_background_pass(app_handle.clone());
                         if let Err(e) = commands::triage::run_pass(&state).await {
@@ -1205,11 +1137,9 @@ pub fn run() {
                         }
                     });
 
-                    // Push local Calendar changes every 30-second tick and
-                    // pull Google state every fourth tick (two minutes).
-                    // The full pass pushes first, making the returning server
-                    // representation authoritative. Accounts without a
-                    // Calendar grant are skipped without touching mail tokens.
+                    // Push Calendar changes every 30-second tick, pull every fourth tick; push
+                    // first so Google's version is authoritative.
+                    // Accounts without a Calendar grant are skipped without touching mail tokens.
                     let calendar_handle = app_handle.clone();
                     let should_pull_calendar = tick_count % 4 == 0;
                     tauri::async_runtime::spawn(async move {
@@ -1239,12 +1169,9 @@ pub fn run() {
                         {
                             log::warn!("Zoom delete reaper failed: {error}");
                         }
-                        // Reconcile on the pull tick, and deliberately AFTER
-                        // `sync_all`: the reconciler's change detection compares
-                        // the mirror against what Zoom is believed to hold, so
-                        // running it against a just-refreshed mirror is what makes
-                        // a reschedule done in Google Calendar's own web UI — the
-                        // case no local command observes — reach Zoom at all.
+                        // Reconcile AFTER `sync_all`, so reschedules made in Google's web UI are
+                        // seen against a fresh mirror and reach
+                        // Zoom.
                         if should_pull_calendar {
                             if let Err(error) = email::zoom_sync::reconcile_all(&state.db).await {
                                 log::warn!("Zoom reconcile failed: {error}");
@@ -1252,13 +1179,9 @@ pub fn run() {
                         }
                     });
 
-                    // 3b. IMAP session ledger summary (gotcha #45)
-                    // Every 10 minutes (20 ticks × 30s). The per-failure line in
-                    // connect_for_account only fires when something has already
-                    // gone wrong, which cannot show the counters were flat
-                    // beforehand — and "flat" is the observation that acquits a
-                    // session leak. This samples on a fixed cadence so the trend
-                    // exists whether or not anything fails.
+                    // Sample the IMAP session ledger every 10 minutes (gotcha #45): flat counters
+                    // before a failure are what clear a
+                    // session leak.
                     if tick_count % 20 == 0 {
                         let rows = crate::email::imap::ledger_snapshot();
                         if !rows.is_empty() {
@@ -1296,10 +1219,8 @@ pub fn run() {
                             Err(e) => log::warn!("Body purge failed: {}", e),
                         }
                     }
-                    // Every 24 hours (2880 ticks × 30s): optimize, and VACUUM only
-                    // when at least 10% of the file is free pages. An unconditional
-                    // VACUUM rewrote the whole ~850 MB DB (~3 GB of SSD writes with
-                    // the WAL) to reclaim 4 MB (measured 2026-10-02).
+                    // Daily optimize; VACUUM only at 10% or more free pages, since a full one
+                    // rewrote ~850 MB to reclaim 4 MB.
                     if tick_count % 2880 == 0 {
                         let conn = state.db.safe_lock();
                         let pages: i64 = conn
@@ -1328,11 +1249,10 @@ pub fn run() {
                         }
                     }
 
-                    // 5. Backend safety-net sync
-                    // Every 5 minutes (10 ticks × 30s): kick off a full sync if
-                    // nothing else has. Spawned on a separate task so the rest
-                    // of this 30s tick (snooze, scheduled sends, follow-ups,
-                    // maintenance) isn't delayed by IMAP I/O.
+                    //    Backend safety-net sync: every 5 minutes (10 ticks × 30s), start a full
+                    // 5. sync if nothing else has.
+                    // It runs on a separate task so IMAP I/O doesn't delay the rest of this 30s
+                    // tick.
                     if tick_count % 10 == 0 {
                         let app_for_sync = app_handle.clone();
                         tauri::async_runtime::spawn(async move {

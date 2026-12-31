@@ -1,8 +1,5 @@
-//! File-based credential store.
-//!
-//! Stores credentials in an encrypted JSON file in the app data directory.
-//! Avoids macOS Keychain access prompts that occur with unsigned dev builds.
-//! For production (code-signed) builds, switch to the `macos` module (keyring crate).
+//! Encrypted-JSON credential store, avoiding Keychain prompts with unsigned dev builds; signed
+//! builds use `macos`.
 
 use crate::error::AppError;
 use crate::LockExt;
@@ -91,10 +88,9 @@ fn credential_path() -> PathBuf {
         .join("credentials.dat")
 }
 
-/// Bring `slot` up to date with the file. The app, its helper and `cxmail-mcp`
-/// all write it, and the MCP runs for days, so a copy read once goes stale: it
-/// would keep using a sign-in that was replaced since. A file that can't be read
-/// leaves `slot` as it was, still marked old, so the next call looks again.
+/// Re-read the file: app, helper and long-running `cxmail-mcp` all write it, so a cached sign-in
+/// goes stale.
+/// An unreadable file leaves `slot` marked old.
 fn refresh<'a>(
     slot: &'a mut Option<CredentialStore>,
     path: &Path,
@@ -187,12 +183,9 @@ pub fn all_credentials() -> Result<Vec<(String, String)>, AppError> {
     Ok(store.into_iter().flat_map(|s| &s.data).map(|(k, v)| (k.clone(), v.clone())).collect())
 }
 
-/// Read one credential straight from disk, failing on anything but absence.
-///
-/// [`get_credential`] serves a cache that treats an unreadable or corrupt
-/// file as empty, which is fine for mail tokens and wrong for a preference
-/// whose absence means "on". Here only a missing file or a missing key is
-/// `None`; a read or decode error is an error (round 5 H5).
+/// Read straight from disk: only a missing file or key is `None`; read or decode errors are errors
+/// (round 5 H5),
+/// since [`get_credential`]'s empty-on-corrupt is wrong for a preference whose absence means "on".
 pub fn get_credential_strict(account_key: &str) -> Result<Option<String>, AppError> {
     read_strict_at(&credential_path(), account_key)
 }

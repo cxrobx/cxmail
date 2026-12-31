@@ -291,10 +291,9 @@ def risk_verdict(report):
         return 'wait'
     model = report.get('model')
     if model in ('unrated', 'pending'):
-        # A model that could not answer makes the Rust report synthetic-HIGH
-        # (fail closed for a reader). The rules' own level is reported apart
-        # (`rules_level`): a genuine rule-based HIGH blocks; otherwise it is
-        # "not yet": wait and recheck (bounded by MAX_CHECKS), never a launch.
+        # A model that couldn't answer yields synthetic-HIGH, so use `rules_level`: real HIGH
+        # blocks,
+        # otherwise wait and recheck (MAX_CHECKS), never launch.
         if report.get('rules_level') == 'high':
             return 'block'
         return 'wait'
@@ -658,10 +657,10 @@ class AgentMode:
             ('msg_id', 'INTEGER'), ('fingerprint', 'TEXT'),
             # Non-secret T3 session id of the run's credential (audit only).
             ('t3_session_id', 'TEXT'),
-            # Dispatch journal: 'launching' / 'sending' before the call,
-            # 'launched' once its ids are saved, 'refused' on a definite
-            # refusal, 'unknown' when even the same-request-id retry could not
-            # tell (nothing is stopped then: no exact identity).
+            # Dispatch journal: 'launching'/'sending' before the call, 'launched' once ids are
+            # saved, 'refused' on definite
+            # refusal, 'unknown' when even the same-request-id retry can't tell (nothing is
+            # stopped).
             ('launch_state', 'TEXT'),
             # 1 until T3 confirms an interrupt of this run's exact T3 run.
             ('interrupt_pending', 'INTEGER NOT NULL DEFAULT 0'),
@@ -1368,10 +1367,9 @@ class AgentMode:
             if evidence is not None:
                 evidence['auth'] = policy
             if not sender_authenticated(policy, sender):
-                # A real verdict (failed, unknown for a provider that is not
-                # authenticated, a mismatch) blocks at once, so the ordinary
-                # push is not held. Only a helper that could not answer is
-                # transient: wait and recheck, bounded by MAX_CHECKS (M2).
+                # A real verdict (failed, unknown for unauthenticated provider, mismatch) blocks
+                # at once; only a helper
+                # that couldn't answer is transient (MAX_CHECKS, M2).
                 if not isinstance(policy, dict) or policy.get('unavailable') is True:
                     return 'wait', 'Sender authentication not available yet', sender
                 return 'block', 'Sender authentication did not pass', sender
@@ -1424,10 +1422,8 @@ class AgentMode:
                     self._release_claim(c, mkey, gate)
                     return None
                 if not self._trigger(c, m, cfg, row, mkey, own, None):
-                    # Possibly transient (a classification not available
-                    # yet): the claim stays pending and is rechecked, bounded
-                    # by MAX_CHECKS and CLAIM_MAX_AGE; its push hold is not
-                    # extended (M2).
+                    # Possibly transient: stays pending, rechecked within MAX_CHECKS and
+                    # CLAIM_MAX_AGE; push hold not extended (M2).
                     return None
                 if c.execute('SELECT 1 FROM runs WHERE message_key=?', (mkey,)).fetchone():
                     return None
@@ -1686,17 +1682,11 @@ class AgentMode:
                 if held:
                     return dict(base, status='held', thread_id=prev['t3_thread_id'],
                                 environment_id=prev['environment_id'], error=held)
-            # Immediately before dispatch: config, message identity, allowlist,
-            # every exclusion, and sender authentication and the risk gate
-            # again (H5, C2). The slow steps above (project, credential, MCP
-            # session, continuation checks) took time, and the body or its
-            # authentication may have changed since the first verification.
-            # The same full check runs before the retry of an uncertain
-            # dispatch (N6), and the retry is refused if the body or the
-            # authentication evidence differs from what the first attempt
-            # verified (round 5 H2). The fast checks (cancel, deadline,
-            # config, exclusions, exact message) run once more after the slow
-            # verification, immediately before each dispatch (round 5 H1).
+            # Re-run the full check immediately before dispatch, since body or authentication may
+            # have changed (H5, C2).
+            # The retry of an uncertain dispatch is refused if they differ from the first attempt
+            # (N6, round 5 H2).
+            # Fast checks run once more after it (round 5 H1).
             verified = {}
 
             def recheck():
@@ -1723,11 +1713,9 @@ class AgentMode:
                                  (state, run_id)).rowcount != 1:
                         raise _Cancelled()
                     if reuse:
-                        # A continuation consumes the binding in the same
-                        # transaction; only a validated `ready` outcome binds
-                        # the thread again (_finish). A timeout, crash,
-                        # cancel or restart therefore leaves no binding for
-                        # the next email to be queued behind (round 5 M-b).
+                        # A continuation consumes the binding in the same transaction; only
+                        # `ready` rebinds (_finish),
+                        # so timeouts, crashes or restarts leave none (round 5 M-b).
                         c.execute('DELETE FROM thread_sessions WHERE account_id=? AND thread_key=? '
                                   'AND t3_thread_id=?', (run['account_id'], run['thread_key'],
                                                          prev['t3_thread_id']))
@@ -1767,10 +1755,9 @@ class AgentMode:
                         c.execute("UPDATE runs SET launch_state='refused' WHERE id=?", (run_id,))
                     raise
                 if launch is None:
-                    # Unknown whether T3 started a thread. Nothing is stopped:
-                    # without the exact thread and run, an interrupt could hit
-                    # someone else's work. The run fails and the normal push
-                    # goes out; the person checks CX Code.
+                    # Unknown whether T3 started a thread: stop nothing, since an interrupt could
+                    # hit other work.
+                    # The run fails and the normal push goes out.
                     with self.connect() as c:
                         c.execute("UPDATE runs SET launch_state='unknown' WHERE id=?", (run_id,))
                     return dict(base, status='failed',
@@ -1992,11 +1979,9 @@ class AgentMode:
                            outcome.get('project'), outcome.get('session_url'), now, outcome['sender'],
                            outcome['project_id'], outcome.get('project'), self.read_config()['runtime_mode']))
             elif status in ('needs_input', 'failed', 'skipped') and outcome.get('thread_id'):
-                # A dispatched continuation that did not finish cleanly (it
-                # asked something, failed, or its outcome is unknown) leaves
-                # the session in a state no later follow-up may be queued
-                # behind: drop its binding (original finding 3). A follow-up
-                # held before dispatch (the session was busy) keeps it.
+                # A dispatched continuation that didn't finish cleanly drops its binding (finding
+                # 3);
+                # one held before dispatch keeps it.
                 c.execute('DELETE FROM thread_sessions WHERE account_id=? AND thread_key=? AND t3_thread_id=?',
                           (run['account_id'], run['thread_key'], outcome['thread_id']))
             updated = dict(c.execute('SELECT * FROM runs WHERE id=?', (run_id,)).fetchone())

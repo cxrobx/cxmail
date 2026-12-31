@@ -92,31 +92,18 @@ pub enum ZoomPlan {
     Forget,
 }
 
-/// The single place the Zoom `start_time` wire format is decided.
-///
-/// **Both the create path and the reconcile path must go through this.** They are
-/// compared as strings — that is the whole basis of change detection — so seeding
-/// the believed-remote state in a different spelling of the same instant produces
-/// a `Patch` for an event nobody touched.
-///
-/// This shipped wrong once, and the trap is worth naming: `to_rfc3339_opts(_,
-/// use_z = true)` emits `Z` only when the offset **already is** UTC. A
-/// `DateTime<FixedOffset>` at `-04:00` formats as `2026-08-11T15:00:00-04:00`,
-/// which is the same instant as `gcal_events.dtstart`'s
-/// `2026-08-11T19:00:00Z` and not the same bytes. `with_timezone(&Utc)` first is
-/// what makes the flag do anything. Pinned by
-/// `tests::a_freshly_created_link_needs_no_immediate_patch`.
+/// The single place the Zoom `start_time` format is decided. **Create and reconcile must both use
+/// it**, since they
+/// compare strings. `to_rfc3339_opts` emits `Z` only when already UTC, hence `with_timezone(&Utc)`
+/// first.
+/// Pinned by `tests::a_freshly_created_link_needs_no_immediate_patch`.
 pub fn wire_start_time<Tz: chrono::TimeZone>(instant: DateTime<Tz>) -> String {
     instant
         .with_timezone(&Utc)
         .to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
 }
 
-/// Derive what Zoom should hold from the mirror row.
-///
-/// Returns `None` for an all-day event: `dtstart` is then a bare `YYYY-MM-DD`
-/// with no instant to give Zoom, and an all-day Zoom meeting is a category error
-/// rather than something to approximate.
+/// What Zoom should hold, from the mirror row. `None` for all-day events, which have no instant.
 pub fn desired_from_event(event: &GcalEventRow) -> Option<Desired> {
     if event.is_all_day || event.dtstart.len() == 10 {
         return None;
@@ -148,11 +135,8 @@ fn patch_for(zoom: &ZoomMeetingRow, desired: &Desired) -> ZoomMeetingPatch {
     }
 }
 
-/// Decide what to do about one pair. Pure — the entire policy lives here, so all
-/// of it is testable without a network double.
-///
-/// `event` is `None` when the Google mirror row is absent, which is **not**
-/// evidence the event was deleted (see the positive-evidence rule above).
+/// Decide what to do, purely. A `None` `event` (missing mirror row) is **not** evidence of
+/// deletion.
 pub fn plan_for(
     event: Option<&GcalEventRow>,
     zoom: &ZoomMeetingRow,
@@ -217,11 +201,7 @@ fn plan_for_live_meeting(
     ZoomPlan::Patch { patch, desired }
 }
 
-/// Fold a push result back into the believed-remote state.
-///
-/// `Some(desired)` means record it. `None` means leave the row byte-for-byte as
-/// it was, so the next tick recomputes exactly the same patch — which is the
-/// whole retry mechanism.
+/// `None` on failure leaves the row untouched so the next tick retries the same patch.
 pub fn apply_outcome<'a>(desired: &'a Desired, pushed_ok: bool) -> Option<&'a Desired> {
     pushed_ok.then_some(desired)
 }
@@ -246,13 +226,9 @@ fn format_meeting_id(id: &str) -> String {
     }
 }
 
-/// The join block appended to an event's **description**.
-///
-/// Description, never `location` — verified against `src/lib/meetingLink.ts`,
-/// which scans `location → description → raw_ics` with a host-anchored
-/// `zoom.us/(j|my|w)/` regex. `location` is *rendered* as a raw-URL MapPin line
-/// (gotcha #21); `description` is scanned but not displayed, and is what lights
-/// CXMail's "Join meeting" button. So this needs no frontend change at all.
+/// Join block for the event **description**, never `location` (which renders as a raw URL, gotcha
+/// #21).
+/// `src/lib/meetingLink.ts` scans the description, lighting "Join meeting".
 pub fn zoom_block(join_url: &str, meeting_id: &str) -> String {
     format!(
         "{BLOCK_OPEN}\nJoin Zoom Meeting\n{join_url}\n\nMeeting ID: {}\n{BLOCK_CLOSE}",
@@ -303,19 +279,13 @@ pub fn upsert_zoom_block(description: Option<&str>, block: &str) -> String {
     }
 }
 
-/// True when replacing `existing` with `incoming` would silently destroy the
-/// join link. `update_calendar_event` sets `description` wholesale, so
-/// "reschedule and update the description" would otherwise wipe the block and
-/// report success.
+/// True when `incoming` would destroy the join link: `update_calendar_event` replaces `description`
+/// wholesale.
 pub fn zoom_block_would_be_dropped(existing: Option<&str>, incoming: &str) -> bool {
     has_zoom_block(existing) && !has_zoom_block(Some(incoming))
 }
 
-/// Refuse to attach Zoom to an event whose shape a single meeting cannot model.
-///
-/// Refused at the boundary rather than half-modelled: a partially-handled
-/// recurrence is worse than a clean "no", and an all-day Zoom meeting is a
-/// category error.
+/// Refuse Zoom on recurring or all-day events at the boundary rather than half-model them.
 pub fn validate_attachable(event: &GcalEventRow) -> Result<(), AppError> {
     if event.is_all_day || event.dtstart.len() == 10 {
         return Err(AppError::ZoomApi(
@@ -347,11 +317,9 @@ pub struct ZoomAttachment {
     pub description: String,
 }
 
-/// Create the Zoom meeting for an event about to be inserted into Google.
-///
-/// **Ordering: the record predates the object.** `begin_create` writes a durable
-/// `creating` row *before* Zoom is asked for anything, so a crash between the two
-/// leaves a visible row rather than a silent orphan.
+/// Create the meeting before the Google insert. `begin_create` writes a `creating` row first, so a
+/// crash is
+/// visible, not an orphan.
 #[allow(clippy::too_many_arguments)]
 pub async fn attach_to_new_event(
     db_conn: &Mutex<rusqlite::Connection>,
@@ -417,21 +385,11 @@ pub async fn attach_to_new_event(
     })
 }
 
-/// Compensate for a Google `events.insert` that failed *after* the Zoom meeting
-/// was created.
-///
-/// `insert_status` is the HTTP status the insert reported — `0` is the transport
-/// sentinel, meaning we never got an answer and therefore do not know whether
-/// Google created the event.
-///
-/// Three outcomes, and the asymmetry is deliberate:
-/// * a real status ⇒ the event definitely does not exist ⇒ delete the meeting;
-///   if *that* fails, keep the row as a tombstone for the reaper rather than
-///   dropping it;
-/// * transport sentinel ⇒ probe Google; a 404/410 means no event, so delete;
-/// * probe also failed ⇒ **leave everything alone.** Deleting a Zoom meeting
-///   that may be attached to a live event is worse than an orphan, and the
-///   orphan is visible in settings.
+/// Compensate for a failed Google insert. `insert_status` `0` means no answer.
+/// A real status deletes the meeting (keeping a tombstone if that fails); `0` probes Google and
+/// deletes on 404/410.
+/// If the probe fails, **leave everything alone**: deleting a possibly live meeting is worse than
+/// an orphan.
 pub async fn unwind_after_failed_insert(
     db_conn: &Mutex<rusqlite::Connection>,
     attachment: &ZoomAttachment,
@@ -518,11 +476,9 @@ pub async fn reconcile_event(
     execute_plan(db_conn, event.as_ref(), &link, plan, None).await
 }
 
-/// Reconcile every live link for one account.
-///
-/// `email` is `None` when the account row is gone. Verification then cannot run,
-/// so a row needing it climbs `attempts` and parks `unverified` — visible, and
-/// never guessed at.
+/// Reconcile an account's links. With no account row (`email` `None`), rows needing verification
+/// park
+/// `unverified`, never guessed.
 pub async fn reconcile_account(
     db_conn: &Mutex<rusqlite::Connection>,
     account_id: &str,
@@ -759,10 +715,8 @@ async fn execute_plan(
                     db::zoom::mark_delete_pending(&conn, link.id)
                 }
                 Ok(_) => {
-                    // The event is alive; only our cached mirror row is missing
-                    // (a full re-sync sweep does this routinely). The next pull
-                    // restores it. Deleting anything here is the exact mistake
-                    // the positive-evidence rule exists to prevent.
+                    // The event is alive; only the mirror row is missing (routine on full
+                    // re-sync). Delete nothing.
                     log::debug!(
                         "Zoom meeting {} kept: the Google event still exists, only the local \
                          mirror row is missing",
@@ -1012,17 +966,9 @@ mod tests {
         assert_eq!(plan_for(None, &row, now()), ZoomPlan::Forget);
     }
 
-    /// **The bug this file shipped with, caught live on the first real create.**
-    ///
-    /// The create path seeded `pushed_start` from a `DateTime<FixedOffset>` via
-    /// `to_rfc3339_opts(_, use_z = true)`, which emits `Z` only when the offset
-    /// already IS UTC — so a `-04:00` instant was stored as
-    /// `2026-08-11T15:00:00-04:00` while `gcal_events.dtstart` held
-    /// `2026-08-11T19:00:00Z`. Same instant, different bytes, and change
-    /// detection is a byte compare: the next tick patched an untouched event.
-    ///
-    /// Self-healing after one wasted PATCH, so nothing broke visibly — which is
-    /// exactly why it needs a test rather than an eyeball.
+    /// Regression: the create path stored an offset instant instead of `Z` form, so the byte
+    /// compare patched an
+    /// untouched event. It self-heals quietly, hence a test.
     #[test]
     fn a_freshly_created_link_needs_no_immediate_patch() {
         // What `event_datetime` hands the create path: a zoned local instant.

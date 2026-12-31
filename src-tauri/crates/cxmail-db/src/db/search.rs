@@ -1,7 +1,6 @@
-//! FTS5-backed full-text search — the single search engine shared by the
-//! Tauri UI commands and the standalone MCP binary. The `messages_fts` table
-//! is maintained transactionally by triggers (schema.rs v40), so this module
-//! only ever reads.
+//! FTS5 search shared by the Tauri UI and the MCP binary. Triggers (schema.rs v40) maintain
+//! `messages_fts`, so
+//! this module only reads.
 
 use crate::error::AppError;
 use regex::Regex;
@@ -85,15 +84,10 @@ pub struct SearchResult {
     pub score: f32,
 }
 
-/// Build a lenient, injection-proof FTS5 MATCH expression from raw user text.
-///
-/// - `"quoted phrases"` become FTS5 phrase queries (internal `"` doubled).
-/// - Every bare token is double-quoted, neutralizing `AND`, `OR`, `NEAR`,
-///   `:`, `(`, `*`, `^` and any other syntax.
-/// - A leading `-` negates a token/phrase (`a NOT b`); a `-` anywhere else is
-///   quoted literally. If ALL tokens are negated there is no left operand for
-///   FTS5's binary NOT, so negations are dropped and `None` is returned.
-/// - `prefix == true` appends `*` to the last positive token (as-you-type).
+/// Lenient, injection-proof FTS5 MATCH from user text: `"quoted phrases"` become phrases and bare
+/// tokens are quoted.
+/// A leading `-` negates; if ALL tokens are negated, return `None` (FTS5 NOT needs a left operand).
+/// `prefix == true` appends `*` to the last positive token.
 pub fn build_match_expr(input: &str, prefix: bool) -> Option<String> {
     let tokens = match_tokens(input);
     let positives: Vec<&(String, bool)> = tokens.iter().filter(|(_, neg)| !neg).collect();
@@ -156,10 +150,7 @@ fn match_tokens(input: &str) -> Vec<(String, bool)> {
                 i += 1;
             }
             let raw: String = chars[start..i].iter().collect();
-            // A bare "-" (negation with nothing behind it after quote-strip)
-            // or pure-punctuation tokens still get quoted — FTS5 treats a
-            // phrase with no tokens as a no-op term, which errors; filter
-            // tokens that contain no alphanumeric content at all.
+            // Skip tokens with no alphanumerics: FTS5 errors on a phrase with no tokens.
             if raw.chars().any(|c| c.is_alphanumeric()) {
                 tokens.push((raw, negated));
             }
@@ -169,17 +160,9 @@ fn match_tokens(input: &str) -> Vec<(String, bool)> {
     tokens
 }
 
-/// One AND-composed search over FTS5 + message metadata.
-///
-/// With keywords (or a filename filter): FTS MATCH joined to `messages`.
-/// Results are ALWAYS newest first. A BM25 score (subject 8, sender 4,
-/// recipients 2, body 1, attachment_names 3, plus a 0.02/day recency
-/// penalty; smaller is better) still rides along as `rank`, but it is
-/// data, never the sort key — a list that is not chronological reads as
-/// a bug, and the score was quietly interleaving Jul/Sep/Aug hits.
-///
-/// Without keywords: pure metadata query over `messages`, newest first.
-/// No keywords AND no filters returns [] (never the whole mailbox).
+/// Search over FTS5 and metadata. Results are ALWAYS newest first; the BM25 score rides along as
+/// `rank` but is
+/// never the sort key. No keywords AND no filters returns [] (never the whole mailbox).
 pub fn search(
     conn: &Connection,
     f: &SearchFilters,
@@ -407,11 +390,9 @@ pub(crate) fn metadata_predicates(
             }
             idx += ids.len();
         }
-        // Unscoped = "all accounts" = all VISIBLE accounts. This is the one
-        // place the hidden rule is `None`-only: `search` serves explicit
-        // contexts too (the search bar inside the hidden account, an MCP call
-        // naming it), and naming an account is the one way its mail is
-        // reachable by search. Explicit ids are honoured exactly.
+        // Unscoped means all VISIBLE accounts. Explicit ids are honoured exactly, so naming a
+        // hidden account is how its
+        // mail is searched.
         None => conditions.push(super::accounts::visible_in_aggregates_sql("m.account_id")),
     }
 
@@ -423,22 +404,13 @@ pub(crate) fn metadata_predicates(
     (conditions, params, idx)
 }
 
-/// Post-process a snippet for display. Marketing ESPs generate the text/plain
-/// part by crudely stripping their HTML, leaking preheader padding as literal
-/// entity text (`&#847;` = U+034F combining grapheme joiner, repeated hundreds
-/// of times) — the FTS path serves `plain_text` verbatim, so without this the
-/// snippet shows the raw entities. Decode entities, drop the invisible
-/// padding characters (also present pre-decoded in the metadata path's
-/// `m.snippet`), and collapse the whitespace runs they leave behind. The
-/// U+E000/U+E001 highlight markers are private-use, non-whitespace, and never
-/// produced by entity decoding of sane input, so they pass through intact.
+/// Clean snippets for display: ESPs leak preheader padding as entity text (`&#847;`), so decode,
+/// drop invisible
+/// characters and collapse whitespace. The U+E000/U+E001 highlight markers pass through.
 pub(crate) fn clean_snippet_display(raw: &str) -> String {
-    // FTS5's snippet() window ends at a TOKEN boundary, and the tokenizer
-    // sees `847` as the token inside `&#847;` — so the window can cut the
-    // trailing `;` off the last entity, leaving `&#847` that a strict
-    // decoder ignores. Decode numeric references with an optional
-    // terminator first (HTML5 parsers accept semicolonless numeric refs,
-    // so this matches what a browser would render).
+    // FTS5's snippet() can cut the trailing `;` off an entity, so decode numeric references with
+    // an optional
+    // terminator, as browsers do.
     static NUMERIC_REF: OnceLock<Regex> = OnceLock::new();
     let re = NUMERIC_REF.get_or_init(|| {
         Regex::new(r"&#(?:x([0-9a-fA-F]{1,6})|([0-9]{1,7}));?").unwrap()
@@ -470,10 +442,8 @@ pub(crate) fn clean_snippet_display(raw: &str) -> String {
     stripped.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// Rebuild `messages_fts` from scratch: clear it, then re-insert every message
-/// joined with its cached body and attachment filenames. Used by the v40
-/// migration and the startup integrity net. Plain rusqlite::Result so the
-/// migration runner can call it directly.
+/// Rebuild `messages_fts` from scratch, for the v40 migration and startup integrity net. Returns
+/// rusqlite::Result so the migration runner can call it.
 pub fn rebuild(conn: &Connection) -> rusqlite::Result<i64> {
     conn.execute("DELETE FROM messages_fts", [])?;
     let inserted = conn.execute(
@@ -692,19 +662,16 @@ mod tests {
     #[test]
     fn keyword_search_is_newest_first_even_when_an_older_hit_scores_higher() {
         let conn = test_conn();
-        // Dates are relative to now so the 0.02/day recency term stays tiny
-        // and BM25 alone decides the score: the OLDER rows match in the
-        // subject (weight 8, repeated), the newest only in the sender
-        // (weight 4). Score order would put uid 2 last — date wins, always.
+        // Recent relative dates keep the recency term tiny so BM25 decides score; score order
+        // would put uid 2 last, but
+        // date must win.
         let day = |n: i64| {
             (chrono::Utc::now() - chrono::Duration::days(n))
                 .format("%Y-%m-%dT%H:%M:%SZ")
                 .to_string()
         };
-        // Filler that does NOT match, so the term has IDF weight — in a
-        // corpus where every row matches, bm25 is flat and the test proves
-        // nothing (that is how the first version of this test passed
-        // against the old ORDER BY).
+        // Non-matching filler gives the term IDF weight; if every row matches, bm25 is flat and
+        // the test proves nothing.
         for i in 10..30u32 {
             insert_msg(&conn, i, "weekly digest", "Someone", "s@y.org", &day(5));
         }

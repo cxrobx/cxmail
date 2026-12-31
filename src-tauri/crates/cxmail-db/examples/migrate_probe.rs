@@ -1,9 +1,5 @@
-//! Run the migration chain against a copy of a real database.
-//!
-//! Six of the v-series migrations call helpers that now live in `cxmail-core`
-//! rather than beside them, so "it compiles" is not the same as "it still
-//! migrates". Point this at a `.backup` of the live DB, never the live DB.
-//!
+//! Run the migration chain against a `.backup` copy, never the live DB: compiling doesn't prove it
+//! still migrates.
 //!     cargo run -p cxmail-db --example migrate_probe -- /tmp/probe.db
 
 fn main() {

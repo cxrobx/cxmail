@@ -1,17 +1,10 @@
 import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
 
 /**
- * Drag the docked composer around the window by its header.
- *
- * Position is carried as `right`/`bottom` offsets, NOT as a transform. The
- * composer contains `fixed inset-0` layers (the attachment warning), and a
- * transform makes an element the containing block for its fixed descendants —
- * that overlay would shrink to the compose box instead of covering the window
- * (gotcha #37's `position: fixed` lesson). Offsets also keep the box anchored
- * at its bottom edge, so it grows upward when Cc/Bcc opens, as it does docked.
- *
- * Dragging happens in the PAGE, never through `data-tauri-drag-region`, which
- * moves the OS window instead (gotcha #51).
+ * Drag the docked composer by its header, using `right`/`bottom` offsets, NOT a transform: a
+ * transform would trap its `fixed inset-0` overlays (gotcha #37).
+ * Dragging stays in the page, never `data-tauri-drag-region`, which moves the OS window (gotcha
+ * #51).
  */
 
 export interface DockOffset {
@@ -66,21 +59,16 @@ export function useDockDrag(boxRef: RefObject<HTMLElement | null>, enabled: bool
       if ((e.target as HTMLElement).closest("button")) return;
       // Stops text selection, and keeps the caret in the editor while moving.
       e.preventDefault();
-      // Double-click docks it. Read off the second mousedown's click count, NOT
-      // a `dblclick` handler: the overlay below takes each click's mouseup, so
-      // the browser fires `dblclick` on the box (the common ancestor of the
-      // header and the overlay) and a header handler never hears it.
+      // Double-click docks it. Read the second mousedown's click count, NOT `dblclick`, which a
+      // header handler never hears because the overlay takes each mouseup.
       if (e.detail >= 2) {
         setOffset(null);
         return;
       }
       const start = { x: e.clientX, y: e.clientY, ...(offsetRef.current ?? DOCKED) };
       const { box } = measure();
-      // Raise the overlay NOW, not on the first move. Before it is up, a move
-      // that leaves the box lands on the reading pane's email iframe, which
-      // swallows every mousemove AND the mouseup — the box never moves and the
-      // drag never ends (seen in Chromium whenever the first step cleared the
-      // box's edge).
+      // Raise the overlay NOW, not on the first move: otherwise the email iframe swallows the
+      // mousemove and mouseup and the drag never ends.
       setDragging(true);
 
       const onMove = (ev: MouseEvent) => {
@@ -102,11 +90,8 @@ export function useDockDrag(boxRef: RefObject<HTMLElement | null>, enabled: bool
     [enabled, measure],
   );
 
-  // Stay on screen when the window shrinks or the box grows (Cc/Bcc,
-  // attachments) — both can push a moved box past an edge after the drag.
-  // `enabled` goes false while minimized, which unmounts the box; re-running on
-  // restore observes the NEW element and catches a resize that happened while
-  // it was down.
+  // Keep the box on screen when the window shrinks or the box grows. `enabled` is false while
+  // minimized (box unmounted); re-running on restore observes the new element.
   useEffect(() => {
     if (!enabled || !offset) return;
     const reclamp = () => {

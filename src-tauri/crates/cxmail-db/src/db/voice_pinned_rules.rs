@@ -201,13 +201,8 @@ pub fn count_for_scope(
     Ok(n as usize)
 }
 
-/// Every entry of one kind that applies when writing to `recipient_email` from
-/// this account: the account-wide ones first, then the ones for that address.
-///
-/// **Order is the precedence contract** — account rules are the standing policy,
-/// recipient rules are the specific override, and both the prompt block and the
-/// MCP payload present them in this order so "more specific wins" is legible to
-/// whoever reads them. Do not sort this by id or date.
+/// Entries of one kind for this recipient: account-wide first, then address-specific.
+/// **Order is the precedence contract** (more specific wins); do not sort by id or date.
 pub fn list_effective(
     conn: &Connection,
     account_id: &str,
@@ -299,11 +294,8 @@ mod tests {
         rules.iter().map(|r| r.rule.as_str()).collect()
     }
 
-    /// THE acceptance test for this feature: a forced profile rebuild must not
-    /// touch a pinned rule. `extract_recipient_profile(force=true)` makes an LLM
-    /// call and then performs exactly one write — the upsert below — so driving
-    /// the real `voice_profiles_recipient::upsert` is what actually proves the
-    /// storage split, where a mocked "rebuild" would prove nothing.
+    /// Acceptance test: a forced profile rebuild must not touch a pinned rule. It drives the real
+    /// `voice_profiles_recipient::upsert`, since a mocked rebuild would prove nothing.
     #[test]
     fn a_forced_profile_rebuild_leaves_pinned_rules_intact() {
         let conn = db();

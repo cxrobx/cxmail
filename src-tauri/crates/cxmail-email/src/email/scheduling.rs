@@ -1,10 +1,6 @@
-//! The one way a row gets into `scheduled_emails`.
-//!
-//! Shared by the compose window's Schedule Send (`commands::schedule::schedule_send`)
-//! and a person approving an agent's send proposal
-//! (`cxmail_mcp::send_proposals`). The app's 30-second loop then fires due rows
-//! through `db::scheduled::list_due` — no caller reimplements that comparison
-//! (`specs/scheduled-send-reliability.md`).
+//! The one way a row enters `scheduled_emails` (compose and approved proposals). The app fires due
+//! rows via
+//! `db::scheduled::list_due`; no caller reimplements that comparison.
 
 use crate::email::smtp;
 use cxmail_core::error::AppError;
@@ -132,10 +128,9 @@ pub fn schedule_outgoing(
     send_at: &str,
     source_draft: Option<&SourceDraft>,
 ) -> Result<ScheduleResult, AppError> {
-    // Resolve the From now, while the user is here to be told — the fire-time
-    // worker deliberately sends what was already approved rather than
-    // re-validating, so an alias deleted after scheduling cannot turn an
-    // approved send into a silent failure.
+    // Resolve From now, while the user can be told; the fire-time worker sends what was approved,
+    // so a later-deleted
+    // alias can't silently fail the send.
     let mut email = email;
     let account = db::accounts::get_by_id(conn, account_id)?
         .ok_or_else(|| AppError::NotFound("Account not found".to_string()))?;

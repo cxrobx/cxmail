@@ -1,10 +1,6 @@
-//! Moving and deleting stored messages on the server.
-//!
-//! A UID names an email only until its folder starts again (gotcha #75), and
-//! these run long after somebody looked at the list: the app waits out its
-//! Undo, an agent asks a person first. So an email is held on to by its stored
-//! row, whose id is never used again, and compared with the server right before
-//! anything happens to it.
+//! Server-side move and delete. A UID is only good until its folder restarts (gotcha #75) and
+//! actions run late, so
+//! hold the stored row id (never reused) and compare with the server right before acting.
 
 use crate::email::message_id::message_id_match_variants;
 use crate::email::{imap, sync};
@@ -91,15 +87,10 @@ struct Checked {
     others: Vec<u32>,
 }
 
-/// SELECT `folder` and compare the emails that were `asked` for with what is
-/// stored now and with the server. One that isn't stored any more either is in
-/// no list.
-///
-/// Whoever names a UID got it from what was stored here. So where nothing was, an
-/// email that is there now, here or on the server, is one nobody has seen.
-///
-/// An error when the server lacks one of them and doesn't have the mailbox
-/// stored here either: the row is then the only copy there is.
+/// SELECT `folder` and compare the `asked` emails with storage and server. An email there where
+/// nothing was stored
+/// is one nobody has seen. Errors if the server lacks one and the mailbox differs, as the row is
+/// the only copy.
 async fn check<S: imap::ImapIo>(
     session: &mut async_imap::Session<S>,
     db: &Mutex<Connection>,
@@ -139,14 +130,9 @@ pub(crate) fn forget(db: &Mutex<Connection>, folder: &str, row: i64) -> Result<(
 /// in the Trash by then, and a copy that is left is only one too many here.
 pub const COPIES_TIMEOUT: Duration = Duration::from_secs(20);
 
-/// Stored copies of the emails `ids` in the account's other folders, by folder.
-///
-/// Gmail has one email in INBOX or Sent, in All Mail and under every label, and
-/// a search stores what it finds in All Mail. Trashing it takes it out of all of
-/// them there, and no regular sync looks at those folders again.
-///
-/// Not in Drafts, whose rows go only through `draft_revisions` (gotcha #75), nor
-/// in the Trash, where the email is now, nor in an old folder, which no server has.
+/// Stored copies of `ids` in other folders (Gmail trashing removes all, and no sync revisits them).
+/// Excludes
+/// Drafts (only via `draft_revisions`, gotcha #75), Trash and old folders.
 pub fn copies(
     conn: &Connection,
     account_id: &str,
@@ -174,10 +160,9 @@ pub fn copies(
     Ok(found)
 }
 
-/// Drop the stored [`copies`] of emails that were just deleted from `folder`,
-/// each only when the server has nothing there any more in the same mailbox.
-/// Elsewhere than on Gmail a copy is an email of its own, is still there, and
-/// stays. Never an error: the delete went well whatever becomes of this.
+/// Drop stored [`copies`] after a delete, only when the server has nothing there in the same
+/// mailbox (non-Gmail
+/// copies are separate emails). Never an error, since the delete succeeded.
 async fn forget_copies<S: imap::ImapIo>(
     session: &mut async_imap::Session<S>,
     db: &Mutex<Connection>,

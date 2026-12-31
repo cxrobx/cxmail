@@ -1,24 +1,11 @@
-//! Shared Agent Mode configuration (`agent-mode.json`), used by both the
-//! Desktop Tauri app and the `cxmail-mcp` server so validation and on-disk
-//! format stay identical across Desktop, MCP, and CXMail Remote
-//! (`remote/agent_mode.py`). Both languages are pinned to the same cases in
-//! `specs/fixtures/agent-mode-validation.json`.
-//!
-//! Every writer goes through [`update_config`]:
-//!
-//! - **One lock.** `agent-mode.json.lock` is `flock`ed for the whole
-//!   read-modify-write. Python takes the same lock, so Desktop, MCP and Remote
-//!   never interleave.
-//! - **Revision check.** `revision` increases on every write. A caller that
-//!   edits a snapshot (Desktop Settings) passes the revision it read; a stale
-//!   snapshot is refused instead of restoring a sender the phone removed.
-//! - **Activation boundary.** `start_id` is the mailbox's `MAX(messages.id)`
-//!   recorded in the SAME atomic write that turns Agent Mode on, and cleared
-//!   when it is turned off. Mail that arrived before activation, or while it
-//!   was off, can never trigger a run, whichever app flipped the switch.
-//!   Callers cannot set it.
-//! - **Private, unique temp file.** Created `0600` with `create_new`, then
-//!   renamed over the config.
+//! Shared `agent-mode.json` config, matched with Python
+//! (`specs/fixtures/agent-mode-validation.json`).
+//! All writes go through [`update_config`], which holds an `flock` on `agent-mode.json.lock`, as
+//! Python does. A stale `revision` is refused.
+//! `start_id` is set in the same write that turns Agent Mode on and cleared when it is turned off,
+//! so mail that arrived
+//! before activation or while it was off never triggers a run. Callers cannot set it.
+//! The temp file is created `0600` with `create_new`, then renamed over the config.
 
 use std::collections::BTreeSet;
 use std::io::Write;
@@ -280,10 +267,8 @@ fn write_private_atomic(app_dir: &Path, cfg: &AgentModeConfig) -> Result<(), App
     result
 }
 
-/// The one write path. `expected_revision` (when given) must equal the file's
-/// current revision. `mailbox_max_id` is only called when this write turns
-/// Agent Mode on (or finds it on without a boundary), and a failure there
-/// aborts the write, so Agent Mode is never published enabled without one.
+/// The one write path. `expected_revision` must match. A failing `mailbox_max_id` aborts the write,
+/// so Agent Mode is never enabled without a boundary.
 pub fn update_config<M, F>(
     app_dir: &Path,
     expected_revision: Option<u64>,

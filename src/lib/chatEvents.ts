@@ -1,11 +1,6 @@
 /**
- * The chat panel's reducer: `chat-event`s in, transcript items out. Pure, so
- * the ordering rules below are pinned by `chatEvents.test.ts`.
- *
- * With `--include-partial-messages` the CLI streams a text block as
- * `text_delta`s and THEN sends the whole block as `assistant_text`. The
- * complete block is authoritative — it replaces what the deltas built, so a
- * dropped delta can never leave a garbled message on screen.
+ * Pure reducer of `chat-event`s, pinned by `chatEvents.test.ts`. The final `assistant_text` block
+ * is authoritative and replaces the streamed `text_delta`s.
  */
 import type { ChatDraftRef, ChatEvent, ChatItem, PermissionContext } from "@/types/chat";
 

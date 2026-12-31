@@ -32,10 +32,8 @@ const STATUS_BADGE: Record<string, { label: string; cls: string }> = {
 /** Settings → Integrations → Agent Mode: shared with CXMail Remote via
  *  `agent-mode.json`, plus a read-only view of recent background runs. */
 /**
- * The account scope after toggling one account (N8). `[]` means every
- * active account, so it is only ever chosen explicitly ("All active
- * accounts"): deselecting from "all" narrows to the others, and deselecting
- * the last selected account is refused (null), never widened to all.
+ * `[]` means every active account, so it is only chosen explicitly. Deselecting from "all" narrows
+ * to the others, and deselecting the last one is refused (null), never widened to all (N8).
  */
 export function nextAccountScope(current: string[], visible: string[], id: string): string[] | null {
   const effective = current.length === 0 ? visible : current;

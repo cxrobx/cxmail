@@ -1,22 +1,9 @@
 import type { Account, SendAsAddress } from "@/types/email";
 
 /**
- * Choosing the `From:` address for a compose window.
- *
- * CXMail used to have one From per account, so the picker was an account
- * picker and `buildOutgoingEmail` could read `fromAccount.email`. An account
- * can legitimately own more than one address (iCloud and Gmail both do), and
- * mail that arrived at an alias should be answered from that alias — so the
- * unit the composer selects is now an ADDRESS, and the account is whichever
- * one that address belongs to.
- *
- * The resolution lives here, pure, for the reason `draftRecovery` does: the
- * interesting rules are "an override that is no longer available must not
- * stick" and "the reply default must not fight the user", and both are far
- * easier to pin as functions than as a mounted composer. The *matching* half
- * — which of our addresses a message was sent to — is deliberately NOT here:
- * it runs in Rust (`db::identities::match_send_as`) so that the compose window
- * and the MCP cannot pick different addresses for the same reply (gotcha #36).
+ * The composer picks an ADDRESS, not an account, since an account can own aliases.
+ * Pure, so override and reply-default rules are testable. Matching which address received a
+ * message stays in Rust (`db::identities::match_send_as`) so compose and MCP agree (gotcha #36).
  */
 
 /** Lowercase + trim. Mirrors `db::identities::normalize_addr`. */
@@ -30,13 +17,8 @@ export function sameAddress(a: string | null | undefined, b: string | null | und
 }
 
 /**
- * The address list to show for an account when the backend has not answered
- * (or answered with nothing): the account's own address, alone.
- *
- * Not an error case — it is what every account looked like before aliases
- * existed, and it is what a composer that mounts before `list_send_as`
- * resolves has to render. Returning `[]` here instead would blank the From row
- * for a beat on every open.
+ * The account's own address alone, used until `list_send_as` answers. Returning `[]` would blank
+ * the From row on every open.
  */
 export function primaryOnly(account: Account): SendAsAddress[] {
   return [
@@ -52,13 +34,8 @@ export function primaryOnly(account: Account): SendAsAddress[] {
 }
 
 /**
- * Every address the picker offers, across every account, in account order with
- * each account's primary ahead of its own aliases.
- *
- * An account missing from `byAccount` contributes its primary rather than
- * disappearing: the send-as lists load asynchronously, and an account that
- * vanishes from the From menu for a beat is worse than one that shows only the
- * address it has always had.
+ * All picker addresses in account order, primary first. An account not yet in `byAccount`
+ * contributes its primary so it never vanishes.
  */
 export function fromOptions(
   accounts: Account[],
@@ -71,21 +48,10 @@ export function fromOptions(
 }
 
 /**
- * The From this composer is actually sending from.
- *
- * Precedence, and each rung is a decision:
- *  1. `overrideEmail` — the user picked it; nothing may override a person.
- *  2. `replyDefaultEmail` — the address the original was addressed to, as
- *     resolved in Rust. It applies only until the user picks, which is why it
- *     is a separate rung and not a seeded piece of state: seeding it would
- *     make a late-arriving reply default overwrite a choice already made.
- *  3. the account's primary.
- *
- * An override or reply default that is not in `options` is IGNORED, not
- * carried: switching the From account leaves the previous account's address
- * selected, and sending from an address the current account cannot send as is
- * refused by the backend — so it has to fall back here, visibly, before the
- * user hits send.
+ * Precedence: the user's `overrideEmail`, then `replyDefaultEmail` (separate, so a late one can't
+ * overwrite a choice), then the primary.
+ * Values not in `options` are IGNORED, since the current account can't send as them and the
+ * backend would refuse.
  */
 export function resolveFrom(
   options: SendAsAddress[],

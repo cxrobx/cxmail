@@ -89,10 +89,8 @@ function AddressRow({
 }
 
 /**
- * The To / Cc lines of a message header. Names only by default; hover a name
- * for its address, or click a name (or the chevron) to show every address
- * inline as selectable text. Callers key this on the message so the expanded
- * state does not leak into the next one.
+ * To / Cc lines: names by default, addresses on hover or click. Key on the message so expanded
+ * state doesn't leak to the next one.
  */
 export default function RecipientLines({ to, cc = [] }: { to: EmailAddress[]; cc?: EmailAddress[] }) {
   const [expanded, setExpanded] = useState(false);

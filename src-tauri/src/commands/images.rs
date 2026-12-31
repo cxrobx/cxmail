@@ -9,14 +9,9 @@ const MAX_DOWNLOAD_BYTES: usize = 25 * 1024 * 1024;
 const MAX_DECODED_ALLOC: u64 = 64 * 1024 * 1024;
 const FETCH_TIMEOUT: Duration = Duration::from_secs(15);
 
-/// Fetch raw image bytes from either a `data:image/...;base64,...` URL or an
-/// `https://` URL. Capped at MAX_DOWNLOAD_BYTES; https reads are streamed so
-/// an oversized payload aborts before fully buffering.
-///
-/// SSRF note: we refuse non-`https` schemes and refuse non-`image/*` content
-/// types, but we do NOT reject public hostnames that resolve to private IP
-/// ranges. The 25 MB / 15 s caps bound the worst case; full SSRF defense
-/// would require a custom resolver.
+/// Image bytes from a `data:` or `https://` URL, streamed and capped at MAX_DOWNLOAD_BYTES.
+/// SSRF: non-`https` schemes and non-image content types are refused, but public hostnames
+/// resolving to private IP ranges are NOT rejected.
 async fn fetch_image_bytes(src: &str) -> Result<Vec<u8>, AppError> {
     // data: URL branch
     if src.starts_with("data:image/") {

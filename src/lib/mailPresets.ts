@@ -1,14 +1,7 @@
 /**
- * Server presets for the generic IMAP provider — the TypeScript mirror of
- * `src-tauri/src/email/providers.rs::PRESETS`.
- *
- * ⚠️ These two tables are duplicated deliberately (same call as
- * `mailRuleValidation.ts` / gotcha #36: the UI validates in TS, the backend in
- * Rust) and **must be changed together**. The backend is authoritative — it
- * re-resolves the preset by id or domain and ignores anything the UI got
- * wrong — so drift shows up as a form that prefills the wrong host, not as a
- * wrong connection. A Rust test (`presets::ts_mirror_matches_the_rust_table`)
- * parses this file and fails if the two disagree.
+ * TS mirror of `src-tauri/src/email/providers.rs::PRESETS`; the two **must be changed together**
+ * (gotcha #36). The backend is authoritative.
+ * The Rust test `presets::ts_mirror_matches_the_rust_table` parses this file.
  */
 export interface MailPreset {
   id: string;

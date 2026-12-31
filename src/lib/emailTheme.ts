@@ -48,11 +48,8 @@ function colourReader() {
 }
 
 /**
- * Style an already-sanitized email for dark mode without changing its artwork.
- * Backgrounds belong to the sender: transparent descendants must use the
- * background of their ancestors, not blindly inherit the app's pale ink.
- * Only unreadable foregrounds change; light mode returns the original HTML.
- * This also works in the script-free hover preview's sandbox.
+ * Makes sanitized email readable in dark mode: sender backgrounds are kept and only unreadable
+ * foregrounds change; light mode returns the original. Works in the script-free preview sandbox.
  */
 export function prepareEmailHtml(html: string, isDark: boolean): string {
   if (!isDark) return html;

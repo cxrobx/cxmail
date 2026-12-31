@@ -30,10 +30,8 @@ interface MessageListItemProps {
   onDismissNudge?: (nudge: Nudge) => void;
 }
 
-// Module-level coalescing for the hover-tooltip body fetch. The list is
-// virtualized, so a single MessageListItem instance can receive many different
-// `message` props as the user scrolls. Caching by `bodyKey` keeps repeated
-// hovers of the same row off the IPC bus and short-circuits stale-prop renders.
+// Module-level cache by `bodyKey` for the hover tooltip: the virtualized list reuses instances,
+// and this spares repeat IPC calls and stale renders.
 const tooltipInFlight = new Map<string, Promise<MessageDetail | null>>();
 const tooltipResults = new Map<string, MessageDetail | null>();
 const TOOLTIP_RESULT_CAP = 100;
@@ -74,10 +72,8 @@ function detailToTooltipBody(detail: MessageDetail | null): TooltipBody {
   return { html, text };
 }
 
-// Build a self-contained HTML doc for the tooltip iframe. Mirrors EmailFrame
-// styling minus the height-reporting script + image-trust UI we don't need
-// for an ephemeral preview. ammonia has already stripped <script>; the iframe
-// is sandboxed with no allow flags as defense in depth.
+// Self-contained doc for the tooltip iframe. ammonia has stripped <script>; the sandbox has no
+// allow flags as defense in depth.
 function buildTooltipDoc(html: string, isDark: boolean): string {
   return `<!doctype html>
 <html>
@@ -159,10 +155,8 @@ export default function MessageListItem({ message, isSelected, isMultiSelected, 
   // not just the displayed representative.
   const isUnread = !message.is_read || message.thread_has_unread;
 
-  // bodyKey identifies the (account, folder, uid) that this row currently
-  // points at. Because the virtualized list reuses MessageListItem instances,
-  // `fullBody` must be scoped to this identity — a stale body from the row's
-  // previous occupant would render under the wrong header.
+  // The row's current (account, folder, uid). Rows are reused, so `fullBody` must be scoped to it
+  // or a stale body renders under the wrong header.
   const aid = accountId ?? message.account_id ?? null;
   const fld = message.folder_name ?? folder ?? "INBOX";
   const bodyKey = aid ? messageKey(aid, fld, message.uid) : null;
@@ -216,10 +210,8 @@ export default function MessageListItem({ message, isSelected, isMultiSelected, 
           // Cache hit with a usable body — done, no network.
           const body = detailToTooltipBody(detail);
           if (body.html || body.text) return detail;
-          // Cache miss: fetch the full body from IMAP. This also persists it,
-          // so later hovers (and opening the email) are instant. Guarded by the
-          // 500ms hover open-delay + single-flight (tooltipInFlight) so passive
-          // hovers don't storm the server.
+          // Cache miss: fetch from IMAP (also persists it). The 500ms hover delay and
+          // single-flight tooltipInFlight keep passive hovers from storming the server.
           return api.messages.fetchBody(aid!, fld, message.uid).catch(() => detail);
         })
         .catch((err) => {

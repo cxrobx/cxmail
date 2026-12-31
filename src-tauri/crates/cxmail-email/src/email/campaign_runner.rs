@@ -111,11 +111,10 @@ pub fn build_outgoing_email(claimed: &campaigns::ClaimedSend) -> smtp::OutgoingE
     }
 }
 
-/// Scan synced inbound mail in `cxmail.db` for stop rules:
-/// 1. Direct or threaded replies -> recipient `replied`
-/// 2. Unsubscribe replies ("unsubscribe" / "remove me") -> recipient `unsubscribed` + global suppression
-/// 3. DSN / bounces -> recipient `bounced`; hard bounce -> global suppression
-/// 4. Rate thresholds (>5% bounce after >=20 sends or 3 in a row; >3% unsub after >=20 sends) -> pause + notify
+/// Stop rules from synced inbound mail: a reply marks `replied`; "unsubscribe" / "remove me" marks
+/// `unsubscribed` and suppresses globally.
+/// Bounces mark `bounced` (hard bounce suppresses globally).
+/// Pause and notify on >5% bounce after >=20 sends or 3 in a row, or >3% unsub after >=20 sends.
 pub fn scan_stop_rules(conn: &Connection) -> Result<StopRuleScanResult, AppError> {
     let mut res = StopRuleScanResult::default();
 
@@ -976,10 +975,9 @@ mod tests {
         )
         .unwrap();
 
-        // Next tick at t0 + 100s (> 60s override delay):
-        // - Alice marked replied (NO step 2!)
-        // - Bob marked unsubscribed + globally suppressed (NO step 2!)
-        // - Cara receives threaded step 2 (In-Reply-To + References + Re: Hello Cara) and campaign completes!
+        // Next tick at t0 + 100s: Alice (replied) and Bob (unsubscribed, suppressed) get NO step
+        // 2; Cara gets a threaded
+        // step 2 and the campaign completes.
         let r4 = run_tick(&mut conn, &transport, t0 + Duration::seconds(100), offset)
             .await
             .unwrap();

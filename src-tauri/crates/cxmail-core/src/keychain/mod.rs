@@ -5,28 +5,15 @@ pub mod file_store;
 use crate::error::AppError;
 use std::collections::HashSet;
 
-// Credential-store backend is chosen by RUNTIME CAPABILITY, not by
-// `debug_assertions`. The macOS Keychain is only reliable for the distributed,
-// code-signed `.app` bundle (and its bundled, signed helper). Unsigned local
-// binaries — `cxmail-mcp`, `cxmail-helper` dev builds, `cargo`/`tauri dev` —
-// cannot access the Keychain without access-denied errors or auth prompts
-// (gotcha #6), so the file store is their primary. One code path serves both:
-// the signed app WRITES to the Keychain (file-store fallback covers the one-time
-// migration window); everything else writes the file store.
-//
-// READS are ordered per-process to avoid prompts on the hot path but still reach
-// everything: the app tries Keychain then file store, local tools try file store
-// then Keychain. That last fallback is not optional — without it an unbundled
-// binary cannot see any credential the installed app created, which is precisely
-// how `cxmail-mcp` ended up reporting "Calendar is not connected" for a calendar
-// the app had already synced. See `get_credential`.
+// Backend chosen by RUNTIME CAPABILITY, not `debug_assertions`: unsigned binaries can't use the
+// Keychain (gotcha #6).
+// The signed app writes to the Keychain, others to the file store.
+// Reads: app tries Keychain then file; tools try file then Keychain. That fallback is required to
+// see
+// app-created credentials. See `get_credential`.
 
-/// True when this process is the distributed, code-signed `.app` bundle (or its
-/// bundled helper) — i.e. running from inside `…/cxmail.app/Contents/…`. That is
-/// the only context where the macOS Keychain is dependable, so it decides which
-/// store is *primary*: true → Keychain, false → file store. It no longer means
-/// "never touch the Keychain" — reads fall back across the boundary in both
-/// directions so neither process is blind to the other's credentials.
+/// True inside `…/cxmail.app/Contents/…`: decides the *primary* store (true: Keychain). Reads still
+/// fall back both ways.
 fn use_keychain() -> bool {
     std::env::current_exe()
         .ok()
@@ -41,26 +28,9 @@ fn is_bundle_path(exe_path: &str) -> bool {
     exe_path.contains(".app/Contents/")
 }
 
-/// Retrieve a credential, trying both stores in whichever order avoids a prompt.
-///
-/// The signed app prefers the Keychain and falls back to the file store on miss
-/// or error (the one-time migration window, plus any transient Keychain failure).
-///
-/// Local tools read the **file store first** and only consult the Keychain for
-/// keys it does not have. That ordering is load-bearing in both directions:
-///
-/// * Reading the file store first means the credentials `cxmail-mcp` already
-///   uses every day (mail tokens, present in both stores since the migration)
-///   never touch the Keychain, so the common path stays prompt-free.
-/// * Falling through to the Keychain at all is what makes a credential written
-///   *only* by the installed app reachable from an unbundled binary. Calendar
-///   grants are the case that exposed this: the app stored them in the Keychain,
-///   the MCP read only the file store, and every calendar tool reported
-///   "Calendar is not connected" while the app synced perfectly.
-///
-/// An unsigned binary may get a Keychain ACL prompt on that fallback. That is
-/// acceptable for keys it would otherwise be unable to read at all, and a denial
-/// degrades to `None` rather than an error (gotcha #6).
+/// App: Keychain then file. Local tools: **file store first** (prompt-free), then Keychain for keys
+/// only the app
+/// wrote (calendar grants). A denial degrades to `None` (gotcha #6).
 pub fn get_credential(account_key: &str) -> Result<Option<String>, AppError> {
     if use_keychain() {
         match macos::get_credential(account_key) {
@@ -182,10 +152,9 @@ fn check_kept(value: &str, read: Result<Option<String>, AppError>) -> Result<(),
 
 static SIGN_IN_TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-/// Hold this while saving a sign-in's several items. Account sharing checks that
-/// the one it is replacing is still the dead one, and a person signing in at that
-/// moment must not slip between the check and the save. Never hold it across an
-/// await.
+/// Hold while saving a sign-in's items, so a sign-in can't slip between account sharing's check and
+/// save.
+/// Never hold across an await.
 pub fn sign_in_turn() -> std::sync::MutexGuard<'static, ()> {
     crate::LockExt::safe_lock(&SIGN_IN_TURN)
 }
@@ -195,10 +164,9 @@ pub fn is_installed_app() -> bool {
     use_keychain()
 }
 
-/// Store in the Keychain or fail. [`store_credential`] falls back to the file
-/// store, which is scrambled with a fixed key rather than encrypted. Good enough
-/// for a developer's own tokens, not for a sign-in that arrived from another Mac
-/// or the key that opens one (gotcha #74).
+/// Keychain or fail: the file store is only scrambled with a fixed key, not good enough for a
+/// sign-in from another
+/// Mac or the key that opens one (gotcha #74).
 pub fn store_in_keychain_only(account_key: &str, value: &str) -> Result<(), AppError> {
     if !use_keychain() {
         return Err(AppError::Keychain("only the installed app can store this".into()));
@@ -229,13 +197,9 @@ pub fn forget_file_copies(account_keys: &[String]) -> Result<(), AppError> {
     file_store::forget(account_keys)
 }
 
-/// Delete a credential from **both** stores, so a token can't linger in one and
-/// be resurrected by the other's fallback path in [`get_credential`].
-///
-/// Best-effort on the Keychain side for unbundled binaries: they may lack the
-/// ACL to delete a key the signed app created, and failing the whole call for
-/// that would leave the file store untouched too. A stale Keychain entry is
-/// logged rather than fatal.
+/// Delete from **both** stores so fallback can't resurrect it. Keychain failure on unbundled
+/// binaries is logged,
+/// not fatal.
 pub fn delete_credential(account_key: &str) -> Result<(), AppError> {
     let file_res = file_store::delete_credential(account_key);
     if use_keychain() {
@@ -247,11 +211,9 @@ pub fn delete_credential(account_key: &str) -> Result<(), AppError> {
     file_res
 }
 
-/// One-time migration: copy any credentials present in the file store but missing
-/// from the Keychain into the Keychain. Runs only in the signed app (a no-op
-/// elsewhere) and is idempotent, so it is safe to call on every launch. The file
-/// store is intentionally left intact so local unsigned tools (e.g. `cxmail-mcp`)
-/// keep reading it. Returns the number of credentials copied.
+/// One-time, idempotent copy of file-store credentials to the Keychain, signed app only. The file
+/// store is left
+/// intact for unsigned tools. Returns the count.
 pub fn migrate_file_store_to_keychain() -> Result<usize, AppError> {
     if !use_keychain() {
         return Ok(0);
@@ -288,24 +250,11 @@ fn acl_repair_marker_path() -> std::path::PathBuf {
         .join(ACL_REPAIR_MARKER)
 }
 
-/// One-time repair of existing Keychain items so every CXMail binary can read
-/// them without an authorization prompt (gotcha #31).
-///
-/// Runs **only in the signed app bundle**, which is the one process already
-/// named in every item's ACL — so it reads each secret prompt-free, something
-/// no shell script can do (`/usr/bin/security` is untrusted on nearly all of
-/// them, so `find-generic-password -w` would fire one GUI dialog per item).
-///
-/// Delete-then-recreate is not a stylistic choice: the trusted-application list
-/// can only be set through `SecKeychainItemCreateFromContent`'s `initialAccess`.
-/// `SecKeychainItemSetAccess` needs the `change_acl` authorization, whose
-/// trusted list is empty on every item we hold, so it always prompts for the
-/// login password.
-///
-/// The delete→recreate window is the only point where a credential could go
-/// missing. The value is held in memory across it and written back with the old
-/// restrictive ACL if the recreate fails, so a failure costs prompts, not a
-/// re-authentication.
+/// One-time ACL repair of existing items (gotcha #31), only in the signed app, which reads
+/// prompt-free.
+/// Delete-then-recreate is the only prompt-free way to set the trusted list. The value is held in
+/// memory and
+/// written back with the old ACL if recreate fails.
 pub fn repair_keychain_acls() -> Result<usize, AppError> {
     if !use_keychain() {
         return Ok(0);
@@ -395,10 +344,7 @@ pub fn repair_keychain_acls() -> Result<usize, AppError> {
     Ok(repaired)
 }
 
-/// Pure decision helper: given every file-store credential and the set of keys
-/// already present in the Keychain, return the `(key, value)` pairs that still
-/// need copying. Extracted so migration logic is unit-testable without touching
-/// the real Keychain or the real `credentials.dat`.
+/// Pure: which file-store pairs are missing from the Keychain, testable without real stores.
 fn plan_migration(
     file_creds: &[(String, String)],
     keychain_has: &HashSet<String>,

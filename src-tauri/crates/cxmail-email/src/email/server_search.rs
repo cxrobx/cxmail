@@ -1,9 +1,6 @@
-//! Server-side search query builders. Local sync only covers INBOX (recent)
-//! + Drafts + browsed folders; these translate `SearchFilters` into
-//! provider-native IMAP SEARCH queries so a search can fall back to the whole
-//! server mailbox (Gmail: `X-GM-RAW` over `[Gmail]/All Mail` — literally
-//! Gmail's own engine; iCloud/Outlook: standard RFC 3501 SEARCH keys).
-//! Pure string builders — no network — so they unit-test directly.
+//! Translate `SearchFilters` into server IMAP SEARCH so search can cover the whole mailbox, not
+//! just synced mail
+//! (Gmail `X-GM-RAW` over All Mail; others RFC 3501). Pure string builders.
 
 use crate::db::search::SearchFilters;
 use chrono::NaiveDate;
@@ -13,10 +10,9 @@ fn imap_quote(value: &str) -> String {
     format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
-/// SEARCH for one exact Message-ID, or None for an id that has no safe spelling
-/// in a quoted string (a sender chose it). Any provider: Gmail answers the
-/// standard `HEADER` key too. The brackets matter, since the match is a
-/// substring one: without them `a@x` also finds `ba@x`.
+/// SEARCH one exact Message-ID, or None if it can't be safely quoted (the sender chose it). Keep
+/// the brackets:
+/// matching is by substring, so `a@x` would find `ba@x`.
 pub fn message_id_query(message_id: &str) -> Option<String> {
     let id = cxmail_core::mail::message_id::normalize_message_id(message_id)?;
     let safe = id.len() <= 998 && id.bytes().all(|b| (0x21..0x7f).contains(&b) && !matches!(b, b'"' | b'\\'));

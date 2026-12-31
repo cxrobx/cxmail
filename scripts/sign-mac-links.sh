@@ -1,16 +1,9 @@
 #!/bin/bash
-# Let macOS open https draft and campaign links in CXMail without a browser.
-#
+# Let macOS open https draft and campaign links in CXMail.
 #   scripts/sign-mac-links.sh <CXMail.app> <link host> <Developer ID provisioning profile>
-#
-# Run on a finished, signed build, before installing it. Universal links need an
-# Associated Domains entitlement, which macOS only honours with a matching
-# profile inside the app: a mismatch stops the app from launching at all. Both
-# belong to one team and host, so they stay out of tauri.conf.json, where they
-# would break every other build of this repository.
-#
-# Only the app itself is signed again. The bundled command-line programs keep
-# their own signatures: a restricted entitlement on them would get them killed.
+# Run on a finished signed build. A profile mismatch stops launch, so the entitlement stays out of
+# tauri.conf.json.
+# Re-sign only the app: the entitlement would get bundled command-line programs killed.
 set -euo pipefail
 
 app=${1:?app bundle} host=${2:?link host} profile=${3:?provisioning profile}

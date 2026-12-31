@@ -1,11 +1,8 @@
-//! Campaigns live on one Mac: the one whose database holds them and whose
-//! runner sends them. This lets CXMail on another Mac show and approve those
-//! campaigns through CXMail Remote on the Mac that runs them.
-//!
-//! Set by `campaign-host.json` in the app data folder (written by
-//! `scripts/configure-campaign-host.py`), because the answer differs per Mac
-//! while the build doesn't. No file means campaigns are local, as they always
-//! were. Remote does the checking: login, fingerprints and every approval rule.
+//! Campaigns live on the one Mac that sends them; this lets another Mac show and approve them
+//! through CXMail
+//! Remote, which does the checking. Set by `campaign-host.json`
+//! (`scripts/configure-campaign-host.py`); no file
+//! means local.
 
 use crate::error::AppError;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};

@@ -127,10 +127,8 @@ function extractSignatureHtml(html: string): string {
   }
 }
 
-/// Convert plain text from the AI to HTML paragraphs that render with proper
-/// spacing in TipTap and recipient inboxes. Mirrors `body_to_html` in
-/// `src-tauri/src/mcp/server.rs` — see gotcha #13 for why a single `<p>` with
-/// `<br>` between paragraphs collapses spacing.
+/// AI plain text to HTML paragraphs. Mirrors `body_to_html` in `src-tauri/src/mcp/server.rs`; a
+/// single `<p>` with `<br>` collapses spacing (gotcha #13).
 export function plainToHtmlParagraphs(plain: string): string {
   const paragraphs = plain.replace(/\r\n/g, "\n").split(/\n{2,}/);
   return paragraphs

@@ -35,11 +35,9 @@ pub struct T3Handoff {
     pub host: Option<String>,
 }
 
-/// Resolves the `t3` that matches the running T3 server, then starts a thread
-/// and prints the environment id. Same lookup as `server.py::t3_cli`: the boot
-/// service can run a different version from `~/.t3/bin/t3`, and a mismatched
-/// CLI refuses with `ServerOwnsDatabaseError`. `$1` title, `$2` project
-/// (`~/…` is expanded on the host, empty means the home folder), prompt on stdin.
+/// Use the `t3` matching the running server (as `server.py::t3_cli`), or it refuses with
+/// `ServerOwnsDatabaseError`. `$1` title, `$2` project (`~/…` expanded on the host, empty is home),
+/// prompt on stdin.
 const START_SCRIPT: &str = r#"home=${T3CODE_HOME:-$HOME/.t3}
 v=$(sed -n 's/.*"activeVersion"[[:space:]]*:[[:space:]]*"\([0-9A-Za-z.+-]*\)".*/\1/p' "$home/runtime/service-state.json" 2>/dev/null | head -n 1)
 bin="$home/runtime/versions/$v/t3"

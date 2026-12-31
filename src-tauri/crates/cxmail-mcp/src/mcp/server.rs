@@ -1023,11 +1023,9 @@ fn resolve_draft_from(
         }
     }
 
-    // The revision being replaced already had a From, and an edit that does
-    // not mention one is not a request to change it. Silently ignored when it
-    // is no longer a configured send-as (the user removed the alias between
-    // saves) — that is a fall back to the primary, not a refusal, because the
-    // caller asked for nothing.
+    // Keep the replaced revision's From unless one is given. If no longer a configured send-as,
+    // silently fall back
+    // to the primary, since the caller asked for nothing.
     if let Some(current) = current.map(str::trim).filter(|c| !c.is_empty()) {
         if let Ok(hit) = db::identities::resolve_send_as(&addresses, Some(current)) {
             return Ok(hit);
@@ -1889,23 +1887,9 @@ fn validate_group_rules(
     Ok(out)
 }
 
-// ─── Mail-rule validation ─────────────────────────────────────────────
-//
-// The stored `MailRule` struct is wider than the engine that runs it, in two
-// ways that would produce a silently-dead rule if passed straight through:
-//
-//   1. `move` / `delete` actions are accepted by the struct but deliberately
-//      never executed — see the comment in
-//      `commands/messages.rs::classify_headers`. They are IMAP side-effects
-//      that don't belong on the hot sync path. The RulesManager UI sidesteps
-//      this by only offering the three safe actions; we reject explicitly.
-//   2. A `body` condition can never match: rules are evaluated against
-//      headers, and `evaluate()` is handed an empty body on both the sync and
-//      the reclassify path. (`to` used to share this problem; it is now
-//      really passed, so `to` conditions do fire.)
-//
-// Both are rejected at the boundary rather than documented-and-accepted, so an
-// agent cannot create a rule that looks saved and does nothing.
+// Reject rules that would be silently dead: `move` / `delete` actions never execute (IMAP side
+// effects), and
+// `body` conditions never match since rules see headers only.
 
 const RULE_FIELDS: &[&str] = &["from", "to", "subject"];
 const RULE_OPERATORS: &[&str] = &["contains", "equals", "starts_with", "ends_with"];
@@ -3060,12 +3044,9 @@ fn layout_advisory(layout: Option<&str>, body: &str) -> &'static str {
              structure in compose (text edits only, no restructuring). Omit `layout` unless the \
              email is genuinely designed."
         }
-        // Bare text beside a block inside one table cell. `render_styled` has
-        // already wrapped it (`email::loose_text`), so the draft is fine — but
-        // the author wrote a styled element for one line and loose text for the
-        // next, and only the element carries their `font-size`/`color`/`margin`.
-        // The wrapped run inherits the cell's typography instead. Silent for a
-        // cell that is nothing but text: there is no competing style there.
+        // `email::loose_text` wrapped bare text beside a block, but it inherits the cell's style,
+        // not the sibling's.
+        // Silent for text-only cells.
         Some("rich") | Some("card") if loose_text::has_mixed_cell_content(body) => {
             " ⚠ a table cell mixed a styled element with bare text — the bare run was wrapped in \
              <p style=\"margin:0\"> so it can't pick up default paragraph margins, and it inherits \
@@ -3113,10 +3094,8 @@ fn validate_pinned_rule(
         }
     };
 
-    // A scope that disagrees with the address is always a mistake, and the two
-    // mistakes fail in opposite directions: an account rule with an address
-    // silently applies to *everyone*, a recipient rule without one applies to
-    // no one.
+    // An account rule with an address would apply to everyone; a recipient rule without one
+    // applies to no one.
     let recipient = match (scope, recipient) {
         (Scope::Recipient, Some(r)) => r,
         (Scope::Recipient, None) => {
@@ -3676,10 +3655,7 @@ impl CxMailMcp {
         let (voice_ctx, reply_context) = {
             let conn = self.open_db()?;
             let recipient = to.first().map(String::as_str).unwrap_or("");
-            // The SAME assembler the in-app AI drafting uses (one matcher,
-            // #36): pinned rules ride first inside it, so on this path they
-            // finally sit BEFORE the write instead of in the advisory after
-            // it (#47).
+            // Same assembler as in-app drafting (#36), so pinned rules sit BEFORE the write (#47).
             let voice_ctx =
                 crate::email::ai::build_voice_ctx_for_recipient(&conn, account_id, recipient);
             let reply_context = match (reply_to_folder, reply_to_uid) {
@@ -3935,14 +3911,9 @@ impl CxMailMcp {
 
         let pattern = format!("%{}%", query);
 
-        // Build the WHERE clause dynamically. The LIKE group is always present;
-        // account_ids / since / until are appended as needed.
-        //
-        // Short queries (<= 4 chars) match only header/snippet fields and skip
-        // the full body text: otherwise a short token like "Northwind" matches
-        // invisible substrings inside tracking URLs in `plain_text`, surfacing
-        // dozens of unrelated promo emails (BUG-04 precision). The snippet (the
-        // human-visible preview) is still matched.
+        // Short queries (<= 4 chars) skip full body text, or tokens match inside tracking URLs and
+        // surface unrelated
+        // promos. Snippets still match.
         let like_group = if query.chars().count() <= 4 {
             "(m.subject LIKE ?1 OR m.from_email LIKE ?1 OR m.from_name LIKE ?1 \
               OR m.to_list LIKE ?1 OR m.cc_list LIKE ?1 OR m.snippet LIKE ?1)"
@@ -4133,10 +4104,7 @@ impl CxMailMcp {
                 db::messages::get_by_uid(&conn, &params.account_id, &params.folder, params.uid)
                     .ok()
                     .flatten();
-            // Recipient set for the cached path. Without these lines the agent
-            // sees no To/Cc at all and cannot rebuild a reply-all without
-            // dropping recipients (gotcha: recipient-integrity / the "Sam"
-            // incident). message_bodies carries the full lists as JSON.
+            // Include To/Cc, or the agent cannot rebuild a reply-all without dropping recipients.
             let (to_json, cc_json, bcc_json) = db::messages::get_address_lists(
                 &conn,
                 &params.account_id,
@@ -4325,10 +4293,8 @@ impl CxMailMcp {
         let (block, source) = match cached {
             Some(h) => (h, "cached"),
             None => {
-                // Lazy fetch — headers only, one UID. Same shape as T26's flag
-                // push: open a session, select, do the one thing, disconnect,
-                // and write to the DB only after the socket is closed (a
-                // blocking socket inside a write is gotcha #11).
+                // Lazy header fetch for one UID; write to the DB only after the socket is closed
+                // (gotcha #11).
                 drop(conn);
                 let mut session = imap::connect_for_account(&account)
                     .await
@@ -4847,10 +4813,8 @@ impl CxMailMcp {
                     Some(row.generated_at),
                     VoiceProfileSampleSource::Recipient(recipient),
                 ),
-                // A missing profile is not an error when the user has pinned
-                // rules for this person: the rules are the part that MUST NOT be
-                // withheld, and refusing here would hide them for exactly the
-                // recipients nobody has extracted a profile for yet.
+                // A missing profile is not an error when pinned rules exist: the rules must not be
+                // withheld.
                 None if guidance_only.is_some() => (
                     guidance_only.unwrap_or_default().to_string(),
                     None,
@@ -4953,11 +4917,9 @@ impl CxMailMcp {
             Vec::new()
         };
 
-        // `pinned_rules` is a TOP-LEVEL field, deliberately outside
-        // `profile_json`. Everything inside that blob is a statistical
-        // description the model may weigh against other evidence; these are
-        // instructions it may not. Keeping them in separate fields is what
-        // stops the distinction being lost on the way to the drafting agent.
+        // `pinned_rules` is deliberately outside `profile_json`: the profile is description to
+        // weigh, rules are
+        // instructions it may not.
         let mut payload = serde_json::json!({
             "source": source,
             "account_id": account_id,
@@ -5128,10 +5090,9 @@ impl CxMailMcp {
         // Before any IMAP work: an unknown layout is a caller error, not a
         // reason to silently produce a plain draft.
         validate_layout(params.layout.as_deref())?;
-        // Exactly one author: the caller's `body`, or the external writer
-        // driven by `instruction`. Resolved before anything else — a caller
-        // error must not reach IMAP (#30's ordering rule), and a failed
-        // generation writes no draft.
+        // Exactly one author (`body` or external writer), resolved first so caller errors don't
+        // reach IMAP (#30) and a
+        // failed generation writes no draft.
         let source = resolve_authored_source(
             params.body.take(),
             params.instruction.take(),
@@ -5312,9 +5273,8 @@ impl CxMailMcp {
             list_unsubscribe: None,
         };
 
-        // Synced folder list first (the only thing that knows a generic
-        // server's layout), historical hardcoded name as the fallback for the
-        // pre-folder-sync window. Resolved here, while `conn` is alive and
+        // Synced folder list first, hardcoded name as fallback before folder sync. Resolved while
+        // `conn` is alive,
         // before any await.
         let drafts_folder = {
             let conn = self.open_db()?;
@@ -5405,10 +5365,9 @@ impl CxMailMcp {
             crate::email::draft_local::may_store(&mut session, &looking, &account.id, drafts_folder).await;
         let _ = imap::disconnect(session, &account.email).await;
 
-        // Persist locally so MCP search_emails finds the draft immediately.
-        // Tantivy is not written here — the MCP server is a separate process
-        // and can't safely open a second Tantivy writer. The running Tauri
-        // app's next Drafts sync (or its startup drift-backfill) will index it.
+        // Persist locally so search finds the draft at once. Don't write Tantivy here (a second
+        // writer is unsafe across
+        // processes); the app indexes it later.
         if let Err(e) = crate::email::draft_local::persist_local_draft(
             &conn,
             &params.account_id,
@@ -5486,11 +5445,9 @@ impl CxMailMcp {
         // MUST stay above the APPEND below — an unknown layout has to fail
         // before anything reaches the server, not after (gotchas #30, #57).
         validate_layout(params.layout.as_deref())?;
-        // Exactly one author (see compose_draft). For a generated rewrite, the
-        // draft's CURRENT cached body is the text being rewritten, resolved
-        // read-only here — the claim further down still arbitrates the actual
-        // write, so a racing autosave costs the caller a `draft_moved_error`,
-        // never a lost edit.
+        // Exactly one author (see compose_draft). A generated rewrite reads the cached body; the
+        // claim below arbitrates,
+        // so a racing autosave yields `draft_moved_error`, never a lost edit.
         let source = resolve_authored_source(
             params.body.take(),
             params.instruction.take(),
@@ -5609,11 +5566,9 @@ impl CxMailMcp {
         // Same rule as validate_layout above: reject before any IMAP write.
         validate_reply_threading(&params.subject, &target)?;
 
-        // The From, resolved before the v60 claim and every IMAP call: an
-        // address the account cannot send as is a caller error and must not
-        // cost the draft its claim, let alone reach the server. An edit that
-        // names no `from` keeps the revision's existing one — a rewrite is not
-        // a request to change the sender.
+        // Resolve From before the v60 claim and any IMAP, so a bad address costs no claim. No
+        // `from` keeps the existing
+        // one.
         let from_addr = resolve_draft_from(
             &conn,
             &account,
@@ -5661,9 +5616,8 @@ impl CxMailMcp {
         let attachments_count = attachment_paths.len();
         let attachments = read_attachments_bounded(attachment_paths).await?;
 
-        // Synced folder list first (the only thing that knows a generic
-        // server's layout), historical hardcoded name as the fallback for the
-        // pre-folder-sync window. Resolved here, while `conn` is alive and
+        // Synced folder list first, hardcoded name as fallback before folder sync. Resolved while
+        // `conn` is alive,
         // before any await.
         let drafts_folder = {
             let conn = self.open_db()?;
@@ -5671,13 +5625,10 @@ impl CxMailMcp {
         };
         let drafts_folder = drafts_folder.as_str();
 
-        // ── v60: identity + claim, before any IMAP work ─────────────────
-        // Resolve the caller's target to the logical draft, check the revision
-        // it named, and take the write claim (a compare-and-set on
-        // `current_uid`, `db::drafts::claim`). Nothing below touches the
-        // server unless this succeeded, and any failure past it releases the
-        // claim. The preflight further down stays: the DB row says what WE
-        // believe is current; the server says whether it is still there.
+        // v60: check the named revision and claim it (compare-and-set on `current_uid`,
+        // `db::drafts::claim`) before any
+        // server work; any later failure releases the claim. The later preflight checks the
+        // server.
         let (row, expected_uid, addressed_by_uid) = match &edit_target {
             EditTarget::ById {
                 draft_id,
@@ -5798,11 +5749,9 @@ impl CxMailMcp {
                     ));
                 }
             }
-            // T666: the SERVER says which revision is current. This Mac's row
-            // lags whatever another machine saved since (a compose window's
-            // autosave on another Mac, say), so an edit addressed by draft_id
-            // alone follows the newest tagged revision, and one that named a
-            // specific revision is refused if the server has moved past it.
+            // The SERVER says which revision is current: a `draft_id` edit follows the newest; a
+            // named revision is refused if
+            // the server moved past it.
             let scan = crate::email::draft_revisions::scan(&mut session, &old_folder)
                 .await
                 .map_err(|e| {
@@ -5969,12 +5918,9 @@ impl CxMailMcp {
             let may_store =
                 crate::email::draft_local::may_store(&mut session, &looking, &account.id, drafts_folder).await;
 
-            // Retire the old revision, in the folder it lived in. `UID EXPUNGE`
-            // removes exactly this UID; a mailbox-wide EXPUNGE would also purge
-            // anything another client had marked `\\Deleted` there.
-            // T666: with it, every older revision of this draft a cross-machine
-            // race left behind, so Drafts ends with one copy. Never anything at
-            // or above `new_uid`: that is a newer writer's.
+            // Retire the old revision with `UID EXPUNGE` (a full EXPUNGE purges other clients'
+            // `\\Deleted`), plus older
+            // leftovers, never anything at or above `new_uid`.
             let to_retire =
                 crate::email::draft_revisions::superseded(&revisions, Some(target_uid), new_uid);
             let retired =
@@ -6034,10 +5980,8 @@ impl CxMailMcp {
             );
         }
 
-        // Evict the old UID from the local cache (FK ON DELETE CASCADE clears
-        // message_bodies/attachments) — but only if the server actually let it
-        // go, so the cache never claims a draft is gone while it still exists.
-        // The FTS triggers index the new row; nothing search-side to call.
+        // Evict the old UID from cache only if the server let it go, so the cache never claims a
+        // live draft is gone.
         let dup_note = match &old_removed {
             Ok(()) => {
                 if let Err(e) =
@@ -6588,10 +6532,8 @@ impl CxMailMcp {
         let event_id = crate::email::gcal::generate_event_id();
         let mut description = params.description.clone();
 
-        // The Zoom meeting is created BEFORE the Google event, because the join
-        // link has to be in the description the insert carries. `attach_to_new_event`
-        // writes its durable local record first, so the orphan window is one HTTP
-        // call wide and instrumented even then.
+        // Create Zoom BEFORE the Google event, since the insert's description carries the link;
+        // `attach_to_new_event` records it durably first.
         let zoom_db = std::sync::Mutex::new(self.open_db()?);
         let attachment = if conference == Conferencing::Zoom {
             let (Some(start_instant), Some(end_instant)) = (start_instant, end_instant) else {
@@ -6606,11 +6548,9 @@ impl CxMailMcp {
                 &selected.id,
                 &event_id,
                 summary,
-                // MUST go through the shared formatter. The believed-remote state
-                // seeded here is later string-compared against
-                // `desired_from_event`'s output, so any other spelling of this
-                // instant makes the first reconcile tick patch an event nobody
-                // touched.
+                // MUST use the shared formatter: this is string-compared with
+                // `desired_from_event`, so another spelling patches
+                // an untouched event.
                 &zoom_sync::wire_start_time(start_instant),
                 (end_instant - start_instant).num_minutes(),
                 description.as_deref(),
@@ -6720,13 +6660,9 @@ impl CxMailMcp {
                 .map_err(|e| McpError::internal_error(format!("{e}"), None))?
                 .ok_or_else(|| McpError::invalid_params("Calendar event not found", None))?
         };
-        // `EventPatch.description` replaces the field wholesale, so "reschedule
-        // this and update the description" would silently delete the Zoom join
-        // block and report success — the user would see the meeting move and the
-        // join button disappear, with nothing connecting the two.
-        //
-        // Refused only on the MCP path. The compose UI shows the description in a
-        // textarea, so a person editing it there can see what they are replacing.
+        // `EventPatch.description` replaces wholesale and would silently delete the Zoom block, so
+        // refuse. MCP only; UI
+        // users see what they replace.
         if let Some(incoming) = params.description.as_deref() {
             if zoom_sync::zoom_block_would_be_dropped(row.description.as_deref(), incoming) {
                 return Err(McpError::invalid_params(
@@ -6929,10 +6865,8 @@ impl CxMailMcp {
                 None,
             ));
         }
-        // Normalize through the SAME helper the delivery side uses. These two
-        // lists are compared for equality across processes and across hours, so
-        // any difference in how they trim, case-fold, dedupe, or drop blanks
-        // shows up as phantom drift and silently blocks a legitimate send.
+        // Normalize with the delivery side's helper, or any difference reads as drift and blocks a
+        // legitimate send.
         let approved_recipients = crate::email::gcal_invite::normalize_recipients(
             attendees
                 .iter()
@@ -6954,20 +6888,10 @@ impl CxMailMcp {
             .map_err(|e| McpError::internal_error(format!("{e}"), None))?;
         }
 
-        // `confirmed=true` starts the Approve-tier flow; it is not itself
-        // authorization to notify attendees. The MCP records a single-use
-        // approval request, pings the running app, and returns — it does NOT
-        // wait for the decision, and it does NOT deliver.
-        //
-        // It used to block here for 60 seconds and send on approval. The
-        // deadline was the failure mode: the approval card renders inside the
-        // CXMail window, so a backgrounded app showed it to nobody and the tool
-        // auto-denied while the user sat in a terminal. Approving in the app now
-        // performs the send itself (`email::gcal_invite::deliver_approved_invite`),
-        // so there is no clock to lose and no window in which this process must
-        // stay alive. `approved_recipients` is persisted with the request so the
-        // drift check on the delivery side compares against what the user
-        // actually saw, however long they take.
+        // `confirmed=true` only records a single-use approval request and returns; it neither
+        // waits nor delivers (a
+        // timeout auto-denied unseen approvals).
+        // The app sends on approval, checking drift against the persisted `approved_recipients`.
         let approval_id = uuid::Uuid::new_v4().to_string();
         {
             let conn = self.open_db()?;
@@ -7416,10 +7340,9 @@ impl CxMailMcp {
             ]));
         }
 
-        // Summary mode: a tool-less model reads the document so the raw text
-        // never enters the calling agent's context. Same redaction and final
-        // check as the background triage pass: if anything shaped like an
-        // account number or secret survives redaction, nothing is sent.
+        // A tool-less model summarizes so raw text never enters the caller's context; if a
+        // secret-like string survives
+        // redaction, nothing is sent.
         let input: String = crate::email::triage_gate::redact(&text).chars().take(24_000).collect();
         if let Some(reason) = crate::email::triage_gate::final_check(&input) {
             note.push_str(&format!("\nSummary refused: after redaction the document still looked like it contained {reason}, so nothing was sent to the AI provider. Use mode=\"text\" if the user wants the contents."));
@@ -7875,10 +7798,9 @@ impl CxMailMcp {
             .map_err(|e| McpError::internal_error(format!("DB error: {}", e), None))?;
         let scanned_total = rows.len();
 
-        // Evaluate through the real engine so the preview cannot drift from
-        // production matching semantics. The placeholder action only has to
-        // make `evaluate` return non-empty on a match — a preview never
-        // applies anything.
+        // Evaluate with the real engine so previews can't drift; the placeholder action only makes
+        // `evaluate` report a
+        // match.
         let probe = db::rules::MailRule {
             id: None,
             account_id: None,
@@ -8002,10 +7924,9 @@ impl CxMailMcp {
         let (scanned, hits) = scan_rule_matches(&rows, &rule, scope_account.as_deref());
         let matched = hits.len();
 
-        // Resolve each match into the concrete writes it implies, mirroring
-        // `commands::messages::reclassify_inbox_messages`: manual overrides
-        // are left alone, and a field is only written when it actually
-        // changes so the reported counts stay honest.
+        // Mirrors `commands::messages::reclassify_inbox_messages`: leave manual overrides, and
+        // write only changed fields
+        // so counts stay honest.
         struct Planned<'a> {
             row: &'a db::messages::ReclassifyRow,
             category: Option<String>,
@@ -8096,14 +8017,9 @@ impl CxMailMcp {
         let mut push_failed = 0usize;
         let mut push_errors: Vec<String> = Vec::new();
 
-        // The flag half has to reach the server or it does not survive.
-        // `db::messages::apply_server_flags` reconciles flags FROM IMAP on
-        // every full sync (and periodically on limited sync), so the server's
-        // \Seen wins and a local-only write is silently undone — measured on
-        // 2026-08-04: 57 messages marked read, 4 already reverted minutes
-        // later. Group the writes by (account, folder) so one session covers
-        // a whole folder, and resolve the account rows BEFORE any network
-        // work so the DB connection can be dropped first.
+        // Flags must reach the server, or `db::messages::apply_server_flags` reverts local-only
+        // writes on sync.
+        // Group by (account, folder) and resolve accounts before network work.
         let mut push_groups: std::collections::BTreeMap<(String, String), (Vec<u32>, Vec<u32>)> =
             std::collections::BTreeMap::new();
         if !dry_run {
@@ -8151,11 +8067,9 @@ impl CxMailMcp {
         }
 
         if !dry_run {
-            // Chunked transactions. The app holds this same SQLite file open
-            // and its UI reads through it, so a single transaction spanning
-            // a 14k-row mailbox would block `fetchBody` for the whole run —
-            // the shape of gotcha #11. Committing per batch lets other
-            // readers in between.
+            // Commit in chunks: the app reads this SQLite file, and one large transaction would
+            // block `fetchBody` (gotcha
+            // #11).
             const CHUNK: usize = 200;
             for batch in to_write.chunks(CHUNK) {
                 let tx = conn.unchecked_transaction().map_err(|e| {
@@ -8227,10 +8141,8 @@ impl CxMailMcp {
             }
         }
 
-        // Push \Seen / \Flagged, strictly AFTER every transaction has
-        // committed — a socket blocking inside the chunked write is the shape
-        // of gotcha #11 (the app holds this same SQLite file open). Drop the
-        // connection outright so nothing can hold it across the network.
+        // Push \Seen / \Flagged only AFTER all commits, and drop the connection first (gotcha
+        // #11).
         drop(conn);
         for ((account_id, folder), (seen_uids, flagged_uids)) in push_groups {
             let Some(account) = push_accounts.get(&account_id) else {
@@ -9574,11 +9486,10 @@ fn sanitize_filename_component(name: &str) -> String {
     }
 }
 
-// A protected Documents folder (or an unavailable file provider) can block
-// open(2) indefinitely. A host tools/call timeout does not cancel that syscall.
-// Keep ONLY the read on a detached worker: a late read must never resume APPEND.
-// Two permits bound stuck OS threads across concurrent requests; each worker
-// keeps its permit until it actually exits, including after a caller times out.
+// open(2) on a protected Documents folder or file provider can block forever. Keep ONLY the read
+// on a detached
+// worker: a late read must never resume APPEND.
+// Two permits bound stuck threads; each is held until the worker actually exits.
 type AttachmentFiles = Vec<(String, String, Vec<u8>)>;
 static ATTACHMENT_READ_SLOTS: std::sync::LazyLock<std::sync::Arc<tokio::sync::Semaphore>> =
     std::sync::LazyLock::new(|| std::sync::Arc::new(tokio::sync::Semaphore::new(2)));
@@ -9706,10 +9617,9 @@ fn path_is_within(candidate: &Path, root: &Path) -> bool {
     normalized.starts_with(root)
 }
 
-// Not `#[tool_handler]`: rmcp-macros 1.3 always generates its own `call_tool`,
-// and every result has to pass through `untrusted::wrap_result` on the way out
-// so third-party mail text reaches the agent fenced (see untrusted.rs). The
-// three methods below are what the macro would have generated, plus that wrap.
+// Not `#[tool_handler]`, since every result must pass `untrusted::wrap_result` to fence
+// third-party mail; these
+// three methods replicate the macro plus that wrap.
 impl ServerHandler for CxMailMcp {
     fn get_info(&self) -> ServerInfo {
         ServerInfo::new(ServerCapabilities::builder().enable_tools().build())
@@ -11114,10 +11024,9 @@ mod tests {
             "the quoted original keeps its author's punctuation"
         );
 
-        // Why that order is load-bearing rather than incidental: normalizing
-        // the composed message would rewrite the other person's words and
-        // break the byte-contract. If this assertion ever fails, the ordering
-        // requirement has changed and this comment is wrong.
+        // The order is load-bearing: normalizing the composed message would rewrite the other
+        // person's words and break
+        // the byte contract.
         let mut no_subject = String::new();
         let mut late = composed.clone();
         enforce_dash_rule(&mut no_subject, &mut late);
@@ -11397,14 +11306,9 @@ mod tests {
         assert_eq!(render_body("<p>ok</p>", None), body_to_html("<p>ok</p>"));
     }
 
-    // ─── layout="card" / layout="rich" (styled draft) ──────────────────────
-    //
-    // These tests exercise the REAL production pipeline:
-    //   apply_inline_font_styles(render_styled(...))
-    // because `apply_inline_font_styles` runs on every draft after render_styled
-    // and mutates the styled block's <div> styles. Asserting only on
-    // render_styled() output would miss the OUR_DECL_RE strip step (see
-    // email::inline_styles).
+    // Styled-draft tests run `apply_inline_font_styles(render_styled(...))`, the real pipeline,
+    // because the font pass
+    // mutates styles.
     use crate::email::inline_styles::apply_inline_font_styles as font_pass;
 
     #[test]
@@ -11463,10 +11367,7 @@ mod tests {
 
     #[test]
     fn render_styled_rich_preserves_author_inline_styles() {
-        // Free-form path: a complete styled fragment must survive verbatim through
-        // both sanitize (render_styled) and the font pass — guarding against
-        // OUR_DECL_RE stripping author declarations and against sanitize dropping
-        // inline style values.
+        // A styled fragment must survive verbatim through sanitize and the font pass.
         let body = r#"<div style="background-color:#fef3c7;padding:20px;border-radius:12px;">Hi</div>"#;
         let styled = font_pass(&render_styled(body, Some(true), "rich"));
         assert!(
@@ -11494,11 +11395,9 @@ mod tests {
 
     #[test]
     fn render_styled_card_none_autodetects_inner() {
-        // layout="card" with is_html=None is reachable in production: compose_draft
-        // /edit_draft pass params.is_html straight through, so a caller using
-        // layout="card" without is_html lands on the auto-detect arm. Tag-bearing
-        // bodies must pass through as markup; bare text must be escaped — both
-        // wrapped in the card chrome + preservation block.
+        // `layout="card"` without is_html reaches the auto-detect arm in production: markup
+        // passes, bare text is escaped,
+        // both in card chrome.
         let html_inner = font_pass(&render_styled("<h2>Hi</h2>", None, "card"));
         assert!(html_inner.contains("<h2"), "HTML inner should stay markup: {html_inner}");
         assert!(html_inner.contains(r#"class="cx-html-block""#), "class missing: {html_inner}");
@@ -11532,12 +11431,8 @@ mod tests {
         );
     }
 
-    // ─── bare text in a table cell (email::loose_text) ─────────────────────
-    //
-    // The unit tests live next to the pass; these pin that it is actually wired
-    // into BOTH styled paths, and that the wrapper survives the rest of the
-    // pipeline (sanitize + font pass) — which is where a wrapper that looked
-    // right in isolation would quietly stop being right.
+    // Pin that the loose-text pass is wired into BOTH styled paths and survives sanitize and the
+    // font pass.
 
     /// The 2026-08-18 Northwind pre-read shape, source-indented as an agent writes it.
     const LOOSE_CELL_BODY: &str = "<table><tr><td style=\"padding:14px 18px;font-size:15px\">\n\
@@ -11581,11 +11476,9 @@ mod tests {
 
     #[test]
     fn render_styled_keeps_the_inherit_declarations_through_the_pipeline() {
-        // Without these the font pass restyles the text the wrapper just
-        // adopted: a 15px cell would come out 13px #222222. Sanitize must keep
-        // them too — ammonia is configured with no CSS property filter, and a
-        // future filter that dropped `inherit` would silently reintroduce the
-        // restyle.
+        // Without these the font pass restyles the wrapped text. Sanitize must keep `inherit`; a
+        // CSS property filter
+        // would reintroduce the restyle.
         let styled = font_pass(&render_styled(LOOSE_CELL_BODY, Some(true), "rich"));
         for decl in [
             "font-size:inherit",
@@ -11633,11 +11526,9 @@ mod tests {
         );
     }
 
-    // ─── the `layout` contract guard ───────────────────────────────────────
-    // `layout` is a free-form Option<String> on the wire, and both mismatches it
-    // permits are silent at draft time: the flattening happens later, when the
-    // user opens the draft in compose. These pin the two guards that make the
-    // mismatch visible at the call.
+    // `layout` is a free-form Option<String>, and mismatches flatten only later in compose. These
+    // pin the guards
+    // that surface it.
 
     /// The exact shape of the three-month outage: a `Re:` draft with no parent.
     #[test]
@@ -13198,10 +13089,8 @@ mod tests {
         assert!(live.contains(r#"\"recategorized\": 2"#), "got: {live}");
         assert!(live.contains(r#"\"marked_read\": 2"#), "got: {live}");
 
-        // 2b. (T26) IMAP is unreachable here, so both \Seen pushes fail —
-        //     and that must NOT fail the apply or roll back the local half.
-        //     A partial success reported honestly beats an abort that loses
-        //     the category writes too.
+        // 2b. With IMAP unreachable the \Seen pushes fail, which must NOT fail the apply or roll
+        // back local writes.
         assert!(
             live.contains(r#"\"imap_push_failed\": 2"#),
             "both \\Seen pushes must be reported as failed: {live}"
@@ -13925,10 +13814,9 @@ mod held_session_actions {
         let missing = agent_mode_risk_report(&path, "acct", "INBOX", 999).await;
         assert_eq!(missing["status"], "unavailable");
 
-        // N5, through the real report: cache the body so the check can run,
-        // then fail the preference store. A Keychain error is not "on" even
-        // when the file store holds a value (the ordinary reader would fall
-        // back to it), and the report answers before any model is asked.
+        // A Keychain error is not "on", even if the file store has a value, and the report answers
+        // before any model
+        // call.
         let conn = rusqlite::Connection::open(&db_file).unwrap();
         conn.execute(
             "INSERT INTO message_bodies (account_id, folder_name, uid, plain_text) VALUES ('acct', 'INBOX', 3, 'Can you check staging?')",

@@ -1,9 +1,6 @@
-//! cxmail's MCP server — the tool surface an AI agent drives the mailbox
-//! through.
-//!
-//! Lib-only. The `cxmail-mcp` *binary* stays in the app package (see this
-//! crate's Cargo.toml for why), and `bin/mcp.rs` reaches this code through
-//! `cxmail_lib::mcp::server`, which the app re-exports.
+//! cxmail's MCP server. Lib-only: the binary stays in the app package (see Cargo.toml) and reaches
+//! this through
+//! `cxmail_lib::mcp::server`.
 
 pub mod mcp;
 /// Human-only desktop Outbox controls for CXMail Remote.

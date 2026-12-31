@@ -67,11 +67,8 @@ export default function ReadingPane() {
   const [unsubscribing, setUnsubscribing] = useState(false);
   const markReadTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  // Thread stack state. `threadMembers` is null until getThread resolves;
-  // single-message threads (thread_count === 0 OR getThread returned ≤ 1)
-  // collapse back to today's single-message view via `effectiveMembers`
-  // below. `bodyCache` is FIFO-evicted so a long session doesn't grow
-  // unbounded.
+  // `threadMembers` is null until getThread resolves; single-message threads collapse to the
+  // single view via `effectiveMembers`. `bodyCache` is FIFO-evicted.
   const [threadMembers, setThreadMembers] = useState<MessageSummary[] | null>(null);
   const [bodyCache, setBodyCache] = useState<Map<BodyKey, MessageDetail>>(new Map());
   const [expandedKeys, setExpandedKeys] = useState<Set<BodyKey>>(new Set());
@@ -79,12 +76,8 @@ export default function ReadingPane() {
   const [errorKeys, setErrorKeys] = useState<Map<BodyKey, string>>(new Map());
   const getThreadDebounce = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  // A selection that carries its own account_id wins, always. Every caller of
-  // setSelectedMessage passes the account_id off the message row, and views
-  // that are neither the unified inbox nor a group — Needs You, Snoozed — left
-  // selectedAccountId pointing at whatever account was picked last, so the
-  // reader fetched the right UID from the WRONG mailbox and reported
-  // "Message UID N not found" on a message it had cached all along.
+  // A selection's own account_id always wins. Views like Needs You and Snoozed leave
+  // selectedAccountId on the last picked account, which fetched the UID from the WRONG mailbox.
   const needsMessageLookup = isUnifiedInbox || selectedGroupId !== null;
   const resolvedAccountId =
     selectedMessageAccountId ?? (needsMessageLookup ? null : selectedAccountId);
@@ -252,10 +245,8 @@ export default function ReadingPane() {
   // so rapid j/k navigation doesn't fire a getThread per keypress.
   useEffect(() => {
     if (!resolvedAccountId || !selectedRow) return;
-    // `thread_count` counts messages EXCHANGED; an unsent draft is reported
-    // separately so the badge stays honest. Both open the stack — a thread
-    // that is one message plus the reply you started is exactly where the
-    // draft card needs to appear.
+    // `thread_count` counts messages exchanged; unsent drafts are counted separately. Both open
+    // the stack so the draft card can appear.
     if (!selectedRow.thread_root_id ||
         ((selectedRow.thread_count ?? 1) <= 0 && (selectedRow.thread_draft_count ?? 0) <= 0)) {
       // A send can retire the only sibling before the Sent copy syncs.
@@ -291,12 +282,10 @@ export default function ReadingPane() {
     };
   }, [resolvedAccountId, selectedRow, threadRun]);
 
-  // Mark-read fan-out: when a multi-message thread loads, mark every
-  // sibling in the displayed folder as read on the server, and clear
-  // the representative row's `thread_has_unread` locally.
-  //
-  // If the representative is already read, clear only its aggregate unread
-  // indicator. An unread representative still needs its own dwell timer.
+  // When a multi-message thread loads, mark its siblings in the folder read on the server and
+  // clear `thread_has_unread` locally.
+  // If the representative is already read, clear only the aggregate indicator; an unread one keeps
+  // its own dwell timer.
   useEffect(() => {
     if (!threadMembers || !resolvedAccountId || !resolvedFolder) return;
     const folder = resolvedFolder;
@@ -347,10 +336,8 @@ export default function ReadingPane() {
       const folder = member.folder_name ?? resolvedFolder;
       if (!accountId || !folder) return;
 
-      // A draft is finished, not read. `openDraftForEdit` focuses an already
-      // open window and joins an open fetch rather than stacking a second
-      // composer (gotcha #55), so repeated clicks during the IMAP round trip
-      // are safe.
+      // A draft is finished, not read. `openDraftForEdit` focuses an open window or joins an open
+      // fetch, so repeated clicks are safe (gotcha #55).
       if (memberIsDraft(member)) {
         void openDraftForEdit(accountId, folder, member.uid);
         return;

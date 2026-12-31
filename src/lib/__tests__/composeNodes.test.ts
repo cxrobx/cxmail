@@ -10,18 +10,12 @@ import {
   isEditingHtmlBlock,
 } from "@/lib/composeNodes";
 
-// The cxmail MCP's layout="card"/"rich" feature hinges on a single frontend
-// property: a styled email loaded into the compose editor must survive the
-// TipTap round-trip (setContent -> getHTML) verbatim, instead of being flattened
-// by StarterKit when the user opens the draft to send. HtmlBlock is the unlock;
-// the `div.cx-html-block` class is the load-bearing selector (the data-cx-html
-// marker is stripped by the backend sanitize, so class is all that survives to
-// re-claim the block as atomic). These tests assert that round-trip directly.
+// A styled email must survive the TipTap round-trip (setContent then getHTML) verbatim.
+// The `div.cx-html-block` class is load-bearing: the backend sanitizer strips data-cx-html, so the
+// class is all that re-claims the block as atomic.
 
-// The shape a reopened MCP card draft actually has AFTER the backend pipeline:
-// sanitize drops data-cx-html but keeps class; apply_inline_font_styles injects a
-// font style on the wrapper div. The inner card chrome carries the card's inline
-// styles. (No data-cx-html marker present — class is the only hook.)
+// A reopened MCP card draft after the backend pipeline: sanitize drops data-cx-html but keeps
+// class, and apply_inline_font_styles adds a font style on the wrapper.
 const CARD_DRAFT_BODY =
   `<div class="cx-html-block" style="font-family:Arial,Helvetica,sans-serif;color:#222222">` +
   `<div style="background-color:#f4f5f7;padding:40px 24px;">` +
@@ -72,12 +66,8 @@ describe("HtmlBlock round-trip (the layout=card/rich unlock)", () => {
   });
 
   it("POSITIVE CONTROL: StarterKit alone preserves simple markup, so plain drafts need no layout", () => {
-    // The mirror of the negative control above, and the reason the rewritten
-    // `layout` docs steer callers to OMIT it for ordinary mail. The 2026-07-30
-    // Northwind draft was blamed on the missing layout param, but its bullets were
-    // hand-built table rows; a real <ul> would have come through untouched.
-    // Warning on every HTML draft — or reaching for layout="rich" on prose —
-    // would seal an editable draft into a structure-locked block for nothing.
+    // Mirror of the negative control: a real <ul> survives without layout, so `layout` docs steer
+    // callers to OMIT it for ordinary mail rather than lock an editable draft.
     editor = new Editor({
       element: document.createElement("div"),
       extensions: [StarterKit, Image, SignatureBlock, QuotedBlock],
@@ -122,11 +112,8 @@ describe("HtmlBlock round-trip (the layout=card/rich unlock)", () => {
   });
 });
 
-// In-place editing of a styled block. ProseMirror never sees these keystrokes —
-// the node view stops the events and ignores the mutations, so the browser's
-// native contentEditable does the editing and the surrounding inline styles come
-// through a word swap untouched. The cost is that the node's `html` attribute
-// (what getHTML serializes) is stale until something flushes it.
+// In-place editing of a styled block: ProseMirror never sees the keystrokes, so native
+// contentEditable keeps inline styles, but the node's `html` is stale until flushed.
 
 const ALL_BLOCKS = [StarterKit, Image, SignatureBlock, QuotedBlock, HtmlBlock];
 
@@ -138,10 +125,8 @@ function blockEl(ed: Editor): HTMLElement {
 }
 
 /**
- * The nested editing host that actually holds the email markup. It has to be a
- * child of an uneditable parent to be a separate editing host at all — see the
- * comment in composeNodes.ts; without that, keystrokes reach ProseMirror and it
- * replaces the whole card.
+ * The nested editing host must sit under an uneditable parent, or keystrokes reach ProseMirror and
+ * it replaces the whole card (see composeNodes.ts).
  */
 function hostEl(ed: Editor): HTMLElement {
   const el = blockEl(ed).querySelector('[data-cx-html-body="1"]');
@@ -168,12 +153,9 @@ describe("HtmlBlock in-place editing", () => {
     });
     const dom = editor.view.dom;
 
-    // The editable host must be a child of an UNEDITABLE node-view root. Nesting
-    // contenteditable="true" directly inside the editor's own contenteditable
-    // makes one editing host, not two: focus stays on the ProseMirror root, key
-    // events target it instead of the block, `stopEvent` is never consulted, and
-    // the first keystroke replaces the whole card. Both halves of this assertion
-    // are load-bearing.
+    // The editable host must be a child of an UNEDITABLE root; otherwise it isn't a separate
+    // editing host and the first keystroke replaces the whole card. Both halves of this assertion
+    // matter.
     expect(blockEl(editor).getAttribute("contenteditable")).toBe("false");
     expect(hostEl(editor).getAttribute("contenteditable")).toBe("true");
 
@@ -285,11 +267,8 @@ describe("HtmlBlock in-place editing", () => {
 });
 
 
-// Cmd+B / Cmd+I / Cmd+U inside a styled block. Two layers that normally provide
-// them are both absent here: ProseMirror never sees the keystroke (`stopEvent`),
-// so TipTap's Mod-b keymap can't run, and a WKWebView with no Format menu gets
-// no binding from macOS either. Without the node view's own handler the toolbar
-// buttons are the only way to bold a word in a designed email.
+// Cmd+B / Cmd+I / Cmd+U need the node view's own handler: ProseMirror never sees the key and a
+// WKWebView with no Format menu gets none from macOS.
 describe("HtmlBlock formatting shortcuts", () => {
   let exec: ReturnType<typeof vi.fn>;
 

@@ -1,9 +1,6 @@
-//! Edit one person's email before it goes out (`specs/campaigns.md` § Editing one email).
-//!
-//! A person's edit is their approval of that one email: the campaign's approval
-//! moves to the new list and keeps its own dates and limits. An agent can only
-//! suggest an edit to something a person approved, and that one email waits,
-//! held by the runner and by the database, until a person decides.
+//! Edit one person's email (`specs/campaigns.md` § Editing one email). A person's edit approves
+//! that email;
+//! an agent can only suggest changes to approved mail, which is held until a person decides.
 use super::email_check::{Email, Verified};
 use super::*;
 use cxmail_core::campaigns::{is_valid_slot_name, sha256_hex};
@@ -765,11 +762,11 @@ pub fn recipient(conn: &Connection, id: &str, address: &str) -> Result<i64, AppE
     .ok_or_else(|| AppError::General(format!("{address} isn’t in this campaign.")))
 }
 
-/// An agent changes some parts of one email. Before anyone has approved that
-/// email the change is made at once, like any other edit to a draft. After, it
-/// becomes a suggestion and the email waits for a person: no agent can take it
-/// back, because every agent has the same name here. `changes` always apply to
-/// the email as it stands, and a new suggestion replaces an earlier one.
+/// Before approval an agent's change applies at once; after, it is a suggestion that holds the
+/// email for a person,
+/// and no agent can withdraw it, since all agents share one name here. `changes` apply to the email
+/// as it
+/// stands, and a new suggestion replaces an earlier one.
 pub fn suggest(
     conn: &mut Connection,
     id: &str,

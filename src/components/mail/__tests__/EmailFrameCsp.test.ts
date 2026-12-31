@@ -7,20 +7,10 @@ import { readFileSync, existsSync } from "node:fs";
 import path from "node:path";
 
 /**
- * Regression guard for gotcha #29.
- *
- * The app CSP (tauri.conf.json) ends in `script-src 'self'` with no
- * `'unsafe-inline'`. A srcdoc iframe INHERITS the embedder's CSP, so the script
- * EmailFrame injects into the sandboxed email iframe must be an external file —
- * an inline <script> is silently blocked, no cxmail-frame-height message is ever
- * posted, and every email body renders clipped to the initial 200px frameHeight.
- *
- * This failure is invisible in a release build (no DevTools) and cost a full
- * debugging session once, so it is pinned here rather than left to review.
- *
- * Note a 'sha256-...' hash allowlist is NOT an escape hatch: WebKit (WKWebView,
- * the engine CXMail actually runs on) ignores hash allowances for inline scripts
- * in sandboxed srcdoc frames, even though Chromium honors them.
+ * Guards gotcha #29: the app CSP `script-src 'self'` is inherited by the srcdoc iframe, so an
+ * inline <script> is silently blocked and email bodies clip at 200px.
+ * A 'sha256-...' allowlist won't work: WKWebView ignores hashes in sandboxed srcdoc frames, though
+ * Chromium honors them.
  */
 
 const repoRoot = path.resolve(__dirname, "../../../..");

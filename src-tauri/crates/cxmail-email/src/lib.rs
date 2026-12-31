@@ -1,15 +1,6 @@
-//! cxmail's mail engine.
-//!
-//! IMAP, SMTP, OAuth2, parsing, sync, calendar and the AI stack. Depends on
-//! `cxmail-db` — that direction is real and stays — but no longer the other way
-//! round, and **not on tauri**. The two modules that once took a
-//! `tauri::AppHandle` (`oauth2`, `gcal_invite`) take a
-//! [`cxmail_core::AppCtx`] instead, which carries the only two things they used
-//! it for: an event sink and the shared connection.
-//!
-//! `email::idle` is the exception that stayed behind in the app crate — its six
-//! `crate::notify` calls reach macOS notification APIs that are Tauri-bound,
-//! and `lib.rs` was its only caller.
+//! cxmail's mail engine. Depends on `cxmail-db`, never the reverse, and **not on tauri** (uses
+//! [`cxmail_core::AppCtx`]). `email::idle` stays in the app crate for its Tauri-bound
+//! notifications.
 
 pub mod email;
 

@@ -209,14 +209,9 @@ pub async fn set_notify_categories(
     Ok(list)
 }
 
-// ─── Mail Rules ───────────────────────────────────────────────────────
-//
-// REMOVED 2026-08-03. An older, narrower rule command set lived here
-// (`list_rules` / `create_rule` / `delete_rule`) alongside the one in
-// `commands/rules.rs`. Both were registered in lib.rs; nothing called this
-// one — the frontend (`src/lib/tauri.ts`) and the MCP both use
-// `list_mail_rules` / `create_mail_rule` / `update_mail_rule` /
-// `delete_mail_rule`. Do not reintroduce a second set.
+// Mail rules live in `commands/rules.rs`; an unused duplicate command set was removed here. Do not
+// reintroduce a
+// second set.
 
 // Identities
 
@@ -256,12 +251,9 @@ pub async fn delete_identity(state: State<'_, AppState>, id: i64) -> Result<(), 
     db::identities::delete(&conn, id)
 }
 
-// ─── Send-as addresses ────────────────────────────────────────────────
-//
-// `identities` rows are the account's ALIASES; the account's own address is
-// always implicitly available and is never a row you have to create. See
-// `db::identities` for why there is no discovery path (no IMAP extension, and
-// the provider APIs that know are outside CXMail's OAuth grant).
+// `identities` rows are aliases; the account's own address is always implicit. See
+// `db::identities` for why
+// there is no discovery.
 
 /// One address the account may send from, with its display name and signature.
 /// Primary first. Drives the compose From picker and the aliases editor.
@@ -295,12 +287,9 @@ pub async fn remove_send_as(
     db::identities::remove_send_as(&conn, &account.id, &account.email, &email)
 }
 
-/// The address a reply to this message should go out FROM: the send-as the
-/// original was addressed to, falling back to the account's own address.
-///
-/// The match runs in Rust so the compose window and the MCP cannot disagree
-/// about it (gotcha #36). Reads the local cache only — never an IMAP fetch, so
-/// a reply's default can't wait on the network.
+/// Reply-from address: the send-as the original was addressed to, else the account's. Matched in
+/// Rust so compose
+/// and MCP agree (gotcha #36); local cache only.
 #[tauri::command]
 pub async fn reply_from_for_message(
     state: State<'_, AppState>,

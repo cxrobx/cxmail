@@ -49,21 +49,12 @@ pub fn upsert(
     Ok(())
 }
 
-/// The account's folder of a given type, chosen **deterministically**.
-///
-/// The `ORDER BY` is safety-critical, not polish. Both accessors this replaced
-/// were `LIMIT 1` with no ordering at all, so with two candidate rows SQLite
-/// could hand back either one — and duplicates are reachable today:
-/// `classify_outlook_folder` accepts *both* "Deleted Items" and "Trash" as
-/// trash, so an Outlook user who made their own `Trash` folder has two
-/// `folder_type='trash'` rows. Routing `delete_messages` through the DB
-/// without an ordering would then pick a destination at random.
-///
-/// `special_use DESC` first makes a server's RFC 6154 declaration outrank a
-/// name guess — the correct precedence for exactly the provider this exists
-/// for. `LENGTH(name)` then prefers the shallower mailbox (`Sent` over
-/// `Sent/2019`), and `name` breaks any remaining tie so the answer is stable
-/// across calls and across machines.
+/// The account's folder of a type, chosen deterministically; the `ORDER BY` is safety-critical,
+/// because
+/// duplicates exist (Outlook "Deleted Items" and "Trash") and deletes route through this.
+/// `special_use DESC` lets the server's RFC 6154 declaration beat a name guess, `LENGTH(name)`
+/// prefers the
+/// shallower mailbox, and `name` breaks ties.
 fn folder_of_type(conn: &Connection, account_id: &str, folder_type: &str) -> Option<String> {
     conn.query_row(
         "SELECT name FROM folders
@@ -80,16 +71,9 @@ pub fn drafts_folder_for_account(conn: &Connection, account_id: &str) -> Option<
     folder_of_type(conn, account_id, "drafts")
 }
 
-/// The account's Sent folder, if the folder list has been synced.
-///
-/// Sent is not just an archive: follow-up nudges are computed from "my last
-/// message in this thread", which is unknowable without it. Before this folder
-/// joined the sync loop the newest local Sent message could sit days behind the
-/// mailbox, which is exactly the window a nudge covers.
-///
-/// Because `db::nudges` depends on this answer, a change to how it resolves can
-/// empty the nudge lane with no error anywhere. Verify against the real mailbox,
-/// not only against unit tests.
+/// The Sent folder, if synced. `db::nudges` depends on it, so changing how it resolves can silently
+/// empty the
+/// nudge lane: verify against the real mailbox, not only unit tests.
 pub fn sent_folder_for_account(conn: &Connection, account_id: &str) -> Option<String> {
     folder_of_type(conn, account_id, "sent")
 }
@@ -155,15 +139,12 @@ pub fn folder_rank_sql(account_id_expr: &str, folder_expr: &str) -> String {
     )
 }
 
-/// Which stored copy of ONE email a short `cx-` code means when it sits in
-/// several folders. Lower wins: INBOX, Sent, an ordinary folder or label, then
-/// Gmail's virtual views (Starred, Important), Archive / All Mail, Spam, Trash,
-/// then old mail that is on no server (gotcha #75).
-///
-/// Finer than [`folder_rank_sql`], whose tie between INBOX and Gmail's Starred
-/// view is harmless for thread dedupe and wrong here: "archive cx-…" has to act
-/// on the INBOX copy. A folder the sync has not classified counts as ordinary,
-/// except INBOX, whose name IMAP fixes.
+/// Which folder copy a `cx-` code means (lower wins): INBOX, Sent, ordinary folders, Gmail's
+/// virtual views,
+/// Archive / All Mail, Spam, Trash, then mail on no server (gotcha #75). Finer than
+/// [`folder_rank_sql`],
+/// because "archive cx-…" must act on the INBOX copy. Unclassified folders count as ordinary,
+/// except INBOX.
 pub fn copy_rank_sql(account_id_expr: &str, folder_expr: &str) -> String {
     format!(
         "(SELECT COALESCE(MIN(CASE cf.folder_type
@@ -174,16 +155,9 @@ pub fn copy_rank_sql(account_id_expr: &str, folder_expr: &str) -> String {
     )
 }
 
-/// The name to use for a special folder when the folder list has not been
-/// synced yet — a brand-new account, or an account whose folder sync failed.
-///
-/// This is the historical hardcoded table, verbatim, in ONE place. It used to
-/// be spelled out at ten call sites across `commands::messages`,
-/// `commands::compose` and `mcp::server`, which is why `sent` disagreed
-/// between them (only the sync loop knew iCloud calls it "Sent Messages").
-///
-/// It is a fallback, never the primary answer: it cannot know where a generic
-/// IMAP server keeps anything. Always try [`folder_for_account`] first.
+/// Special-folder name for when the folder list isn't synced yet. A fallback only, since it can't
+/// know a generic
+/// IMAP server's layout: always try [`folder_for_account`] first.
 pub fn fallback_folder_name(provider: &str, folder_type: &str) -> String {
     match (folder_type, provider) {
         ("drafts", "gmail") => "[Gmail]/Drafts",
@@ -317,10 +291,9 @@ mod tests {
         conn
     }
 
-    /// `classify_outlook_folder` accepts BOTH "Deleted Items" and "Trash", so
-    /// an Outlook user with a self-made `Trash` folder really does get two
-    /// `folder_type='trash'` rows. The accessors this replaced were `LIMIT 1`
-    /// with no ORDER BY, which makes the delete destination a coin flip.
+    /// Outlook can have both "Deleted Items" and a self-made `Trash` as `folder_type='trash'`;
+    /// without ORDER BY the
+    /// delete destination is a coin flip.
     #[test]
     fn two_candidates_resolve_the_same_way_every_time() {
         let conn = setup();

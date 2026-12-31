@@ -48,11 +48,8 @@ export async function checkForAppUpdate(): Promise<void> {
       },
     });
   } catch (error) {
-    // Must reach the Rust log, not just the console: this function only runs
-    // when PROD, and release builds ship without DevTools (gotcha #19), so a
-    // console.warn here is unreadable by anyone. A dead update endpoint went
-    // unnoticed for weeks behind exactly this line — the only reason it
-    // surfaced at all is that tauri-plugin-updater logs its own error.
+    // Must reach the Rust log, not just the console: release builds have no DevTools (gotcha #19),
+    // and a dead update endpoint went unnoticed for weeks.
     console.warn("Update check failed:", error);
     void api.system.logClientError("updater", String(error));
   }

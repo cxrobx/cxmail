@@ -1,18 +1,9 @@
-//! Does the meaning-search chunking backfill ever finish, and what does it cost?
-//!
-//! `cargo run -p cxmail-db --example chunk_backfill_probe -- <copy.db> [--wipe]`
-//!
-//! Point it at a `.backup` copy, never the live database (gotcha #12).
-//!
-//! `intelligence::run_pass` opens with `loop { backfill(200); if chunked < 200
-//! { break } }`. That terminates only if every selected row leaves a chunk
-//! behind. A body that SQLite calls non-empty but `knowledge::chunks()` throws
-//! away (newline-only text: SQLite `trim()` strips spaces only) is re-selected
-//! for ever, so with >= 200 of them the loop spins for its whole 100 s budget
-//! every two minutes. This prints the stuck population and then runs the real
-//! loop, so a non-terminating one shows up as a repeating batch count instead
-//! of a theory. `--wipe` clears `knowledge_chunks` first to time a cold
-//! catch-up over the whole mailbox.
+//! Does the chunking backfill finish, and what does it cost? Point it at a `.backup` copy, never
+//! the live database (gotcha #12).
+//! `cargo run -p cxmail-db --example chunk_backfill_probe -- <copy.db> [--wipe]` (`--wipe` clears
+//! `knowledge_chunks` to time a cold run)
+//! The `intelligence::run_pass` loop only ends if every row leaves a chunk; 200 or more
+//! newline-only bodies spin it.
 use cxmail_db::db::knowledge;
 use rusqlite::Connection;
 use std::time::Instant;

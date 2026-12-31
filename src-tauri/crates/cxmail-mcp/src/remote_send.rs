@@ -235,11 +235,9 @@ async fn fetch_draft_timed(
     Ok((Fetched { account, raw, parsed, uidvalidity }, session))
 }
 
-/// Fetch several drafts' raw bytes fresh from IMAP over one session, for the
-/// send-proposal snapshot and approval re-check (`send_proposals.rs`). Every
-/// folder must be the account's Drafts folder. A per-draft failure (gone,
-/// edited under a new UID) is that draft's `Err`; the outer `Err` is for the
-/// account or connection.
+/// Fetch drafts' raw bytes over one session for snapshot and approval re-check; folders must be
+/// Drafts.
+/// Per-draft failures are that draft's `Err`; the outer `Err` is account or connection.
 pub async fn fetch_drafts_raw(
     db_path: &str,
     account_id: &str,

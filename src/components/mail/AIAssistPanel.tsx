@@ -1,17 +1,8 @@
 /**
- * The floating AI Assist panel — one surface with two modes.
- *
- *   Review — deterministic findings, then the LLM pass, over a chip-strip
- *            overview nav (every flagged section visible without a click).
- *   Chat   — a conversation thread for Draft / Rewrite / follow-ups.
- *
- * The two are connected: a finding whose fix needs judgement hands off to Chat
- * with a seeded instruction, and Chat results apply back to the draft.
- *
- * Portaled to `document.body` on purpose. The compose window renders both
- * docked inside the reading pane and popped out inside a FloatingWindow; a
- * portal makes the panel behave identically in both and keeps it clear of the
- * compose modal's stacking context (gotcha #37's lesson).
+ * Floating AI Assist panel with Review and Chat modes; findings needing judgement hand off to
+ * Chat, whose results apply back to the draft.
+ * Portaled to `document.body` so it behaves the same docked or popped out and stays clear of the
+ * compose stacking context (gotcha #37).
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -628,10 +619,8 @@ function ReviewMode({
               AI review…
             </span>
           )}
-          {/* A failed second wave must SAY so. Otherwise the instant findings
-              alone look like a complete review, and the checks that need the
-              model — pinned rules, unanswered questions — appear to have
-              passed when they never ran. */}
+          {/* A failed second wave must SAY so, or the instant findings look like a complete review
+              and the model checks appear to have passed. */}
           {aiState === "error" && (
             <span
               className="ml-auto flex items-center gap-1 text-[10px] text-error"

@@ -774,10 +774,9 @@ def hybrid_search(conn, query, account=None, cursor=None, keyword=False, client=
             (hit["account_id"], hit["folder_name"], hit["uid"])).fetchone()
         if row:
             summary = row_summary(row)
-            # Match excerpts may be recipient JSON, sender addresses, subjects,
-            # or attachment names. They are retrieval evidence, not the mail's
-            # human preview. Use the same saved preview as Inbox; if absent,
-            # use only already-cached body text. Never fetch bodies for a list.
+            # Match excerpts are retrieval evidence, not the preview. Use the saved preview, else
+            # cached body;
+            # never fetch bodies for a list.
             if not summary["snippet"].strip():
                 summary["snippet"] = " ".join((row["preview_body"] or "").split())[:240]
             summary["semantic_match"] = bool(hit.get("semantic_match"))
@@ -2175,10 +2174,8 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
         except (BrokenPipeError, ConnectionResetError):
-            # The client hung up before the reply (the iPhone reader cancels
-            # its mark-read when you leave a message). The work already
-            # happened; this is not a server failure, so it must not reach a
-            # handler's OSError branch and be relabelled as a 503.
+            # Client hung up (the reader cancels mark-read); the work happened, so don't let it
+            # become a 503.
             self.close_connection = True
             sys.stderr.write("client closed before reply: {} {}\n".format(self.command, self.path.split("?")[0]))
 
@@ -2965,10 +2962,9 @@ class Handler(BaseHTTPRequestHandler):
                     return self._campaign_error(e)
                 return self._send(200, dict(out, ok=True))
             if url.path in ("/api/campaigns/edit-email", "/api/campaigns/discard-edit", "/api/campaigns/leave-out"):
-                # A person changes one email, drops the change suggested for it, or leaves that
-                # person out. On an
-                # approved campaign that approves the new words, so both are bound to what
-                # was on screen; the helper refuses when the email changed since.
+                # On an approved campaign, editing approves the new words, so both are bound to
+                # what was on screen;
+                # the helper refuses if the email changed.
                 if DEV:
                     return self._err(403, "Campaign changes require authenticated Remote.")
                 flag = {"edit-email": "--edit", "discard-edit": "--discard-edit",

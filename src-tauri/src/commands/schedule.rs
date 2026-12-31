@@ -239,11 +239,9 @@ pub async fn edit_scheduled(
     db::scheduled::update_email(&state.db.safe_lock(), &row, &row.email_json, &new_send_at)
 }
 
-// ---- Agent-proposed scheduled sends (specs/scheduled-send-proposals.md) ----
-//
-// The MCP can only PROPOSE (`propose_scheduled_send`). These commands are the
-// desktop's human approval surface; CXMail Remote reaches the same functions
-// through `cxmail-mcp remote send-proposal-*`.
+// Agent-proposed scheduled sends (specs/scheduled-send-proposals.md). The MCP only proposes; these
+// commands are
+// the desktop's human approval surface.
 
 use crate::mcp_send_proposals as proposals;
 

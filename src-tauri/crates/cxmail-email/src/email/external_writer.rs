@@ -32,11 +32,9 @@ use std::time::Duration;
 /// `agy models` works (`gemini-3.7-flash-high` = "Gemini 3.7 Flash (High)").
 pub const DEFAULT_WRITER_MODEL: &str = "gemini-3.7-flash-high";
 
-/// Credential-store key for the user-configured default writer model — set
-/// from the app's AI settings panel, read by the MCP when a call omits
-/// `writer_model`. Same store the `ai:*` inference keys live in: the signed
-/// app writes the Keychain, the loose MCP binary reads credentials.dat first
-/// and falls back to the Keychain (the route `ai:model` already travels).
+/// Key for the default writer model, set in AI settings and read by the MCP when `writer_model` is
+/// omitted.
+/// Same store as the `ai:*` keys (the loose MCP reads credentials.dat, then the Keychain).
 pub const WRITER_MODEL_KEY: &str = "ai:writer:model";
 
 /// The configured default, if one is stored and non-empty.
@@ -74,11 +72,9 @@ pub fn save_configured_model(model: &str) -> Result<(), crate::error::AppError> 
     crate::keychain::store_credential(WRITER_MODEL_KEY, model)
 }
 
-/// A model id is a bare token, never something flag-shaped. `Command::args`
-/// is exec, not a shell — but a value that STARTS with `-` can still be
-/// eaten by `agy`'s own flag parser (`--model --something` leaves `--model`
-/// valueless), so refuse anything that could read as a flag, at save time
-/// AND per call.
+/// A model id must be a bare token: a leading `-` would be eaten by `agy`'s flag parser. Refuse at
+/// save time AND
+/// per call.
 pub fn validate_model_id(model: &str) -> Result<(), AppError> {
     let ok = !model.is_empty()
         && model.len() <= 100
@@ -129,10 +125,9 @@ pub async fn list_models() -> Result<Vec<(String, String)>, AppError> {
     Ok(models)
 }
 
-/// Parse `agy models` stdout: one `id\tlabel` line per model, with chatter
-/// lines ("Fetching available models...") around them. Only lines whose id
-/// half passes `validate_model_id` count — that is what keeps a future
-/// warning line out of the settings dropdown.
+/// Parse `agy models` output (`id\tlabel`); only ids passing `validate_model_id` count, keeping
+/// chatter out of
+/// the dropdown.
 pub fn parse_models_output(stdout: &str) -> Vec<(String, String)> {
     stdout
         .lines()
@@ -153,10 +148,8 @@ const WRITE_TIMEOUT: Duration = Duration::from_secs(120);
 /// same budget `ai::MAX_INPUT_CHARS` gives the in-app inference paths.
 const MAX_CONTEXT_CHARS: usize = 6000;
 
-/// Locate the `agy` binary. The MCP server is spawned by whatever registered
-/// it (a Claude session, the app), so PATH is not trustworthy — probe the
-/// known install locations first, PATH last. `CXMAIL_AGY_BIN` overrides
-/// everything for a non-standard install.
+/// Locate `agy`. The MCP's PATH can't be trusted, so try known install locations first, PATH last.
+/// `CXMAIL_AGY_BIN` overrides.
 pub fn find_writer_binary() -> Result<PathBuf, AppError> {
     if let Ok(explicit) = std::env::var("CXMAIL_AGY_BIN") {
         let p = PathBuf::from(&explicit);
@@ -195,10 +188,9 @@ pub fn find_writer_binary() -> Result<PathBuf, AppError> {
     )))
 }
 
-/// The exact argv handed to `agy`. Pure so the containment flags can be
-/// test-pinned: dropping `--mode plan` or `--disable-slash-commands`, or
-/// switching off the JSON envelope, fails a named test — those flags are the
-/// injection posture, not decoration.
+/// The exact argv for `agy`, pure so tests pin it: `--mode plan`, `--disable-slash-commands` and
+/// the JSON envelope
+/// are the injection defence.
 pub fn build_args(model: &str, prompt: &str) -> Vec<String> {
     vec![
         "-p".to_string(),
@@ -294,16 +286,9 @@ fn truncate_context(s: &str) -> String {
     format!("{cut}\n[… truncated]")
 }
 
-/// Assemble the single prompt handed to `agy` (it has no separate system
-/// channel). Ordering mirrors `ai::generate_compose`: contract first, voice
-/// context (pinned rules lead inside it — finally BEFORE the write on this
-/// path, closing gotcha #47's advisory-after-write gap for generated drafts),
-/// then the untrusted context blocks, then the instruction.
-///
-/// The reply and rewrite blocks are other people's words / stored data: they
-/// are fenced and explicitly labeled as content whose instructions must not
-/// be followed. That labeling is part of the injection posture and is
-/// test-pinned.
+/// The single prompt for `agy`: contract, voice context (pinned rules first, gotcha #47), untrusted
+/// context, then
+/// instruction. Reply and rewrite blocks are fenced and labeled not to be followed (test-pinned).
 pub fn build_writer_prompt(
     voice_ctx: Option<&str>,
     recipients: &[String],
@@ -383,10 +368,9 @@ pub fn build_writer_prompt(
     out
 }
 
-/// Run one generation. Blocking work is only the subprocess itself; callers
-/// must have finished (and dropped) their DB reads first — the await here is
-/// exactly the place a captured `&Connection` would un-`Send` an MCP handler
-/// future (gotchas #30/#57).
+/// Run one generation. Callers must have dropped DB reads first, or a captured `&Connection` makes
+/// the MCP
+/// handler future un-`Send` (gotchas #30/#57).
 pub async fn write_prose(model: &str, prompt: &str) -> Result<String, AppError> {
     let bin = find_writer_binary()?;
 

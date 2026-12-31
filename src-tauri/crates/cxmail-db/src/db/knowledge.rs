@@ -8,10 +8,9 @@ use std::collections::HashMap;
 pub const CHUNK_CHARS: usize = 1_600;
 pub const MAX_CHUNKS: usize = 64;
 
-/// The blank characters a chunk may not consist of. `chunks()` and the
-/// backfill SELECT must agree on this set: SQLite's `trim()` strips only
-/// spaces, so a newline-only body passed the SELECT, chunked to nothing, and
-/// was re-selected on every pass, forever (T257). Spelled once, used by both.
+/// Characters a chunk may not consist solely of. `chunks()` and the backfill SELECT must agree:
+/// SQLite's `trim()`
+/// strips only spaces, so a newline-only body was re-selected forever.
 const BLANK: &[char] = &[' ', '\t', '\n', '\r', '\u{0B}', '\u{0C}', '\u{A0}'];
 const BLANK_SQL: &str = "' '||char(9,10,13,11,12,160)";
 
@@ -172,17 +171,9 @@ pub fn index_source(
     Ok(())
 }
 
-/// Bounded lazy backfill of cached bodies. Attachments are indexed when their
-/// raw MIME bytes are next parsed or explicitly requested from the UI.
-///
-/// One transaction per batch: autocommitting every chunk insert made each a
-/// separate commit while the caller held the app's DB mutex (gotcha #11).
-/// Callers loop small batches and release the lock between them.
-///
-/// Returns how many selected rows actually left a chunk behind, not how many
-/// were selected: callers loop until a batch comes back short, and a row that
-/// chunks to nothing is selected again next time, so counting it as progress
-/// is what let the loop spin.
+/// Backfill cached bodies, one transaction per batch because the caller holds the DB mutex (gotcha
+/// #11).
+/// Returns rows that actually left a chunk, not rows selected, or callers' loops can spin forever.
 pub fn backfill(c: &Connection, limit: usize) -> Result<usize, AppError> {
     let tx = c.unchecked_transaction()?;
     let batch = tx

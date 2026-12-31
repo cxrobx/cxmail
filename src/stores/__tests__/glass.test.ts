@@ -9,11 +9,8 @@ import {
 } from "@/stores/uiStore";
 
 /**
- * The desktop blur (`glass_macos`) and the frontend half that drives it.
- *
- * Every property here is one the window looks wrong without, not a restatement
- * of the arithmetic — and none of them is visible to a Playwright screenshot,
- * which renders a transparent window as flat black.
+ * Desktop blur (`glass_macos`) and its frontend half. None of these failures show in a Playwright
+ * screenshot, which renders a transparent window flat black.
  */
 
 const mocks = vi.hoisted(() => ({
@@ -47,10 +44,8 @@ const read = (rel: string) => readFileSync(join(ROOT, rel), "utf8");
 
 describe("the desktop blur radius", () => {
   /**
-   * The coupling is the whole reason there is one slider and not two: the more
-   * desktop you let through, the more blur it takes to keep text legible on top
-   * of it. A radius that fell as transparency rose would make the top of the
-   * range unreadable, which is the state the dial exists to let you avoid.
+   * One slider because more desktop needs more blur to stay legible; a radius falling with
+   * transparency would make the top of the range unreadable.
    */
   it("rises with transparency, everywhere on the range", () => {
     const radii = Array.from({ length: 21 }, (_, i) => transparencyToBlurRadius(i / 20));
@@ -61,10 +56,8 @@ describe("the desktop blur radius", () => {
   });
 
   /**
-   * Past roughly 48 a blurred wallpaper stops reading as one and becomes the
-   * featureless smoke `NSVisualEffectView` produced; below 10 a translucent
-   * window over a sharp desktop reads as a rendering fault. Out-of-range and
-   * non-finite input must land inside the band, never reach the WindowServer.
+   * Above about 48 the wallpaper becomes featureless smoke; below 10 it looks like a rendering
+   * fault. Out-of-range or non-finite input must be clamped before reaching the WindowServer.
    */
   it("stays inside the band where a wallpaper still reads as one", () => {
     for (const t of [-5, 0, 0.5, 1, 42, Number.NaN, Infinity, -Infinity]) {
@@ -259,11 +252,8 @@ describe("arming and driving the glass", () => {
   });
 
   /**
-   * Glass off paints the window opaque in the base colour. Under a vault
-   * palette that has to be the VAULT's ground — the built-in base would be a
-   * different colour from every pane — and a palette change with the theme
-   * unchanged must still reach AppKit, which is why the colour is in the
-   * `lastSent` guard.
+   * Glass off paints the base colour, which under a vault palette must be the VAULT's ground. A
+   * palette change alone must still reach AppKit, so the colour is in the `lastSent` guard.
    */
   it("paints the vault's ground when glass turns off under a vault palette", async () => {
     const { startGlass, useUIStore } = await fresh();

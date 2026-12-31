@@ -2,29 +2,12 @@
 
 /* Tailwind v4 theme tokens */
 /*
-   Three background tokens are ALPHA-AWARE and four deliberately are not.
-   `base`, `sidebar` and `surface` are *panes*: they tile the window and carry
-   its transparency, so they resolve through `--alpha-*`, which
-   `uiStore::applyWindow` writes. Everything else stays fully opaque, because it
-   is a thing that FLOATS OVER the window rather than being part of it.
-
-   A floating surface has no pane behind it to composite against — a Radix menu
-   or dialog portals to the document root, so its backdrop is the transparent
-   window itself, and a translucent one is text on raw wallpaper. Even the
-   non-portaled modals stack over already-translucent panes, which is two sheets
-   of glass and no readable text.
-
-   `base-solid` / `surface-solid` are the SAME COLOURS with no alpha, and exist
-   so a modal or menu keeps exactly the tone it has today instead of being
-   pushed onto `elevated`'s lighter one. That they share a triplet with their
-   alpha-aware twin has a useful consequence: an alpha-aware child inside a
-   solid parent of the same colour composites to the identical result, so
-   nesting one in the other (AccountSetup inside the add-account modal) needs no
-   edit at all.
-
-   The alpha lives here rather than being baked into the triplets on purpose:
-   the triplets are consumed as `rgb(var(--x) / 0.3)` in a dozen places, and
-   pre-multiplying them would break every one of those slots. */
+ * `base`, `sidebar` and `surface` are alpha-aware panes (`--alpha-*`); floating things stay
+ * opaque, since portaled menus and modals would show raw wallpaper.
+ * `base-solid` / `surface-solid` are the same colours without alpha, so nesting panes inside them
+ * composites identically.
+ * Alpha isn't baked into the triplets because they are consumed as `rgb(var(--x) / 0.3)`.
+ */
 @theme {
   /* Backgrounds — panes (alpha-aware) */
   --color-base: rgb(var(--bg-primary) / var(--alpha-pane));
@@ -112,10 +95,10 @@
 
   --text-primary: 30 25 15;
   --text-secondary: 75 70 60;
-  /* Darker than an opaque-only palette would need: over the glass these sit on
-     a pane that a dark desktop pulls toward grey, not on #F8F7F5. Also closes
-     most of the gap to dark mode's hierarchy (muted 6:1, faint 3.6:1 there).
-     Floor for both: the light legibility test in windowTransparency.test.ts. */
+  /*
+   * Darker than opaque needs, because a dark desktop greys the pane. The legibility test in
+   * windowTransparency.test.ts is the floor.
+   */
   --text-muted: 100 96 88;
   --text-faint: 140 135 126;
 
@@ -132,19 +115,11 @@
   --shadow-color: 44 31 14;
 }
 
-/* ─── Window transparency ─────────────────────────────────────
-   The three pane alphas are written as INLINE styles on <html> by
-   `uiStore::applyWindow`, derived from one continuous slider value. They are
-   not defined per-level in CSS: the useful amount depends entirely on the
-   wallpaper behind the window, so this is a dial the user turns rather than
-   three points someone else picked.
-
-   These declarations are only the pre-hydrate fallback. Without a value here
-   every alpha is invalid at computed-value time, so the panes paint fully
-   TRANSPARENT and the app flashes as bare glass with floating text
-   before React mounts. Opaque is the safe answer.
-
-   An inline style beats any selector, so there is no specificity to get wrong. */
+/*
+ * ─── Window transparency ───
+ * Pane alphas are inline styles on <html> from `uiStore::applyWindow`. These are only the
+ * pre-hydrate fallback: without one, panes paint fully TRANSPARENT, so default to opaque.
+ */
 :root {
   --alpha-pane: 1;
   --alpha-sidebar: 1;
@@ -155,12 +130,11 @@
   --alpha-email-veil-card: 0;
 }
 
-/* ─── Transparency slider ─────────────────────────────────────
-   A native range input rather than a Radix slider: it is one control, it is
-   keyboard- and VoiceOver-accessible for free, and it avoids a dependency for a
-   single use. WebKit needs the vendor pseudo-elements spelled out — without
-   `-webkit-appearance: none` on the input AND on the thumb, macOS draws its own
-   aqua slider and every rule below is ignored. */
+/*
+ * ─── Transparency slider ───
+ * Native range input for free accessibility. Without `-webkit-appearance: none` on the input AND
+ * thumb, macOS draws its aqua slider and ignores these rules.
+ */
 .cx-slider {
   -webkit-appearance: none;
   appearance: none;
@@ -308,12 +282,10 @@
   box-sizing: border-box;
 }
 
-/* `transparent`, NOT the base colour. The window is a transparent Tauri window
-   with a desktop blur behind the webview (see `glass_macos.rs`), and an
-   opaque body paints straight over it — the blur would be there, correctly
-   configured, and completely invisible. The visible background comes from the
-   panes themselves, which are alpha-aware, so a fully-opaque setting still
-   covers the blur and nothing is lost by not painting it twice. */
+/*
+ * `transparent`, NOT the base colour: an opaque body would paint over the desktop blur
+ * (`glass_macos.rs`). Panes supply the background.
+ */
 body {
   background: transparent;
   color: rgb(var(--text-primary));
@@ -367,11 +339,10 @@ body {
 .tiptap p:last-child {
   margin-bottom: 0;
 }
-/* Styled-HTML blocks (MCP layout="card"/"rich") are editable in place, unlike the
-   sealed signature and quote blocks. Nothing in the block's own markup says so,
-   hence this affordance. Compose-only — it's scoped to .tiptap, so it never
-   reaches the sent HTML or the reading pane. `outline` rather than `border` so it
-   costs no layout and can't shift the design being edited. */
+/*
+ * Affordance for editable styled-HTML blocks. Scoped to .tiptap so it never reaches sent HTML;
+ * `outline`, not `border`, so layout doesn't shift.
+ */
 .tiptap .cx-html-block {
   outline: 1px dashed transparent;
   outline-offset: 3px;
@@ -381,26 +352,20 @@ body {
 .tiptap .cx-html-block:hover {
   outline-color: rgb(var(--border));
 }
-/* Focus keeps the hover treatment's language — a hairline dashed marker, not a
-   solid ring. A designed body is often the WHOLE draft, and a solid accent
-   outline around all of it reads as a validation error on a form field rather
-   than as "this region is preserved markup you can type in". */
+/*
+ * Focus uses a dashed hairline like hover: a solid ring around a whole draft reads as a validation
+ * error.
+ */
 .tiptap .cx-html-block:focus,
 .tiptap .cx-html-block:focus-within {
   outline-color: rgb(var(--accent) / 0.45);
 }
 
-/* Window dragging is driven by the `data-tauri-drag-region` ATTRIBUTE, not by
-   CSS. `-webkit-app-region: drag` is an Electron property and a silent no-op in
-   WKWebView, so markup is the only thing that decides what drags — plus the
-   ACL grant for `core:window:allow-start-dragging`, without which correct
-   markup produces a drag that is authorized away. See gotcha #51.
-
-   All this rule does is stop a drag from *looking* like a text selection.
-   Tauri already calls preventDefault() when it accepts the drag, so this is
-   belt-and-braces for the frame before that, plus it kills the I-beam cursor
-   over a strip that isn't text. Form fields opt back in — selecting text there
-   is the point, and `user-select` inherits. */
+/*
+ * Window dragging uses the `data-tauri-drag-region` attribute, not `-webkit-app-region: drag` (a
+ * no-op in WKWebView), and needs `core:window:allow-start-dragging` (gotcha #51).
+ * This rule only stops a drag looking like a text selection; form fields opt back in.
+ */
 [data-tauri-drag-region] {
   -webkit-user-select: none;
   user-select: none;

@@ -1,10 +1,5 @@
-//! Resolve every attendee on a real calendar to its delivery state.
-//!
-//! Unit tests pin the four-state rule against fixtures; this answers the
-//! question fixtures cannot — what the guest panel will actually SAY about mail
-//! that really exists. Point it at a `.backup` copy, never the live DB
-//! (gotcha #12: two writers on one SQLite file).
-//!
+//! Show what the guest panel will say about real attendees. Use a `.backup` copy, never the live DB
+//! (gotcha #12).
 //!     cargo run -p cxmail-db --example invite_delivery_probe -- /tmp/probe.db
 //!     cargo run -p cxmail-db --example invite_delivery_probe -- /tmp/probe.db Northwind
 

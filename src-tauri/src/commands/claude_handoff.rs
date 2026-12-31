@@ -17,11 +17,9 @@ use crate::{AppState, LockExt};
 /// Read by `cx-open-in-herdr`: unset or empty is this Mac, otherwise an SSH target.
 const HERDR_HOST_VARIABLE: &str = "CX_HERDR_HOST";
 
-/// What the handoff actually did, so the UI can say where it landed.
-///
-/// The mapping is invisible from the outside — the window that opens looks the
-/// same wherever it `cd`ed — so a landing nobody can see is a landing nobody
-/// can correct. `repo.source` names the row that decided it.
+/// What the handoff did, so the UI can say where it landed; `repo.source` names the deciding row,
+/// since the
+/// window looks the same anywhere.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct ClaudeHandoff {
     /// Where the session actually landed.
@@ -212,10 +210,8 @@ pub(crate) async fn open_email_in_terminal(
         serde_json::to_string_pretty(&email_json).unwrap_or_default(),
     )?;
 
-    // Where this session lands. A mapping whose directory is gone — repo moved,
-    // volume unmounted — falls back to the scratch dir and SAYS so, in the
-    // prompt and in the return value. Refusing to open would be the wrong
-    // trade: the point of the handoff is getting the mail in front of Claude.
+    // If the mapped directory is gone, fall back to the scratch dir and SAY so, rather than
+    // refusing to open.
     let (repo, missing_repo_path) = split_for_handoff(mapped_repo, herdr_host.as_deref());
     let landing_dir = repo
         .as_ref()
@@ -264,13 +260,10 @@ pub(crate) async fn open_email_in_terminal(
     })
 }
 
-/// Open a Herdr tab (or standalone Ghostty window) running `launch_path`.
-///
-/// Shared by the email handoff and the chat panel's "Continue in terminal",
-/// so both get the running-instance route and its fallback (gotchas #24, #35).
-///
-/// `herdr_host` comes from `herdr_host()`, and the script must already have been
-/// written for it (gotcha #66). `working_dir` may exist only on that host.
+/// Open a Herdr tab or Ghostty window running `launch_path`, shared with the chat panel (gotchas
+/// #24, #35).
+/// The script must already be written for `herdr_host` (gotcha #66); `working_dir` may exist only
+/// there.
 pub(crate) async fn launch_in_ghostty(
     route: TerminalRoute,
     working_dir: PathBuf,
@@ -282,10 +275,9 @@ pub(crate) async fn launch_in_ghostty(
     let launch_path_for_err = launch_path;
     let scratch_for_spawn = working_dir;
     tokio::task::spawn_blocking(move || -> Result<(), AppError> {
-        // Shared with CXTasks and Onyx: exact checkout identity, fresh tab.
-        // Fall back only when the router is absent, never after a failed or
-        // uncertain Herdr launch (which could otherwise start Claude twice).
-        // Ghostty chosen in Settings skips Herdr even when it's installed.
+        // Fall back only when the Herdr router is absent, never after a failed or uncertain
+        // launch, which could start
+        // Claude twice. Choosing Ghostty in Settings skips Herdr.
         let router = dirs::home_dir()
             .map(|home| home.join(".local/bin/cx-open-in-herdr"))
             .filter(|router| router.is_file())
@@ -329,25 +321,18 @@ pub(crate) async fn launch_in_ghostty(
         // that AppleScript could not carry the working dir and the script.
         match open_in_running_ghostty(&scratch_for_spawn, &launch_path_for_err) {
             Ok(()) => return Ok(()),
-            // Fail OPEN, always: Ghostty quit, `macos-applescript = false`,
-            // declined automation consent, or a pre-1.3 install. None of those
-            // is a reason to refuse the handoff, and each leaves the fallback
-            // below working exactly as it did before.
+            // Always fail OPEN (quit, `macos-applescript = false`, consent declined or pre-1.3
+            // Ghostty): the fallback below still works.
             Err(reason) => log::info!(
                 "claude_handoff: AppleScript route unavailable ({reason}); \
                  falling back to a new Ghostty instance"
             ),
         }
 
-        // Fallback: `open -na` forces a NEW Ghostty instance (required so our
-        // `-e` command is honored even when Ghostty is already running). On
-        // macOS a fresh instance also RESTORES the previous session's saved
-        // windows, so the user got the restored window(s) *plus* our command
-        // window — i.e. duplicate tabs (observed: restored-count + 1). Passing
-        // `--window-save-state=never` as a per-launch CLI override tells this
-        // instance not to restore (and not to save) state, so exactly one
-        // window opens. This does not touch the user's config or their primary
-        // Ghostty instance. See gotchas #24 / ghostty-org/ghostty#9612.
+        // `open -na` forces a new instance so `-e` is honored. A fresh instance restores saved
+        // windows, duplicating tabs;
+        // `--window-save-state=never` prevents that without touching user config (gotchas #24,
+        // ghostty-org/ghostty#9612).
         let ghostty_app = ghostty_app_or_err()?;
         Command::new("/usr/bin/open")
             .arg("-na")
@@ -459,13 +444,9 @@ that account's id with the same folder and uid.\n"
     )
 }
 
-/// Split a resolved mapping on whether its directory is actually there.
-///
-/// Both prompt builders need the same answer and must not disagree: a `cd` into
-/// a directory that no longer exists is worse than no `cd` at all — it turns a
-/// mapping that merely went stale into an error in the user's session. Checked
-/// at use rather than stored, because a repo on an unmounted volume comes back
-/// without anybody editing the row.
+/// Split a mapping on whether its directory exists, for both prompt builders: a `cd` to a missing
+/// directory errors.
+/// Checked at use, since unmounted volumes return.
 pub(crate) fn split_on_existence(mapped: Option<ResolvedRepo>) -> (Option<ResolvedRepo>, Option<String>) {
     match mapped {
         Some(r) if Path::new(&r.repo_path).is_dir() => (Some(r), None),
@@ -482,20 +463,10 @@ pub(crate) fn split_on_existence(mapped: Option<ResolvedRepo>) -> (Option<Resolv
     }
 }
 
-/// The script Ghostty runs.
-///
-/// Two things here are load-bearing:
-///
-/// 1. **The prompt path is absolute.** The cwd is now the repo, not the
-///    directory `prompt.txt` lives in, so the old relative `$(cat prompt.txt)`
-///    would read nothing and start a session with an empty prompt.
-/// 2. **`--add-dir` goes LAST, after the positional prompt.** It is declared
-///    variadic (`--add-dir <directories...>`), so `--add-dir <scratch> "$(cat
-///    …)"` hands the prompt to it as a second directory. Trailing it is
-///    unambiguous under any parser — do not "tidy" the flags to the front.
-///
-/// `--add-dir` is omitted entirely when the session lands in the scratch dir,
-/// which is both unnecessary and the pre-mapping behaviour, byte for byte.
+/// The script Ghostty runs. The prompt path must be absolute, since cwd is the repo.
+///  *`--add-dir` goes LAST, after the positional prompt**: it is variadic and would swallow the
+/// *prompt. Do not move
+/// it to the front. Omit it when landing in the scratch dir.
 fn build_launch_script(claude: &Path, landing: &Path, scratch: &Path, prompt: &Path) -> String {
     let add_dir = if landing == scratch {
         String::new()
@@ -560,35 +531,17 @@ pub async fn get_email_id(
     })
 }
 
-/// The `command` value for a Ghostty surface configuration: the launch script,
-/// **shell-quoted**.
-///
-/// Ghostty does not exec this string — it runs it through a login shell,
-/// `login -flp <user> /bin/bash --noprofile --norc -c exec -l <command>`, so
-/// **bash word-splits it**. Every handoff hits this, because the scratch dir
-/// lives under `~/Library/Application Support/…` and that space is not
-/// optional: unquoted, bash tries to exec `~/Library/Application` and Ghostty
-/// paints a red "failed to launch the requested command".
-///
-/// Note the asymmetry with `initial working directory`, which Ghostty applies
-/// directly and which must therefore be passed RAW — quoting that one puts
-/// literal `'` characters into the path and breaks a `cd` that works today. One
-/// field reaches a shell and the other doesn't; they are not interchangeable
-/// however similar they look sitting next to each other in the record.
+/// Shell-quoted launch script: Ghostty runs `command` through bash, which word-splits the
+/// `Application Support`
+/// path. `initial working directory` is applied directly and must be passed RAW; the two aren't
+/// interchangeable.
 fn ghostty_command(launch_path: &std::path::Path) -> String {
     shell_quote(&launch_path.to_string_lossy())
 }
 
-/// Ask an ALREADY-RUNNING Ghostty for a new window running `launch_path`.
-///
-/// The good path: a window inside the instance the user already has, rather
-/// than a whole second Ghostty in the Dock. Returns `Err(reason)` whenever the
-/// route isn't available so the caller can fall back to `open -na`.
-///
-/// Ghostty 1.3 exposes an AppleScript dictionary (`Ghostty.sdef`, gated on the
-/// config key `macos-applescript`, default true). It is `new window` and NOT
-/// `new tab` — `new tab` answers `errAEEventNotHandled` in 1.3.1 even with no
-/// arguments, so there is nothing to pass differently.
+/// New window in the already-running Ghostty via AppleScript (1.3, `macos-applescript`); `Err`
+/// means fall back to
+/// `open -na`. Use `new window`: `new tab` fails with `errAEEventNotHandled` in 1.3.1.
 fn open_in_running_ghostty(
     working_dir: &std::path::Path,
     launch_path: &std::path::Path,
@@ -597,13 +550,9 @@ fn open_in_running_ghostty(
     let output = Command::new("/usr/bin/osascript")
         .arg("-e")
         .arg("on run argv")
-        // `is running` is answered by Launch Services rather than by an Apple
-        // Event, so this asks WITHOUT launching Ghostty as a side effect. That
-        // is the whole guard: launching it cold restores its saved windows,
-        // which is exactly the mess gotcha #24 needed
-        // `--window-save-state=never` to avoid. A cold start therefore belongs
-        // on the fallback, which handles it and leaves one clean instance for
-        // every later handoff to reuse through this path.
+        // `is running` asks Launch Services without launching Ghostty; a cold start restores saved
+        // windows (gotcha #24),
+        // so it belongs on the fallback.
         .arg("-e")
         .arg(
             r#"if application id "com.mitchellh.ghostty" is not running then error "Ghostty isn't running" number -128"#,
@@ -621,12 +570,9 @@ fn open_in_running_ghostty(
         .arg("end tell")
         .arg("-e")
         .arg("end run")
-        // The paths travel as ARGUMENTS, never interpolated into the script
-        // source: AppleScript string literals escape nothing the way a shell
-        // does, so a `format!`-ed path holding a quote or backslash is a syntax
-        // error inside osascript. Both are absolute, so neither can be mistaken
-        // for an osascript option. Note the two are quoted DIFFERENTLY and must
-        // stay that way — see `ghostty_command`.
+        // Pass paths as ARGUMENTS, never interpolated: AppleScript literals don't escape like a
+        // shell. The two are quoted
+        // DIFFERENTLY and must stay so (see `ghostty_command`).
         .arg(working_dir)
         .arg(&command)
         .output()
@@ -668,10 +614,7 @@ pub(crate) fn find_ghostty_app() -> Option<PathBuf> {
 }
 
 pub(crate) fn find_claude_cli() -> Option<PathBuf> {
-    // GUI apps on macOS don't inherit the shell's PATH, so `/usr/bin/which`
-    // runs against a bare-bones PATH and usually misses user installs.
-    // Ask a login shell to resolve it instead — that picks up whatever the
-    // user has configured in .zshrc / .zprofile / .bash_profile.
+    // GUI apps don't inherit the shell PATH, so ask a login shell to resolve the binary.
     if let Ok(output) = Command::new("/bin/zsh")
         .arg("-lc")
         .arg("command -v claude")
@@ -835,12 +778,9 @@ fn build_copy_prompt(
     missing_repo_path: Option<&str>,
 ) -> String {
     let mut s = format!("{reference}\n");
-    // This prompt is pasted into a session someone else started, in whatever
-    // directory that session happens to be in — so unlike the launched handoff
-    // (which is already there), the repo has to arrive as an instruction. The
-    // path is shell-quoted: `Application Support` is not the only directory on
-    // this machine with a space in it, and an unquoted cd fails in a way that
-    // reads as a bad mapping rather than a bad quote.
+    // This prompt is pasted into someone else's session, so the repo arrives as an instruction.
+    // Shell-quote the path,
+    // as directories have spaces.
     if let Some(repo) = repo {
         s.push_str(&format!(
             "\nIts project is {repo_path} (mapped from {scope} {source}). Unless you are already \
@@ -873,20 +813,9 @@ mod tests {
     use super::*;
     use std::path::Path;
 
-    /// Ghostty's `command` reaches a shell, so it is word-SPLIT — and the
-    /// scratch dir always sits under `~/Library/Application Support/…`, so the
-    /// space is guaranteed rather than exotic. Unquoted, bash tries to exec
-    /// `~/Library/Application` and the handoff dies in a window reading
-    /// "Ghostty failed to launch the requested command".
-    ///
-    /// This shipped broken in cxtasks first, because the probe used to develop
-    /// it lived in a path with no spaces — so it passed repeatedly against a
-    /// string that could never work in production. Hence the real
-    /// `Application Support` shape here rather than a convenient one.
-    ///
-    /// Asserting "one word out, equal to the path in" rather than on the quoted
-    /// string's shape: correct quoting produces `'…'` wrappers that any
-    /// substring assertion would report as a failure on working code.
+    /// Ghostty's `command` is word-split by a shell and the scratch dir always contains
+    /// `Application Support`, so test
+    /// that real shape. Assert one word equal to the input path, not the quoted string.
     #[test]
     fn the_ghostty_command_is_one_word_after_the_shell_splits_it() {
         for path in [
@@ -1036,14 +965,9 @@ mod tests {
         assert!(prompt.starts_with(REFERENCE), "{prompt}");
     }
 
-    /// The whole point of the mapping: land in the repo, and still be able to
-    /// read the email material that lives somewhere else.
-    ///
-    /// **`--add-dir` must come after the positional prompt.** It is declared
-    /// `--add-dir <directories...>` — variadic — so with the flag first, the
-    /// prompt becomes its second directory and the session starts with no
-    /// prompt at all. That failure is quiet (a normal-looking Claude window,
-    /// just empty), which is exactly the kind that survives a manual smoke test.
+    /// Land in the repo yet still read the email material elsewhere. **`--add-dir` must come after
+    /// the positional
+    /// prompt**: it is variadic, and otherwise the session quietly starts with no prompt.
     #[test]
     fn a_mapped_repo_becomes_the_cwd_and_the_scratch_dir_stays_readable() {
         let script = build_launch_script(
@@ -1270,12 +1194,9 @@ mod tests {
         assert!(note.contains("someone@northwind.example"), "{note}");
     }
 
-    /// The other half: paths handed to `osascript` as ARGUMENTS arrive
-    /// byte-identical, which is what lets `open_in_running_ghostty` skip
-    /// AppleScript's own (entirely different) escaping rules. The guard against
-    /// "simplifying" it into a `format!` on the script source. Deliberately
-    /// inert — it echoes an argument and talks to no application, so it opens
-    /// no windows and needs no automation consent.
+    /// `osascript` ARGUMENTS arrive byte-identical; guards against "simplifying" into a `format!`
+    /// script. Inert: opens
+    /// nothing and needs no consent.
     #[test]
     fn osascript_arguments_arrive_verbatim_however_they_are_quoted() {
         for evil in [

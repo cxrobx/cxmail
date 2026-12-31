@@ -328,10 +328,8 @@ export default function CommandPalette({ open, onClose }: CommandPaletteProps) {
       });
     }
 
-    // Category tabs (ids/icons mirror CategoryTabs.tsx). Gated on
-    // !specialView: setSelectedCategory doesn't clear specialView, and
-    // MessageList renders special views before category filters — running
-    // one from Snoozed/Scheduled/etc. would be an invisible no-op.
+    // Gated on !specialView: setSelectedCategory doesn't clear it and special views render first,
+    // so the command would do nothing visible.
     if (!specialView) {
       const categories: { id: EmailCategory | null; label: string; icon: typeof Inbox }[] = [
         { id: null, label: "All", icon: Inbox },

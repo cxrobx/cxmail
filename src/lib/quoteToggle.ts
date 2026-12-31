@@ -1,14 +1,6 @@
 /**
- * Split sanitized HTML into a "main" portion and a trailing "quoted" portion
- * (everything from the first detected quote marker onward, inclusive).
- *
- * The detection runs over top-level nodes only — it does not recurse into
- * arbitrary nesting — and prefers the earliest quote-start so we capture
- * the full "On <date> wrote: ..." trailer.
- *
- * Returns `{ mainHtml: html, quotedHtml: null }` when no quote is detected
- * or when stripping the quote would leave the main body empty (a message
- * that's nothing but a quote isn't really a quoted reply — show it as-is).
+ * Splits off the earliest quote among top-level nodes only.
+ * Returns `quotedHtml: null` when there is no quote or the main body would be empty.
  */
 export interface QuoteSplit {
   mainHtml: string;

@@ -386,10 +386,8 @@ fn generic_transport(account: &Account, password: String) -> Result<SmtpTranspor
     // answer — a host may legitimately run implicit TLS on an odd port.
     providers::security_for_port(port)?;
 
-    // One password serves both transports (the setup form collects
-    // one), and an SMTP login defaults to the IMAP one before the
-    // email — servers that want a non-email login almost always want
-    // the same login on both.
+    // One password serves both transports, and SMTP login defaults to the IMAP one before the
+    // email.
     let username = account
         .smtp_username
         .as_deref()

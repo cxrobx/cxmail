@@ -114,11 +114,10 @@ interface ComposeModalProps {
   inReplyTo?: string;
   referencesHeader?: string;
   accountId?: string;
-  /** Seeds the From ADDRESS (as opposed to `accountId`, the From account).
-   * Set when a compose is continued somewhere else — the inline→floating
-   * pop-out — so an alias the user picked survives the handoff. Ignored when
-   * the account cannot send as it, which is what makes it safe to pass a
-   * snapshot's `from_email` blindly. */
+  /**
+   * Seeds the From ADDRESS (not the account, `accountId`), so a picked alias survives the
+   * inline-to-floating pop-out. Ignored when the account can't send as it.
+   */
   fromAddress?: string;
   replyContext?: { accountId: string; folder: string; uid: number; review?: ThreadReview };
   suggestedReplyText?: string;
@@ -132,18 +131,16 @@ interface ComposeModalProps {
    * "windowed" = body chrome only (FloatingWindow wraps it),
    * "inline" = bordered card embedded in another component (e.g., ReadingPane). */
   composeSurface?: ComposeSurface;
-  /** Called when the inline composer's pop-out icon is clicked. Receives the
-   * current draft snapshot, the latest SavedDraftRef (or null if no save
-   * has landed yet), and the modal's currently selected From account id —
-   * which may differ from the receiving account when the user changed the
-   * From dropdown — so the floating window continues with the same draft
-   * AND the same sender. */
+  /**
+   * Pop-out icon callback: the draft snapshot, the latest SavedDraftRef (null if no save yet), and
+   * the selected From account id, which may differ from the receiving account.
+   */
   onPopOut?: (snapshot: OutgoingEmail, draftRef: SavedDraftRef | null, accountId?: string) => void;
-  /** Called with the draft this modal currently edits (null before the first
-   * save lands, and again whenever autosave moves it to a new UID) plus the
-   * From account. The floating-window host uses it to keep the window keyed to
-   * its draft, so a click on that draft's row focuses this window instead of
-   * opening a second one. */
+  /**
+   * Called with the draft being edited (null before the first save, and again when autosave
+   * changes the UID) and the From account, so the host window stays keyed to its draft and
+   * clicking that draft focuses it.
+   */
   onDraftRefChange?: (ref: SavedDraftRef | null, accountId: string | undefined) => void;
 }
 
@@ -152,12 +149,9 @@ interface Recipient {
   email: string;
 }
 
-// SignatureBlock and QuotedBlock store their content in an `html` attribute
-// rather than as editor children, so editor.getText() walks past them and
-// produces a plain-text body that's missing the signature and the quoted
-// thread. We compensate by registering text serializers that read the `html`
-// attribute and convert it to text via the DOM. Callers should always go
-// through this helper instead of editor.getText() for outgoing plain bodies.
+// editor.getText() misses SignatureBlock and QuotedBlock, which keep content in an `html`
+// attribute; serializers convert it. Always use this helper, not editor.getText(), for outgoing
+// plain bodies.
 function htmlToText(html: string): string {
   if (!html) return "";
   const tmp = document.createElement("div");
@@ -235,10 +229,8 @@ export default function ComposeModal({
   const { accounts } = useAccountStore();
   const { selectedAccountId } = useMailStore();
   const { undoSendDelaySeconds, setActiveSend, lastFromAccountId } = useUIStore();
-  // Default From: explicit prop (replies/drafts) > sidebar-selected account >
-  // last-used From on a fresh compose (unified inbox has no account context) >
-  // first account. lastFromAccountId is validated against the live account
-  // list so a deleted account can't be resolved.
+  // Default From: explicit prop > sidebar-selected account > last-used From on a fresh compose >
+  // first account. lastFromAccountId is validated so a deleted account can't be resolved.
   const defaultAccountId =
     propAccountId ||
     selectedAccountId ||
@@ -248,11 +240,9 @@ export default function ComposeModal({
   const resolvedAccountId = fromOverrideId ?? defaultAccountId;
   const fromAccount = accounts.find((a) => a.id === resolvedAccountId);
 
-  // Send-as: the From picker selects an ADDRESS, not an account
-  // An account can own aliases, and a reply to mail that arrived at one should
-  // go out from that alias. `sendAsByAccount` is filled per account from
-  // `list_send_as` (primary first, aliases after); an account still loading
-  // contributes its own address, so the picker never briefly loses a row.
+  // The From picker selects an ADDRESS, since accounts can have aliases. `sendAsByAccount` comes
+  // from `list_send_as` (primary first); a loading account contributes its own address so no row
+  // is lost.
   const [sendAsByAccount, setSendAsByAccount] = useState<Record<string, SendAsAddress[]>>({});
   // The address the user picked. Separate from the reply default below so a
   // late-arriving default can never overwrite a choice already made.
@@ -422,10 +412,8 @@ export default function ComposeModal({
   replyContextRef.current = replyContext;
   const fromAddressOverrideRef = useRef<string | null>(fromAddressOverride);
   fromAddressOverrideRef.current = fromAddressOverride;
-  // Tell the host which draft this modal edits now. Read through a ref: the
-  // window manager passes an inline callback whose identity changes on every
-  // window-store render (each drag frame), and this must fire on ref changes
-  // only — not re-fire, and re-set the store, on every one of those renders.
+  // Read through a ref: the host's callback identity changes on every window-store render (each
+  // drag frame), and this must fire only on ref changes.
   const onDraftRefChangeRef = useRef(onDraftRefChange);
   onDraftRefChangeRef.current = onDraftRefChange;
   useEffect(() => {
@@ -486,14 +474,10 @@ export default function ComposeModal({
     [],
   );
 
-  // Load the account's send-as addresses, the reply default, and the contextual
-  // signature that belongs to the resulting From — in ONE effect, and all of it
-  // before `signatureLoaded` flips.
-  //
-  // The ordering is the point: the signature is inserted exactly once
-  // (`signatureInsertedRef`), so an alias's signature that arrives after that
-  // insertion never reaches the editor. Resolving the From first is what lets
-  // a reply to mail that came in on an alias open already signed as the alias.
+  // Load send-as addresses, the reply default and the From's signature in ONE effect, all before
+  // `signatureLoaded` flips.
+  // The signature is inserted exactly once (`signatureInsertedRef`), so an alias's signature
+  // arriving later would never reach the editor.
   useEffect(() => {
     if (!resolvedAccountId) return;
     const accountId = resolvedAccountId;
@@ -587,10 +571,8 @@ export default function ComposeModal({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [accounts.map((a) => a.id).join(",")]);
 
-  // The signature insertion effect handles new compose (insert fresh
-  // signatureBlock) and edit-existing-draft (already contains marker — skip). A
-  // reopened draft that another client saved has lost those markers, so its
-  // structure is recovered first or TipTap flattens it (T186).
+  // A reopened draft saved by another client has lost its signature markers, so recover its
+  // structure first or TipTap flattens it (T186).
   const initialContent = useMemo(
     () => (draftContext ? recoverForeignDraftHtml(defaultBody || "") : defaultBody || ""),
     // draftContext is fixed for the life of the window.
@@ -624,17 +606,13 @@ export default function ComposeModal({
   });
 
   const buildOutgoingEmail = (): OutgoingEmail => {
-    // Edits typed inside a styled-HTML block bypass ProseMirror entirely, so the
-    // document still holds pre-edit markup until this runs. Every serializing
-    // path — autosave snapshot, send, schedule-send, pop-out — funnels through
-    // here, which is why this one call is enough. The dispatch is synchronous,
-    // so getHTML() below already sees the edit.
+    // Edits in a styled-HTML block bypass ProseMirror, so the document is stale until this runs.
+    // Every serializing path funnels through here, and the dispatch is synchronous.
     flushHtmlBlockEdits();
     return {
-      // The resolved send-as address, not the account's — an alias reply must
-      // put the alias on the wire. `resolve_from` in the backend validates it
-      // and refuses anything this account cannot send as, so a stale override
-      // is caught before SMTP, not after.
+      // The resolved send-as address, not the account's, so an alias reply goes out from the
+      // alias. The backend's `resolve_from` refuses addresses this account can't send as, before
+      // SMTP.
       from_email: fromAddress?.email || fromAccount?.email || "",
       from_name: fromAddress?.display_name ?? fromAccount?.display_name ?? null,
       to: to.map((r) => ({ name: r.name, email: r.email })),
@@ -653,14 +631,8 @@ export default function ComposeModal({
   };
 
   /**
-   * The live draft, as the validator sees it.
-   *
-   * Rebuilt on every call rather than memoized — Validate must judge what is
-   * on screen right now, and a stale snapshot would report findings the user
-   * has already fixed. `getText()` excludes the signature and quoted-history
-   * nodes' inner text, which is what we want: neither is the user's prose for
-   * this message, and flagging a signature's placeholder or an old quoted
-   * "[Name]" would be noise on every single draft.
+   * The live draft for Validate, rebuilt on every call so it never judges stale content.
+   * `getText()` excludes signature and quoted text on purpose, to avoid noise.
    */
   const getDraftSnapshot = useCallback((): DraftSnapshot => {
     flushHtmlBlockEdits();
@@ -717,11 +689,8 @@ export default function ComposeModal({
     return false;
   };
 
-  // Insert the user's signature (and quoted block when forwarding/replying) into
-  // the editor once the identity has loaded. Triggers on `quotedHtml` (covers
-  // reply, reply-all, AND forward — none of which is implied by `replyContext`
-  // alone) and preserves any defaultBody content (e.g., from SmartReplies).
-  // Skip if the editor already contains a signature marker (edit-existing-draft).
+  // Insert signature and quoted block once identity loads; keyed on `quotedHtml` (covers reply,
+  // reply-all and forward), preserving defaultBody. Skip if a signature marker already exists.
   useEffect(() => {
     if (!editor) return;
     if (!signatureLoaded) return;
@@ -782,15 +751,10 @@ export default function ComposeModal({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [editor, to, cc, bcc, subject, attachments, trackOpens, inReplyTo, referencesHeader, reloadHeaders, fromAccount, fromAddress?.email]);
 
-  // Rebase the saved-hash baseline after an MCP reload settles. Declared AFTER the
-  // snapshot effect so React runs it later in the SAME commit — by which point
-  // latestDraftRef already holds the final buildOutgoingEmail() for the reloaded
-  // content (the snapshot effect / editor "update" refreshed it). Seeding the
-  // baseline from that exact object is what makes the pending debounced autosave
-  // (which reads the same latestDraftRef) see hash equality and skip — with zero
-  // dependence on byte-parity between two OutgoingEmail construction paths, the
-  // fragility that let the reload re-save and re-mint the UID. A genuine user edit
-  // after the reload mutates latestDraftRef, so the hashes diverge and it still saves.
+  // Rebase the saved hash after an MCP reload. Declared AFTER the snapshot effect so
+  // latestDraftRef already holds the final content; seeding from that object keeps the pending
+  // autosave from re-saving and re-minting the UID.
+  // A real user edit still diverges and saves.
   useEffect(() => {
     if (reloadSettleTick === 0) return;
     if (reloadSettleRequestRef.current !== reloadRequestRef.current) return;
@@ -800,15 +764,9 @@ export default function ComposeModal({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [reloadSettleTick]);
 
-  // Capture the initial draft hash once the signature has been inserted, so we can
-  // tell whether the user has actually changed anything since open.
-  //
-  // lastSavedHashRef must ONLY be seeded when an IMAP draft already exists at this
-  // hash (i.e., we're editing an existing draft, draftContext is set). For new
-  // compose / reply / forward / smart-reply seeded bodies, no IMAP save has
-  // happened yet — seeding lastSavedHashRef would make saveOrEdit() see "current
-  // == lastSaved" and silently skip the first save, so handleSaveDraft would
-  // close the modal without anything reaching IMAP.
+  // Capture the initial hash once the signature is in.
+  // Seed lastSavedHashRef ONLY when editing an existing IMAP draft (draftContext set); otherwise
+  // the first save is silently skipped and closing loses the draft.
   useEffect(() => {
     if (!editor) return;
     if (!signatureInsertedRef.current) return;
@@ -820,10 +778,10 @@ export default function ComposeModal({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [editor, signatureHtml, signatureLoaded]);
 
-  // After a change of From: take the draft out of the account it was saved in.
-  // Runs on the save queue, where a save that was queued before the change may
-  // get to it first. A revision from another device that nobody has looked at
-  // yet stays until it's decided which one to keep; that saves again.
+  // After a change of From, take the draft out of its old account, on the save queue (an earlier
+  // queued save may run first).
+  // An unseen revision from another device stays until the user decides which to keep; that saves
+  // again.
   const leaveOldAccount = useCallback(async () => {
     if (mcpReloadPendingRef.current) return;
     const ref = draftContextStateRef.current;
@@ -846,21 +804,14 @@ export default function ComposeModal({
     }
   }, []);
 
-  // Serial save queue. Each call chains a closure that runs after all earlier saves
-  // complete. The closure snapshots `latestDraftRef` at execution time and skips
-  // when nothing has changed (hash match) — so multiple back-to-back enqueues
-  // collapse to at most one network round-trip.
-  //
-  // - P1.2: a finalized check AFTER the await deletes the just-created draft if we
-  //   were finalized while waiting (prevents send/discard/pop-out orphans).
-  // - P1.3: returns a Promise that resolves when this save attempt completes, so
-  //   manual Save Draft / pop-out can `await saveOrEdit()` to flush before closing.
-  // - P2: synchronously updates `draftContextStateRef.current` BEFORE queuing the
-  //   React state update, so the next chained save sees the new UID and uses
-  //   `editDraft` instead of duplicating with another `saveDraft`.
-  // `throwOnError: true` lets manual callers (Save Draft button) distinguish
-  // a real failure from a no-op skip — autosave callers keep the default of
-  // toast-and-swallow so a single network blip doesn't blow up the queue.
+  // Serial save queue: each save snapshots `latestDraftRef` when it runs and skips on a hash
+  // match.
+  // A finalized check after the await deletes a just-created draft (no send/discard/pop-out
+  // orphans).
+  // `draftContextStateRef.current` is updated before the state update so the next save uses
+  // `editDraft`, not a duplicate.
+  // `throwOnError: true` lets manual callers see real failures; autosave keeps the default of
+  // toast-and-swallow.
   const saveOrEdit = useCallback(
     async (opts?: { throwOnError?: boolean }): Promise<SavedDraftRef | null> => {
       const throwOnError = opts?.throwOnError ?? false;
@@ -1008,11 +959,9 @@ export default function ComposeModal({
     return () => { editor.off("update", onUpdate); };
   }, [editor, scheduleAutosave]);
 
-  // A review describes the draft it ran against. Once the body changes the
-  // count is no longer true, and a stale number on the Validate badge is worse
-  // than none — it invites trusting a review of text that no longer exists.
-  // Cleared only while the panel is closed; an Apply from the panel edits the
-  // body too, and that count is already correct.
+  // A stale count on the Validate badge invites trusting a review of text that no longer exists.
+  // Cleared only while the panel is closed, since an Apply from the panel already has a correct
+  // count.
   useEffect(() => {
     if (!editor || assistLaunch) return;
     const clear = () => setReviewCount(undefined);
@@ -1071,13 +1020,9 @@ export default function ComposeModal({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Fetch the freshly-edited draft from the new UID and apply it in place. The
-  // field values come from `fresh` (the fetchBody result) and the body from the
-  // editor's canonical post-parse HTML — NOT from the event envelope, which
-  // carries only identifiers. After applying, it bumps reloadSettleTick; the
-  // reseed effect then rebases the saved-hash onto the settled snapshot so the
-  // debounced autosave these state changes schedule sees "no change" and skips,
-  // instead of re-saving (which would re-mint the UID and clobber).
+  // Fields come from `fresh` (fetchBody) and the body from the editor's post-parse HTML, not the
+  // event envelope. reloadSettleTick then rebases the saved hash so autosave doesn't re-save
+  // (which would re-mint the UID and clobber).
   const applyMcpReload = useCallback(async (env: McpActivity) => {
     if (!editor) return;
     const request = ++reloadRequestRef.current;
@@ -1117,13 +1062,10 @@ export default function ComposeModal({
       // the signature-insertion effect from appending a second signature.
       signatureInsertedRef.current = true;
 
-      // Adopt the reloaded content as the saved baseline so the debounced autosave
-      // these setState/setContent calls just scheduled treats it as unchanged and
-      // skips (a spurious save here re-mints the UID and re-opens the edit race).
-      // Do NOT seed lastSavedHashRef from a hand-built OutgoingEmail — the autosave
-      // compares against latestDraftRef (rebuilt by the snapshot effect via
-      // buildOutgoingEmail), so seed from that same source. Bump the tick; the
-      // reseed effect above sets the baseline once the snapshot has settled.
+      // Adopt the reload as the saved baseline, or autosave re-saves, re-mints the UID and reopens
+      // the edit race.
+      // Do NOT seed lastSavedHashRef from a hand-built OutgoingEmail; bump the tick so the effect
+      // above seeds it from latestDraftRef.
       setLastSavedAt(new Date());
       reloadSettleRequestRef.current = request;
       setReloadSettleTick((t) => t + 1);
@@ -1178,11 +1120,9 @@ export default function ComposeModal({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [applyMcpReload]);
 
-  // T666: while this window holds a saved draft, watch the account's Drafts
-  // folder for revisions saved on another device. The backend shares one IDLE
-  // connection per account across windows and closes it with the last lease;
-  // a newer revision arrives as the same `draft-updated` event the listener
-  // above handles.
+  // While this window holds a saved draft, watch Drafts for revisions from other devices (T666).
+  // The backend shares one IDLE connection per account; a newer revision arrives as
+  // `draft-updated`.
   const hasSavedDraft = draftContextState !== null;
   useEffect(() => {
     if (!hasSavedDraft || !resolvedAccountId) return;
@@ -1317,10 +1257,8 @@ export default function ComposeModal({
     setShowTemplateMenu(false);
   };
 
-  // Swap the signature in place — a surgical DOM edit of the existing
-  // [data-cx-signature] / .email-signature node. Do NOT re-run the insertion
-  // effect: it appends quotedBlock unconditionally and would duplicate the
-  // quote on replies. Shared by both From handlers and the Signature picker.
+  // Swap the signature by editing the DOM node in place. Do NOT re-run the insertion effect, which
+  // would duplicate the quote on replies.
   const swapSignature = useCallback(
     (newSig: string | null, newName?: string | null) => {
       setSignatureHtml(newSig);
@@ -1414,13 +1352,9 @@ export default function ComposeModal({
   );
 
   /**
-   * Pick a From ADDRESS from the menu.
-   *
-   * Same account — the ordinary alias switch — is cheap: the draft stays where
-   * it is and only the signature moves, so it deliberately does NOT go through
-   * `handleFromChange`, which deletes the autosaved draft and re-creates it in
-   * another account's Drafts folder. A different account still needs all of
-   * that, and carries the chosen address through it.
+   * Same account: only the signature changes. It deliberately skips `handleFromChange`, which
+   * deletes the autosaved draft and re-creates it in another account; a different account needs
+   * that.
    */
   const handleFromAddressChange = useCallback(
     async (address: SendAsAddress) => {
@@ -1525,10 +1459,8 @@ export default function ComposeModal({
         useUIStore.getState().setLastFromAccountId(resolvedAccountId);
       }
 
-      // Capture AI-draft → sent diff for voice learning. For delayed sends we defer the
-      // log until "send-completed" fires (so cancelled sends don't pollute the dataset).
-      // Logged for both reply (replyContext) and fresh-compose (mode === "new" with a To address)
-      // — recipientEmail is recorded so the per-recipient learning column gets populated.
+      // Capture the AI-draft to sent diff for voice learning, for replies and new mail with a To.
+      // Delayed sends log only on "send-completed", so cancelled sends don't pollute the data.
       let voiceLearning:
         | {
             accountId: string;
@@ -1614,11 +1546,8 @@ export default function ComposeModal({
     if (!resolvedAccountId || !canFinalize()) return;
     if (autosaveTimerRef.current) clearTimeout(autosaveTimerRef.current);
     try {
-      // Enqueue + await. The serial queue ensures any in-flight save plus this
-      // explicit save both complete before we close. throwOnError makes a real
-      // failure visible — without it we'd close the modal on a failed save and
-      // the user would lose their work with no warning. saveOrEdit dispatches
-      // cxmail:refresh-messages internally after the post-save folder sync.
+      // Enqueue and await so in-flight saves finish before closing. throwOnError makes a failed
+      // save visible, or closing would lose the user's work.
       await saveOrEdit({ throwOnError: true });
       useUIStore.getState().addToast({
         type: "success",
@@ -1663,12 +1592,8 @@ export default function ComposeModal({
   const handlePopOut = async () => {
     if (!onPopOut || !canFinalize()) return;
     if (autosaveTimerRef.current) clearTimeout(autosaveTimerRef.current);
-    // Force a flush of any unsaved typing — `await saveQueueRef.current` only
-    // drains saves that were already enqueued by the 2s debounce, so it can
-    // miss the last 0–2s of typing. saveOrEdit() chains onto the queue and
-    // hashes-out a no-op when nothing changed, so this is safe even when
-    // there's nothing to save. Without this, the floating window would mount
-    // pointing at a stale draftContext UID and could leave IMAP out of sync.
+    // Force a flush: awaiting `saveQueueRef.current` misses the last 0–2s of typing not yet
+    // enqueued by the 2s debounce. Otherwise the floating window mounts on a stale draft UID.
     try {
       await saveOrEdit({ throwOnError: true });
     } catch (e) {
@@ -1781,10 +1706,8 @@ export default function ComposeModal({
 
       {/* Recipients */}
       <div className="border-b border-border-subtle">
-        {/* From selector — an ADDRESS picker, not an account picker: an account
-            can own aliases and a reply to mail that came in on one goes out from
-            it. Hidden when there is exactly one address to choose from, which is
-            the single-account no-alias case and keeps today's chrome. */}
+        {/* From picker lists ADDRESSES, not accounts (aliases). Hidden when there is only one
+            address. */}
         {shouldShowFromPicker(fromAddressOptions) && (
           <div className="relative flex items-center gap-2 px-4 py-1.5">
             <span className="shrink-0 text-xs text-content-muted">From:</span>
@@ -1816,10 +1739,8 @@ export default function ComposeModal({
                         className="h-2 w-2 shrink-0 rounded-full"
                         style={{
                           backgroundColor: optionAccount?.color || "#0a84ff",
-                          // An alias is drawn as a hollow dot in its account's
-                          // colour: same mailbox, different address, and the
-                          // relationship has to be readable at a glance in a
-                          // flat list.
+                          // An alias is a hollow dot in its account's colour: same mailbox,
+                          // different address.
                           opacity: option.is_primary ? 1 : 0.45,
                         }}
                       />
@@ -1972,10 +1893,8 @@ export default function ComposeModal({
       <div
         className={`flex-1 overflow-auto ${isFloating ? '' : 'max-h-[300px]'}`}
         onKeyDown={(e) => {
-          // ⌘K opens the link field. Claimed here rather than in a ProseMirror
-          // keymap so it also works inside a styled HTML block, and
-          // preventDefault is what tells the app-wide handler not to open the
-          // command palette.
+          // ⌘K is claimed here, not in a ProseMirror keymap, so it works in styled HTML blocks;
+          // preventDefault keeps the app from opening the command palette.
           if (isLinkShortcut(e)) {
             e.preventDefault();
             setLinkOpenSignal((n) => n + 1);
@@ -2421,12 +2340,8 @@ function EditorToolbar({
 }) {
   if (!editor) return null;
 
-  // Inside a styled-HTML block the caret is the browser's, not ProseMirror's —
-  // the block stops the events that would keep ProseMirror's selection current
-  // (see composeNodes.ts). Running a TipTap command there would apply formatting
-  // at whatever position ProseMirror last knew about, somewhere else in the
-  // draft. The equivalent contentEditable command targets the real caret and
-  // leaves the block's surrounding inline styles alone.
+  // In a styled-HTML block ProseMirror's selection is stale (see composeNodes.ts), so a TipTap
+  // command would format elsewhere. Use the contentEditable command on the real caret.
   const format = (nativeCommand: string, tiptapCommand: () => void, value?: string) => {
     if (isEditingHtmlBlock()) {
       try {

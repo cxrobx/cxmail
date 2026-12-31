@@ -446,14 +446,8 @@ pub async fn update_google_calendar_event(
         }
         id
     };
-    // Push the change to any Zoom meeting backing this event. Non-fatal by
-    // design: the Google edit the user asked for has already landed, and the
-    // background reconciler retries — failing the whole command here would make
-    // a Zoom outage look like a broken calendar.
-    //
-    // Awaited BEFORE the read-back guard is taken; holding a `MutexGuard`
-    // across an `.await` does not compile (it is `!Send`) and, worse, would
-    // block every other DB reader for the duration of an HTTP call (gotcha #11).
+    // Zoom update is non-fatal: the Google edit landed and the reconciler retries.
+    // Await BEFORE taking the read-back guard: never hold a DB lock across HTTP (gotcha #11).
     if let Err(error) = gcal_sync_zoom(state.inner(), refreshed_id).await {
         log::warn!("Zoom reconcile after calendar update failed: {error}");
     }
@@ -468,13 +462,7 @@ async fn gcal_sync_zoom(state: &AppState, gcal_event_row_id: i64) -> Result<(), 
     crate::email::zoom_sync::reconcile_event(&state.db, gcal_event_row_id).await
 }
 
-/// Delete a Google Calendar event, optionally telling its guests.
-///
-/// `notify` is **explicit and required** because this is one of the few actions
-/// that puts real mail in other people's inboxes, and every such path in this
-/// app is gated on a human decision (compose has undo-send, invitations have the
-/// approval card). The caller has to have asked; there is no implicit default
-/// that quietly emails a client's whole team.
+/// `notify` is explicit and required: this emails other people, so it needs a human decision.
 #[tauri::command]
 pub async fn delete_google_calendar_event(
     state: State<'_, AppState>,
@@ -487,11 +475,8 @@ pub async fn delete_google_calendar_event(
             .ok_or_else(|| AppError::NotFound("Google Calendar event not found".to_string()))?
     };
     let (account, client) = account_and_client(state.inner(), &row.account_id).await?;
-    // Tombstone the Zoom link BEFORE the Google delete. The mirror row is about
-    // to be deleted, and with it the only join between the event and its
-    // meeting — so a crash between the two calls would otherwise leave a real
-    // Zoom meeting running with nothing at all pointing at it. Written first, the
-    // tombstone survives and the reaper finishes the job.
+    // Tombstone the Zoom link BEFORE the Google delete, so a crash can't leave a meeting with
+    // nothing pointing at it.
     let zoom_link_id = {
         let conn = state.db.safe_lock();
         let link_id = db::zoom::get_by_local_event(&conn, row.id)
@@ -505,16 +490,9 @@ pub async fn delete_google_calendar_event(
         }
         link_id
     };
-    // Cancelling used to pass `SendUpdates::None`, so the meeting disappeared
-    // from this calendar and stayed on everyone else's.
-    //
-    // Two independent conditions must BOTH hold before a cancellation notice
-    // goes out, and the asymmetry is deliberate: the caller can always choose
-    // silence, and can never force mail the rule would not send. Invariant #6 —
-    // a frontend value that can only ever *reduce* the blast radius is safe to
-    // honour; one that could widen it is not. So a compromised or buggy caller
-    // passing `notify: true` on an event nobody was ever told about still sends
-    // nothing.
+    // Send cancellations only if both the caller and the rule agree. A caller can choose silence
+    // but never force
+    // mail (invariant #6).
     let cancel_updates = {
         let conn = state.db.safe_lock();
         let notified = db::invite_notifications::notified_emails(
@@ -552,11 +530,9 @@ pub async fn delete_google_calendar_event(
             }
             Ok(())
         }
-        // 403 means someone else organizes this event, so "delete" degrades to
-        // "decline as an attendee" — the event goes on existing and so must its
-        // conferencing. In practice CXMail never attaches a Zoom meeting to an
-        // event it does not organize, so there should be nothing to undo; the
-        // revert is here so that guarantee is structural rather than argued.
+        // 403 means someone else organizes it, so delete becomes decline and the meeting must
+        // survive; revert the
+        // tombstone.
         Err(AppError::CalendarApi(403, _)) => {
             if let Some(link_id) = zoom_link_id {
                 let conn = state.db.safe_lock();
@@ -593,14 +569,9 @@ pub async fn delete_google_calendar_event(
                         ..Default::default()
                     },
                     fresh.etag.as_deref(),
-                    // A decline that notifies nobody is not a decline: here we
-                    // are an attendee, not the organizer, so the ledger rule
-                    // does not apply — the organizer demonstrably knows about
-                    // their own event, and telling them we are not coming is the
-                    // entire content of the action. It still honours an explicit
-                    // `notify: false`, because overriding a deliberate "do not
-                    // email anyone" is not ours to do; that is the same choice
-                    // Google's own UI offers.
+                    // As an attendee, declining must tell the organizer, so the ledger rule
+                    // doesn't apply. An explicit
+                    // `notify: false` is still honoured, as Google's UI offers.
                     if notify {
                         SendUpdates::All
                     } else {
@@ -619,10 +590,9 @@ pub async fn delete_google_calendar_event(
             )?;
             Ok(())
         }
-        // The Google delete failed for some other reason, so the event still
-        // exists. Revert the tombstone or the reaper would delete a meeting that
-        // is still attached to a live event — the exact mistake the
-        // positive-evidence rule exists to prevent.
+        // The Google delete failed, so the event still exists: revert the tombstone or the reaper
+        // deletes a live event's
+        // meeting.
         Err(error) => {
             if let Some(link_id) = zoom_link_id {
                 let conn = state.db.safe_lock();
@@ -663,10 +633,9 @@ pub async fn send_google_calendar_invites(
             "This event has no attendees to notify".to_string(),
         ));
     }
-    // Capture who we are about to have Google notify, before the list is moved
-    // into the patch. This is the only moment the fact exists anywhere: Google
-    // records nothing about invitation delivery on the event, so if it is not
-    // written down here it is unrecoverable (see `db::invite_notifications`).
+    // Capture who is about to be notified before the list moves into the patch; Google records
+    // nothing about
+    // delivery, so otherwise it's lost (see `db::invite_notifications`).
     let notified: Vec<String> = attendees
         .iter()
         .filter_map(|attendee| attendee.email.clone())

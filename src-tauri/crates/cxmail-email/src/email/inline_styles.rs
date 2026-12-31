@@ -1,10 +1,9 @@
 use regex::Regex;
 use std::sync::LazyLock;
 
-/// Base font style applied to all block elements — matches Gmail's native compose defaults.
-/// `text-size-adjust:100%` disables Chromium/WebKit's mobile font-boosting, which would
-/// otherwise scale wrapped paragraphs while leaving short single-line blocks at the
-/// declared size — producing visibly mismatched greeting/body/sign-off in Gmail mobile.
+/// Base style for block elements, matching Gmail's compose. `text-size-adjust:100%` stops mobile
+/// font-boosting
+/// from mismatching greeting, body and sign-off.
 const BASE_STYLE: &str =
     "font-family:Arial,Helvetica,sans-serif;font-size:13px;color:#222222;-webkit-text-size-adjust:100%;text-size-adjust:100%";
 
@@ -32,15 +31,9 @@ static STYLE_ATTR_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"(?i)style\s*=\s*"([^"]*)""#).unwrap()
 });
 
-/// Anchored regex matching a single CSS declaration (no surrounding whitespace) that
-/// `apply_inline_font_styles` itself injects. Used to make the merge step idempotent:
-/// when a re-run sees an already-styled block, we strip our own previously-injected
-/// declarations from the existing style before prepending the new base. Without this,
-/// CSS last-wins lets a legacy `font-size:small` override the new `font-size:13px`.
-///
-/// The patterns are intentionally narrow — they only match property+value pairs this
-/// file injects. User-supplied declarations (e.g. `font-size:18px`, `color:#0a84ff`,
-/// `font-weight:bold` on a signature `<p>`) do not match and pass through unchanged.
+/// Matches only declarations `apply_inline_font_styles` injects, so re-runs can strip ours first;
+/// otherwise
+/// CSS last-wins keeps legacy values. User declarations pass through.
 static OUR_DECL_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"(?ix)
         ^ (?:
@@ -59,11 +52,9 @@ static OUR_DECL_RE: LazyLock<Regex> = LazyLock::new(|| {
     "#).unwrap()
 });
 
-/// Applies Gmail-style inline font styles to all block-level elements in outgoing HTML.
-///
-/// - Tags without a `style` attribute get one injected.
-/// - Tags with an existing `style` attribute get base styles prepended (existing properties
-///   override via CSS last-wins rule).
+/// Inject Gmail-style font styles on block elements. Existing `style` gets the base prepended, so
+/// its own
+/// properties win.
 pub fn apply_inline_font_styles(html: &str) -> String {
     if html.is_empty() {
         return String::new();
@@ -77,11 +68,9 @@ pub fn apply_inline_font_styles(html: &str) -> String {
             let tag_style = style_for_tag(tag_name);
 
             if let Some(style_caps) = STYLE_ATTR_RE.captures(full_match) {
-                // Existing style — strip any of OUR previously-injected declarations
-                // (idempotency: a draft saved with old code carries `font-size:small`
-                // baked into the style attr; we must remove it before prepending the
-                // new base, or CSS last-wins keeps the bug). Anything not matching
-                // OUR_DECL_RE is user content and passes through.
+                // Strip our earlier declarations before prepending the base, or a legacy
+                // `font-size:small` wins by CSS
+                // last-wins. Anything else is user content.
                 let existing = style_caps.get(1).unwrap().as_str();
                 let kept: Vec<&str> = existing
                     .split(';')
@@ -123,9 +112,7 @@ mod tests {
         assert_eq!(apply_inline_font_styles(""), "");
     }
 
-    /// Asserts that `decl` appears as an independent CSS declaration in `haystack`,
-    /// not as a substring of a longer declaration. Anchored on `;`, whitespace, or
-    /// quote so that e.g. `text-size-adjust:100%` is NOT satisfied by the longer
+    /// Assert `decl` is an independent declaration, so `text-size-adjust:100%` isn't satisfied by
     /// `-webkit-text-size-adjust:100%`.
     fn has_decl(haystack: &str, decl: &str) -> bool {
         let pattern = format!(r#"(?:^|[;"\s]){}(?:[;"\s]|$)"#, regex::escape(decl));

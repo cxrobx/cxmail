@@ -322,10 +322,9 @@ mod tests {
         conn
     }
 
-    /// `insert_detected` is intentionally a no-op on an existing row, which is
-    /// right for the sync path and is exactly why a detector *fix* cannot reach
-    /// mail already stored. `refresh_detected` is the migration-only escape
-    /// hatch, and these are the properties that make it safe.
+    /// `insert_detected` is deliberately a no-op on an existing row, so a detector fix can't reach
+    /// stored mail.
+    /// `refresh_detected` is the migration-only escape hatch; these properties make it safe.
     #[test]
     fn refresh_detected_corrects_a_wrong_row_without_resurrecting_a_dismissal() {
         let conn = setup();
@@ -401,10 +400,9 @@ mod tests {
         assert_eq!(dtstart, "2026-08-13T16:30:00Z");
     }
 
-    /// Regression for the ISO-vs-`datetime('now')` lexicographic bug — see
-    /// `scheduled::tests` for the full explanation. An event earlier *today*
-    /// (UTC midnight) is in the past and must NOT linger as "upcoming"; raw
-    /// string compare wrongly kept it until the UTC clock rolled past midnight.
+    /// Regression for the ISO-vs-`datetime('now')` lexicographic bug (see `scheduled::tests`): an
+    /// event earlier
+    /// today in UTC must not linger as "upcoming".
     #[test]
     fn list_upcoming_excludes_event_earlier_today_includes_future() {
         let conn = setup();

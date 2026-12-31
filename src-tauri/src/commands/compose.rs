@@ -44,11 +44,9 @@ pub async fn send_email(
     };
 
     let mut email = email;
-    // Validate the From before anything reaches SMTP. Unlike the draft path,
-    // `smtp::send_email` has always honoured `from_email` verbatim — so
-    // without this an arbitrary address from the frontend would go out on the
-    // wire. Resolving also normalizes the spelling and picks up the alias's
-    // own display name.
+    // Validate From before SMTP: `smtp::send_email` honours `from_email` verbatim, so an arbitrary
+    // frontend address
+    // would be sent.
     let from = resolve_from(&state, &account, &email)?;
     email.from_email = from.email.clone();
     if let Some(name) = from.display_name.clone() {
@@ -118,15 +116,9 @@ pub async fn cancel_send(
     db::scheduled::undo(&state.db.safe_lock(), id)
 }
 
-/// Build the draft's raw MIME.
-///
-/// `from` is the RESOLVED send-as address (`db::identities::resolve_send_as`),
-/// not the raw `email.from_email`: a draft's `From:` used to be hardcoded to
-/// the account's own address, so a draft saved while an alias was selected
-/// came back addressed from the primary — the send path honoured
-/// `from_email` and the draft path did not, and they disagreed silently.
-/// Resolving above this call is also what keeps a `From` the user never
-/// configured from reaching IMAP.
+/// Build draft MIME with the RESOLVED send-as `from`, not raw `email.from_email`, so drafts and
+/// sends agree and an
+/// unconfigured From never reaches IMAP.
 fn build_draft_raw(
     from: &db::identities::SendAsAddress,
     email: &smtp::OutgoingEmail,
@@ -184,15 +176,9 @@ fn build_draft_raw(
         .map_err(|e| AppError::General(format!("Failed to build draft: {}", e)))
 }
 
-/// Which address this outgoing message may be sent / saved FROM.
-///
-/// `OutgoingEmail.from_email` arrives from the frontend, so it is validated
-/// here rather than trusted (architecture invariant #6). Blank means "the
-/// account's own address", which is what every caller sent before send-as
-/// existed; anything the account is not configured to send as is refused with
-/// a message naming the remedy. One matcher for the whole app
-/// (`db::identities::resolve_for_account`) — the MCP draft handlers call the
-/// same one.
+/// Validate the frontend's `from_email` (invariant #6): blank means the account's own address,
+/// unconfigured ones
+/// are refused. Same matcher as the MCP (`db::identities::resolve_for_account`).
 pub(crate) fn resolve_from(
     state: &AppState,
     account: &db::accounts::Account,
@@ -221,10 +207,9 @@ pub struct DraftLocation {
     pub uid: u32,
 }
 
-/// Resolve a `cxmail://draft/…` deep link to the draft's current revision.
-/// Either `draft_id` (stable across saves, and across Macs — account ids are
-/// per machine) or `account_id` + `uid`. `Ok(None)` = not known here (yet):
-/// the caller retries, since a draft saved moments ago can lag into the DB.
+/// Resolve a `cxmail://draft/…` link by `draft_id` (stable across Macs) or `account_id` + `uid`.
+/// `Ok(None)` means
+/// not known yet; the caller retries.
 #[tauri::command]
 pub async fn resolve_draft_link(
     state: State<'_, AppState>,
@@ -306,10 +291,9 @@ pub async fn save_draft(
     let may_store = draft_local::may_store(&mut session, &state.db, &account_id, &drafts_folder).await;
     let _ = imap::disconnect(session, &account.email).await;
 
-    // Persist the freshly-APPENDed draft into the local cache so it shows up
-    // in search immediately (the FTS triggers index the insert). IMAP is
-    // still the source of truth — if this fails the next Drafts sync
-    // reconciles state.
+    // Cache the appended draft so search finds it at once; IMAP is the source of truth, so failure
+    // is repaired by
+    // the next sync.
     persist_draft_to_local(&state, &account_id, &drafts_folder, uid, raw.as_bytes(), may_store);
     {
         let conn = state.db.safe_lock();
@@ -474,12 +458,9 @@ async fn replace_draft_revision(
 ) -> Result<SavedDraftRef, AppError> {
     let mut session = imap::connect_for_account(account).await?;
 
-    // T666 — ask the SERVER which revision is current before writing. This
-    // Mac's `drafts` row only knows what this Mac wrote or synced, so a
-    // compose window here would otherwise autosave its stale text as a new
-    // revision over an edit another machine (the MCP on another Mac) made
-    // since. A newer revision refuses the save before the APPEND; the composer
-    // adopts the UID named in the error (`now UID N`) and reloads or asks.
+    // Ask the SERVER which revision is current before writing, or a stale autosave overwrites
+    // another machine's edit.
+    // A newer one refuses the save before APPEND; the composer adopts the named `now UID N`.
     let scan = match draft_revisions::scan(&mut session, old_folder).await {
         Ok(s) => s,
         Err(e) => {
@@ -487,12 +468,9 @@ async fn replace_draft_revision(
             return Err(e);
         }
     };
-    // A draft this Mac has no row for (synced before v60, or opened before the
-    // sync linked it) still carries its real id on the server; use that, so
-    // the check below and the cleanup after see every revision of it.
-    //
-    // Unless a new mailbox has another draft there (gotcha #75): that one keeps
-    // its id and its place, and this one is saved next to it.
+    // A draft with no local row still carries its real id on the server; use it.
+    // But another draft in a new mailbox (gotcha #75) keeps its id and place, and this one is
+    // saved beside it.
     let known = claimed.then_some(draft_id);
     let ours = match draft_revisions::is_same_draft(&mut session, &scan, uid, known, stored).await {
         Ok(ours) => ours,
@@ -627,12 +605,9 @@ pub async fn read_file_as_base64(
 }
 
 
-/// Fetch a message's real (non-inline) attachments as `OutgoingAttachment`s
-/// (filename, content_type, base64 bytes) so they can be reloaded into the
-/// compose window when editing an existing draft. Without this, opening a draft
-/// shows no attachments AND re-saving rebuilds the draft without them — silently
-/// dropping the files. Inline cid: body images are excluded (already embedded as
-/// data: URIs in the HTML body). Mirrors `download_attachment`'s IMAP fetch path.
+/// Reload a draft's non-inline attachments into compose, or re-saving silently drops them. Inline
+/// cid: images are
+/// already data: URIs.
 #[tauri::command]
 pub async fn fetch_outgoing_attachments(
     state: State<'_, AppState>,
@@ -646,12 +621,9 @@ pub async fn fetch_outgoing_attachments(
         data_base64: base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &b.data),
     };
 
-    // Local first. A draft this software saved has its parts cached
-    // (`persist_local_draft`), so the common reopen never touches IMAP —
-    // which on 2026-08-25 was a fresh connection, an 8.8 MB FETCH and a 5 s
-    // LOGOUT timeout, per open, on an account that could barely connect.
-    // A cache with fewer files than the draft lists was written when an attached
-    // image counted as a body picture; it goes to IMAP instead.
+    // Local cache first, to avoid slow IMAP on reopen. A cache with fewer files than listed (an
+    // attached image was
+    // counted as body) goes to IMAP.
     let (cached, listed) = {
         let conn = state.db.safe_lock();
         let listed = db::messages::get_attachments(&conn, &account_id, &folder, uid)?

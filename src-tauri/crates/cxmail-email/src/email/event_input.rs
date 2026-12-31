@@ -1,10 +1,6 @@
-//! Validation for user-supplied calendar event input.
-//!
-//! Lives in `cxmail-email` rather than `commands/` because both the Tauri
-//! calendar path and the MCP `create_calendar_event` tool need it, and the MCP
-//! is not allowed to depend on the app crate. Neither function touches Tauri or
-//! the database — they turn strings into the wire types and reject what Google
-//! would reject anyway, with a message a person can act on.
+//! Validate user event input, shared by Tauri and MCP (which can't depend on the app crate).
+//! Rejects what Google
+//! would, with actionable messages.
 
 use crate::email::gcal::{EventAttendee, EventDateTime};
 use crate::error::AppError;

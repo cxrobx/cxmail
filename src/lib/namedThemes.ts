@@ -1,18 +1,7 @@
 /**
- * CXMail's built-in named themes, beyond the plain Light and Dark.
- *
- * Each one is a palette in the same shape Onyx sends for the vault look, and it
- * is painted by the same path (`deriveVaultTheme` → inline CSS variables on
- * `<html>`). That is deliberate: the vault path already re-derives light text
- * shades against the glass, raises the pane floor when a palette needs it, and
- * refuses an accent that cannot carry white text. A named theme gets every one
- * of those guards for free, instead of a second set of `[data-theme]` blocks
- * that would each need their own legibility tests.
- *
- * Light palettes list text shades for completeness only; `deriveVaultTheme`
- * replaces secondary, muted and faint with glass-safe mixes of the ink. Dark
- * palettes are taken as written, and `namedThemes.test.ts` holds their
- * contrast.
+ * Each theme is an Onyx-shaped palette painted by the vault path (`deriveVaultTheme`), so it gets
+ * the same legibility guards.
+ * Light text shades are replaced; dark ones are used as written and held by `namedThemes.test.ts`.
  */
 
 import type { RGB } from "@/lib/contrast";

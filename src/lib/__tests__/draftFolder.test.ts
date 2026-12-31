@@ -24,10 +24,10 @@ describe('isDraftFolder', () => {
     expect(isDraftFolder(SYNCED, 'a', 'INBOX')).toBe(false);
   });
 
-  /** The two copies this replaced disagreed exactly here: MessageList
-   * consulted the folder list alone, so before it loaded a Drafts row selected
-   * as a read-only message while the same row opened the composer on
-   * double-click. */
+  /**
+   * The two old copies disagreed here: before the folder list loaded, a Drafts row selected as
+   * read-only but opened the composer on double-click.
+   */
   it('still recognises the two well-known names before the folder list loads', () => {
     expect(isDraftFolder({}, 'a', 'Drafts')).toBe(true);
     expect(isDraftFolder({}, 'a', '[Gmail]/Drafts')).toBe(true);

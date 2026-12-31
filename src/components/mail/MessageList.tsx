@@ -101,10 +101,7 @@ export default function MessageList() {
   const markMessageUnread = useMailStore((s) => s.markMessageUnread);
   const accounts = useAccountStore((s) => s.accounts);
 
-  // Stalled-conversation prompts, keyed by the row they attach to. Loaded once
-  // per message-list refresh rather than per row: `list_nudges` is a single
-  // deterministic pass over the mailbox, and calling it per row would run it
-  // hundreds of times for one screen.
+  // Loaded once per list refresh, not per row: `list_nudges` is a pass over the whole mailbox.
   const [nudges, setNudges] = useState<Map<string, Nudge>>(new Map());
 
   const loadNudges = useCallback(async () => {
@@ -483,10 +480,8 @@ export default function MessageList() {
 
   // Search results view
   if (searchQuery) {
-    // The scope the search was COMMITTED with, not re-derived from the view:
-    // inside a hidden account that is the account itself, and re-deriving
-    // from the account folder would widen a chip removal or load-more to
-    // visible-only and make its results vanish.
+    // The scope the search was COMMITTED with. Re-deriving it from the view would widen a hidden
+    // account's search to visible-only and make results vanish.
     const scopeIds = searchScopeIds ?? undefined;
     const requestContext = JSON.stringify([searchQuery, searchFilters, scopeIds ?? null]);
     const stillCurrent = () => {

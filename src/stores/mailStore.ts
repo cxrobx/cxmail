@@ -88,11 +88,10 @@ interface MailState {
   searchAiFallback: boolean;
   /** True when the committed search was scoped to the selected account group. */
   searchScopedToGroup: boolean;
-  /** The exact account ids the committed search was scoped to (`null` =
-   * unscoped = every visible account). Re-runs — chip removal, load-more, the
-   * server fallback — must reuse this rather than re-derive it from the view:
-   * inside a hidden account the scope is that account, and re-deriving from
-   * the account folder would silently widen to visible-only and lose it. */
+  /**
+   * Account ids the committed search was scoped to (`null` = all visible). Re-runs must reuse
+   * this; re-deriving from the view would lose a hidden account.
+   */
   searchScopeIds: string[] | null;
   serverSearchStatus: "idle" | "searching" | "done" | "error";
   lastSyncedAt: string | null;
@@ -406,11 +405,8 @@ export const useMailStore = create<MailState>((set, get) => ({
     })),
   setLoading: (isLoading) => set({ isLoading }),
   setSyncing: (isSyncing) => set({ isSyncing }),
-  // Opening a plain compose (Cmd+N / "c" / palette "New Message") must NOT
-  // inherit a previous mailto prefill — even when a prefilled compose is already
-  // open. So the open branch clears composePrefill AND bumps composeNonce, which
-  // forces ComposeModal to remount with blank default* props (it reads them once
-  // on mount). The mailto path uses openComposeWith, not this, so it's unaffected.
+  // A plain compose must NOT inherit a previous mailto prefill, so clear composePrefill and bump
+  // composeNonce to remount. The mailto path uses openComposeWith.
   setComposing: (isComposing) =>
     set((state) =>
       isComposing
@@ -434,12 +430,8 @@ export const useMailStore = create<MailState>((set, get) => ({
       searchResults: state.searchResults.map(row =>
         row.uid === uid && (!accountId || row.account_id === accountId) && (!folder || row.folder_name === folder)
           ? { ...row, is_read: true } : row),
-      // Opening a thread clears unread state for ALL its members from the
-      // user's perspective: the representative becomes read, and any
-      // unread older sibling is also cleared (its mark-read fan-out
-      // happens server-side). Reflect that on the representative row by
-      // clearing thread_has_unread alongside is_read so the bold/dot
-      // styling drops immediately.
+      // Opening a thread clears unread for all members (siblings are marked server-side), so clear
+      // thread_has_unread too.
       messages: state.messages.map((m) =>
         m.uid === uid && (!accountId || m.account_id === accountId) &&
         (!folder || (m.folder_name ?? state.selectedFolder ?? "INBOX") === folder)

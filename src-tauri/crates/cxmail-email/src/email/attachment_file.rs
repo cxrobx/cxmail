@@ -1,17 +1,11 @@
-//! Reading an attachment off disk.
-//!
-//! Shared by the Tauri compose path (which base64-encodes the bytes for IPC)
-//! and the MCP send path (which feeds them straight to `MessageBuilder`), so it
-//! sits below both rather than in `commands/`. The 25 MB cap is enforced here
-//! precisely because there are two callers — a limit that lives in one of them
-//! is a limit the other forgets.
+//! Read an attachment off disk, for both the Tauri compose and MCP send paths. The 25 MB cap is
+//! enforced here so
+//! neither caller can forget it.
 
 use crate::error::AppError;
 
-/// Read a file from disk, enforce the 25 MB attachment cap, and return
-/// (filename, MIME type, raw bytes). Shared between the Tauri compose path
-/// (which then base64-encodes for IPC) and the MCP path (which feeds bytes
-/// straight into `MessageBuilder::attachment`).
+/// Read a file, enforce the 25 MB cap and return (filename, MIME type, raw bytes) for compose and
+/// MCP.
 pub fn read_attachment_from_path(
     path: &str,
 ) -> Result<(String, String, Vec<u8>), AppError> {

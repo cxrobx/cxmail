@@ -187,14 +187,9 @@ export default function AppLayout() {
   // the same launch URL, and debug builds double-fire (one with an empty URL).
   const lastMailtoRef = useRef<{ url: string; at: number }>({ url: "", at: 0 });
 
-  // Sync theme to <html> so CSS variables cascade to body and all descendants.
-  //
-  // `applyTheme` rather than a bare `setAttribute`, because two other layers
-  // have to move with it: the pane alphas (their floors are theme-dependent, so
-  // leaving them applies dark's floor to a light window) and AppKit's
-  // `NSApp.appearance`, which native chrome renders against. Kept as an
-  // effect as well as `setTheme`'s own call so a theme arriving from anywhere —
-  // a rehydrated store, a future settings sync — still moves all three.
+  // `applyTheme`, not a bare `setAttribute`, because the pane alphas (theme-dependent floors) and
+  // `NSApp.appearance` must move too.
+  // Also run as an effect so a theme from anywhere, such as a rehydrated store, updates all three.
   useEffect(() => {
     applyTheme(theme);
   }, [theme]);
@@ -214,13 +209,10 @@ export default function AppLayout() {
   }, []);
 
   /**
-   * Unpin the docked composer into a draggable, resizable floating window,
-   * carrying the in-progress message across. Mirrors ReadingPane's inline
-   * pop-out: ComposeModal's `handlePopOut` has already flushed the draft via
-   * `saveOrEdit()` before invoking this, so `draftRef` points at the live draft
-   * UID and the floating window won't re-mint it. Recipients are passed in full
-   * (to/cc/bcc) and attachments come from live in-memory state, not draft
-   * metadata — see gotcha #25.
+   * Pop the docked composer into a floating window. `handlePopOut` has already flushed the draft
+   * with `saveOrEdit()`, so `draftRef` is the live UID and isn't re-minted.
+   * Pass all of to/cc/bcc, and take attachments from in-memory state, not draft metadata (gotcha
+   * #25).
    */
   const handleComposePopOut = useCallback(
     (snapshot: OutgoingEmail, draftRef: SavedDraftRef | null, composeAccountId?: string) => {
@@ -283,10 +275,8 @@ export default function AppLayout() {
   useKeyboardShortcuts({ onCommandPalette: toggleCommandPalette, onShortcutSheet: toggleShortcutSheet,
     onToggleSidebar: toggleNav, blocked: commandPaletteOpen || showShortcutSheet || settingsOpen || showingAddAccount || drawer, chatOnly: panes.chatOnly });
 
-  // Single funnel for every `mailto:` source: OS-default-handler opens (warm and
-  // cold), the Rust on_navigation emit, and in-app email-iframe link clicks.
-  // Surfaces the window, then opens a prefilled compose. Stable (empty deps) so
-  // the wiring effect below subscribes exactly once.
+  // The single funnel for every `mailto:` source; surfaces the window and opens a prefilled
+  // compose. Stable (empty deps) so the wiring effect subscribes exactly once.
   const handleMailtoUrl = useCallback(async (url: string) => {
     if (url && /^cxmail:\/\/send-proposal\//i.test(url)) {
       // An agent's propose_scheduled_send link: open Scheduled at that proposal.
@@ -348,11 +338,9 @@ export default function AppLayout() {
     });
   }, []);
 
-  // Wire all mailto sources once. getCurrent() is the cold-start source of truth
-  // (the plugin's internal launch-URL emit is fire-and-forget and is lost if no
-  // onOpenUrl listener is mounted yet); it must run exactly once — re-running it
-  // on a later mount would re-open the launch compose. Keeping this effect's only
-  // dependency the stable handleMailtoUrl guarantees that.
+  // getCurrent() is the cold-start source of truth (the plugin's launch-URL emit is lost with no
+  // listener) and must run exactly once, or the launch compose reopens. Keep the only dependency
+  // the stable handleMailtoUrl.
   useEffect(() => {
     let cancelled = false;
     const unsubs: (() => void)[] = [];
@@ -420,12 +408,10 @@ export default function AppLayout() {
         .map((s) => s.email);
       setAccountsNeedingReauth(reauthEmails);
       const allFailed = failed.length === result.account_statuses.length && failed.length > 0;
-      // A chronically failing account is STATE, not an event — the sidebar
-      // warning glyph carries it. Toasts fire only on transitions: once when
-      // an account crosses into failing (~3 consecutive ticks) and once on
-      // recovery. All-accounts-failed is a global condition (network down,
-      // wake from sleep) with its own StatusBar treatment, so it records
-      // health without announcing per-account.
+      // A chronically failing account is shown by the sidebar glyph. Toast only on transitions:
+      // into failing (~3 consecutive ticks) and on recovery.
+      // All accounts failing is global (network down, wake from sleep) with its own StatusBar
+      // treatment, so it isn't announced per account.
       const { next, announcements } = applySyncStatuses(
         useMailStore.getState().syncHealthByAccount,
         result.account_statuses,
@@ -601,10 +587,8 @@ export default function AppLayout() {
       const u15 = await listen("intelligence-updated", () => {
         window.dispatchEvent(new CustomEvent("cxmail:intelligence-updated"));
       });
-      // Live updates from the standalone cxmail-mcp process (drafts/emails it
-      // mutated). Re-emit as DOM events that drive existing refresh plumbing
-      // (MessageList listens for cxmail:refresh-messages) plus the new modal
-      // reload + row-flash listeners. See src-tauri/src/mcp/bridge.rs.
+      // Changes made by the standalone cxmail-mcp process, re-emitted as DOM events for the
+      // refresh, modal reload and row-flash listeners. See src-tauri/src/mcp/bridge.rs.
       const u10 = await listen<McpActivity>("mcp-activity", (event) => {
         const env = event.payload;
         if (env.kind === "open-draft") {
@@ -695,14 +679,11 @@ export default function AppLayout() {
   }, [accounts.length, runBackgroundSync]);
 
   return (
-    /* The root paints NO background, and that is load-bearing rather than
-       tidiness. One opaque layer across the whole window means every pane
-       composites over THAT instead of over the blurred desktop, so turning
-       the sidebar's alpha down moves it toward the content's colour rather than
-       toward the desktop — "much more transparent" renders as "slightly less
-       contrast" and reads as the setting doing nothing at all. Each pane below
-       paints its own; together they tile the window with no gaps. This is
-       cxtasks gotcha #22, and it cost the most there. */
+    /*
+     * The root paints NO background, on purpose: an opaque layer would sit under every pane and
+     * make the transparency setting appear to do nothing. Each pane paints its own, with no gaps
+     * (cxtasks gotcha #22).
+     */
     <div className="flex h-screen flex-col" data-theme={theme} data-density={density}>
       {/* Title bar drag region. `deep` — not a bare attribute — because
           drag.js resolves a bare one as `el === composedPath[0]`, so only a
@@ -764,10 +745,10 @@ export default function AppLayout() {
         {specialView === "campaigns" ? (
           <CampaignsView />
         ) : specialView === "calendar" && calendarFullScreen ? (
-          /* Full-screen calendar: fills the entire content area (sidebar
-             aside). No message list, divider, or reading pane — events open
-             as floating popups. This is mutually exclusive with the split
-             layout below, so CalendarView mounts exactly once. */
+          /*
+           * Full-screen calendar fills the whole content area; events open as popups. Mutually
+           * exclusive with the split layout, so CalendarView mounts exactly once.
+           */
           <div className="flex min-w-0 flex-1 flex-col bg-base">
             <CalendarView fullScreen />
           </div>
@@ -789,10 +770,8 @@ export default function AppLayout() {
               className={`w-[3px] shrink-0 cursor-col-resize transition-colors hover:bg-accent ${isDraggingDivider ? "bg-accent" : "bg-surface"}`}
             />
 
-            {/* Reading pane. min-w-0 is required so the flex item can shrink
-                below the iframe's intrinsic content width — without it, a wide
-                email body pushes the pane past its allocated flex space and the
-                parent's overflow-hidden clips text on the right edge. */}
+            {/* min-w-0 lets the pane shrink below the iframe's intrinsic width; otherwise a wide
+                email pushes it past its space and text is clipped on the right. */}
             <div style={{ display: panes.showReader ? undefined : "none" }} className={`flex min-w-0 flex-1 flex-col bg-base ${isDraggingDivider ? "pointer-events-none select-none" : ""}`}>
               <ReadingPane />
             </div>
@@ -843,10 +822,8 @@ export default function AppLayout() {
       {/* Add account modal overlay */}
       {showingAddAccount && (
         <div className="absolute inset-0 z-50 flex items-center justify-center bg-overlay">
-          {/* max-h + scroll, NOT a fixed height: the generic IMAP form's
-              server-settings disclosure is taller than the 2-field iCloud
-              form, and `overflow-hidden` around a fixed height clipped it
-              rather than scrolling it. */}
+          {/* max-h and scroll, NOT a fixed height: the generic IMAP form's server settings are
+              taller than the iCloud form and were clipped. */}
           <div className="relative flex max-h-[85vh] w-[460px] flex-col overflow-hidden rounded-xl bg-base-solid shadow-2xl">
             <button
               onClick={() => setShowingAddAccount(false)}

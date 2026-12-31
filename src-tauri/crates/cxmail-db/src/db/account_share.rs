@@ -1,17 +1,11 @@
-//! What account sharing between two Macs has to remember (gotcha #74). Never a
-//! sign-in: those live in the Keychain, and travel sealed.
-//!
-//! - `account_share_seen`: ids of messages already acted on, so a replayed file
-//!   does nothing.
-//! - `account_share_removed`: accounts deleted on this Mac. The other Mac may
-//!   not bring one back by itself. A trigger writes it, so no way of deleting an
-//!   account can forget to.
-//! - `account_share_there`: what the other Mac last said about having an
-//!   account. A fresh sign-in is offered only when it said yes.
-//! - `account_share_wanted`: sign-ins made here that are still to be offered. By
-//!   account, not address, so removing the account withdraws it.
-//! - `account_share_log`: the last thing that happened to each address, for
-//!   Settings.
+//! State for account sharing between two Macs (gotcha #74); sign-ins are never stored here
+//! (Keychain, sealed in transit).
+//! `account_share_seen`: messages already handled. `account_share_removed`: accounts deleted here
+//! (written by trigger), which the other Mac may not restore.
+//! `account_share_there`: what the other Mac last said; a fresh sign-in is offered only if it said
+//! yes.
+//! `account_share_wanted`: sign-ins still to offer, by account so removal withdraws them.
+//! `account_share_log`: last event per address, for Settings.
 
 use crate::error::AppError;
 use rusqlite::{params, Connection, OptionalExtension};

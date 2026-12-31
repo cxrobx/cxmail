@@ -1,74 +1,10 @@
-//! Give bare text inside a table cell an element of its own.
-//!
-//! ## The defect
-//!
-//! Designed email HTML (`layout: "card"` / `"rich"`) is hand-built by an agent,
-//! and the shape it keeps producing is a styled cell whose paragraph copy is a
-//! **bare text node** — a direct child of the `<td>`, wrapped in nothing:
-//!
-//! ```html
-//! <td style="padding:14px 18px;font-size:15px;color:#334155">
-//!   <div style="font-weight:bold">TL;DR</div>
-//!   The growth is now a trend, not a hope.
-//! </td>
-//! ```
-//!
-//! Text with no element around it cannot be styled, which costs three things:
-//!
-//! 1. Every per-paragraph declaration the author wrote for it — `margin`,
-//!    `font-size`, `color`, `line-height` — silently applies to nothing,
-//!    because there is no element to carry it. The author sees their design
-//!    ignored and nothing anywhere reports a problem.
-//! 2. The source's own pretty-printing paints. The newline and indent before
-//!    the text collapse to a single leading space, so the line renders with a
-//!    first-line indent nobody wrote.
-//! 3. Anything that later styles blocks by tag name — this project's
-//!    [`crate::email::inline_styles::apply_inline_font_styles`], a mail client's
-//!    own defaults, a `contenteditable` host normalizing on edit — has no hook
-//!    for that text, so its rendering is decided by whatever the surrounding
-//!    context happens to inherit rather than by the author.
-//!
-//! Wrapping the run in `<p style="margin:0">` makes the defect unrepresentable
-//! rather than describing it in a tool description an agent may skip (the same
-//! posture as `mcp::server::validate_pinned_rule`).
-//!
-//! ## Why the wrapper carries four `inherit` declarations
-//!
-//! `apply_inline_font_styles` runs on every outgoing draft *after* this pass and
-//! prepends `font-family:Arial…;font-size:13px;color:#222222` to every `<p>`.
-//! A wrapper of plain `<p style="margin:0">` would therefore **restyle** the
-//! text this pass just wrapped: a 15px slate paragraph inside a designed card
-//! would come out 13px `#222222`, and a `font-size:0` spacer cell would grow a
-//! line box. That is a different silent defect, introduced by the fix.
-//!
-//! `font-family` / `font-size` / `line-height` / `color` set to `inherit` sit
-//! *after* the injected base (CSS last-wins) and are not matched by
-//! `inline_styles::OUR_DECL_RE`, so they survive the merge and the text keeps
-//! exactly the typography it had as a bare node. The wrapper adds a styling
-//! hook and removes stray whitespace; it changes nothing else. **Do not
-//! "simplify" the wrapper down to `margin:0`** — `wrapper_survives_font_pass`
-//! is the tripwire.
-//!
-//! ## What it will not do
-//!
-//! - **Never outside `<td>`/`<th>`.** Loose text in a `<div>` already forms an
-//!   anonymous block box that inherits correctly and takes no default margin,
-//!   so wrapping it would be churn with a real downside (one more element for
-//!   the font pass to style). Loose text directly inside `<table>`/`<tr>` is a
-//!   different bug — html5ever foster-parents it out of the table before this
-//!   pass ever sees the result — and a `<p>` there would be foster-parented
-//!   just the same, so this pass leaves it alone.
-//! - **Never splits a line.** The unit wrapped is the whole *inline run*, text
-//!   and inline elements together. Wrapping only the text nodes of
-//!   `Hello <b>world</b> again` would turn one sentence into three blocks.
-//! - **Never wraps a run with no bare text.** A cell holding only
-//!   `<a>`/`<span>`/`<img>` is already styleable; leaving it byte-identical
-//!   keeps this pass invisible on the designs that were correct all along.
-//! - **Never wraps a spacer.** `<td style="height:4px">&nbsp;</td>` is the
-//!   standard email spacer-bar idiom; `&nbsp;` runs count as whitespace here.
-//! - **Never loses a byte.** Every token is re-emitted in source order; the only
-//!   edits are the inserted wrapper tags and ASCII whitespace trimmed from the
-//!   ends of a wrapped run (NBSP is deliberately *not* trimmed — it is content).
+//! Wrap bare text in `<td>`/`<th>` in `<p style="margin:0">`; unwrapped text can't be styled and
+//! paints stray indents.
+//! The wrapper's four `inherit` declarations survive `apply_inline_font_styles`; **do not simplify
+//! to `margin:0`** (`wrapper_survives_font_pass`).
+//! Only inside cells; wraps the whole inline run, never splitting a line; skips runs without bare
+//! text and `&nbsp;` spacers.
+//! Never loses a byte: only the wrapper tags are added and end ASCII whitespace trimmed (not NBSP).
 
 /// Opening tag of the wrapper. See the module docs: every declaration after
 /// `margin:0` is load-bearing against `apply_inline_font_styles`.
@@ -86,11 +22,9 @@ pub struct LooseTextFix {
     pub html: String,
     /// How many bare-text runs were given a wrapper.
     pub wrapped: usize,
-    /// True when at least one wrapped run shared its cell with a block-level
-    /// child. That is the shape the author most likely got wrong on purpose:
-    /// they wrote a block for one line and bare text for the next, so only one
-    /// of the two carries their styling. Cells whose entire content is one text
-    /// run are normalized too, but they are not worth a word to the caller.
+    /// True when a wrapped run shared its cell with a block child, the likeliest real mistake; lone
+    /// text runs aren't
+    /// worth mentioning.
     pub mixed_content: bool,
 }
 
@@ -195,12 +129,9 @@ pub fn normalize_cell_text(html: &str) -> LooseTextFix {
     }
 }
 
-// ─── the frame machine ────────────────────────────────────────────────────
-//
-// One frame per open element. Non-cell frames are pure accumulators, so the
-// output is the input's bytes in the input's order. A cell frame additionally
-// buffers the *inline run* it is currently inside, and decides at each block
-// boundary whether that run needs a wrapper.
+// One frame per open element. Non-cell frames just accumulate, keeping input bytes in order; cell
+// frames buffer
+// the inline run and decide at block boundaries whether to wrap.
 
 struct Frame {
     name: String,
@@ -307,11 +238,9 @@ fn is_cell(name: &str) -> bool {
     name.eq_ignore_ascii_case("td") || name.eq_ignore_ascii_case("th")
 }
 
-/// Elements that end an inline run. Everything not listed here is treated as
-/// inline, which is the safe default: mistaking an inline element for a block
-/// would split a sentence, while mistaking a block for inline only leaves a
-/// wrapper unmade. `script`/`style`/`textarea` are listed so their contents can
-/// never be swept into a wrapped paragraph.
+/// Elements that end an inline run; unlisted ones are inline, the safe default (never split a
+/// sentence).
+/// `script`/`style`/`textarea` are listed so their contents are never wrapped.
 const BLOCK_TAGS: &[&str] = &[
     "address",
     "article",
@@ -394,11 +323,8 @@ fn is_meaningful_text(raw: &str) -> bool {
     !s.trim().is_empty()
 }
 
-// tokenizer
-//
-// Byte scanning is safe here because every byte it matches on is ASCII, and a
-// UTF-8 continuation byte is never ASCII — so no slice can land mid-character
-// (gotcha #21b: a length check is not a boundary check; an ASCII match is).
+// Byte scanning is safe: every matched byte is ASCII, which a UTF-8 continuation byte never is
+// (gotcha #21b).
 
 enum Tok<'a> {
     Text(&'a str),

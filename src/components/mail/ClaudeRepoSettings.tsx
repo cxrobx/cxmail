@@ -304,10 +304,8 @@ function Row({
   const stored = repo?.repo_path ?? "";
   const [value, setValue] = useState(stored);
 
-  // Re-seed only when this row's stored value actually changed — i.e. after a
-  // write or a reload that touched it. A reload triggered by editing a
-  // different row leaves `stored` here identical, so uncommitted text in this
-  // field survives instead of being yanked back.
+  // Re-seed only when this row's stored value changed, so editing another row doesn't yank back
+  // uncommitted text here.
   useEffect(() => {
     setValue(stored);
   }, [stored]);

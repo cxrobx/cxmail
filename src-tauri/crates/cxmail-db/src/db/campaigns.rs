@@ -711,13 +711,12 @@ fn shows_postal_address(conn: &Connection, campaign_id: &str) -> Result<bool, Ap
     )?)
 }
 
-/// Print or hide the postal address line in one campaign's emails, from its next
-/// send on. People only: the address is there because the law asks for it. The
-/// saved address stays, and without one nothing can be approved or sent.
-///
-/// The footer is outside both approval fingerprints and the email check, so
-/// neither is undone. `updated_at` stays too: moving it would make wording
-/// prepared for this campaign look out of date.
+/// Show or hide the postal address line in one campaign's emails from the next send. People only,
+/// because the
+/// law asks for it; without a saved address nothing can be approved or sent. The footer is outside
+/// the
+/// approval fingerprints and email check, and `updated_at` stays so prepared wording doesn't look
+/// stale.
 pub fn set_campaign_show_postal_address(
     conn: &mut Connection,
     campaign_id: &str,
@@ -1823,14 +1822,10 @@ pub struct Reviewed<'a> {
     pub review_sha256: Option<&'a str>,
 }
 
-/// The rest of what a person agrees to: when it sends and how much, who it is from, the
-/// address it prints, and where the campaign stood. The other two fingerprints cover only
-/// the words and the people.
-///
-/// Sending, and editing one email, happen by themselves under an approval, so neither
-/// changes this: `approved` and `sending` read the same, and the approval counts by when it
-/// was given and when it ends, which an edit copies. A paused campaign also names the pause itself, so resuming
-/// one never ends the next.
+/// Fingerprints what else a person agrees to: schedule, limits, sender, address and campaign state.
+/// Sending and editing one email happen under an approval, so they don't change it (`approved` and
+/// `sending`
+/// read the same). A paused campaign also names the pause, so resuming one never ends the next.
 fn terms_sha256(conn: &Connection, s: &CampaignSummary) -> Result<String, AppError> {
     let (name, signature) = match accounts::get_by_id(conn, &s.account_id)? {
         Some(account) => load_account_identity(conn, &account)?,
@@ -2258,9 +2253,8 @@ fn start_opens_utc(start: NaiveDate, window_start_hour: i32) -> DateTime<Utc> {
     }
 }
 
-/// An approval's expiry: `ttl_days` after the later of `base` (when it was
-/// approved) and the start date's opening. A campaign planned three weeks out
-/// keeps its full approval window from the day it starts, and clearing the
+/// Expiry is `ttl_days` after the later of `base` (approval time) and the start date's opening.
+/// Clearing the
 /// date never renews an old approval, because `base` stays the approval time.
 fn approval_expiry(
     base: DateTime<Utc>,
@@ -2479,18 +2473,12 @@ fn is_human_actor(actor: &str) -> bool {
     matches!(actor, "desktop" | "remote")
 }
 
-/// Delete a campaign that never sent anything, with its steps, recipients,
-/// approvals and events, in one immediate transaction (so the runner can't
-/// claim a send between the check and the delete).
-///
-/// Rules, checked inside the transaction:
-/// - **Everyone:** zero rows in `campaign_sends` (a campaign with any send
-///   attempt keeps its history; stop it instead) and status is not `sending`.
-/// - **Agents** (any actor but `desktop`/`remote`): additionally status is
-///   `draft` or `stopped` and the campaign has no row in `campaign_approvals`,
-///   so an agent can clean up drafts it made but never anything a person approved.
-///
-/// Returns the summary as it was just before the delete.
+/// Delete a campaign that never sent, in one immediate transaction so the runner can't claim a send
+/// between check and delete.
+/// Everyone: no rows in `campaign_sends` and status is not `sending`.
+/// Agents (any actor but `desktop`/`remote`): status must also be `draft` or `stopped` with no
+/// `campaign_approvals` row.
+/// Returns the summary as it was before the delete.
 pub fn delete_campaign(
     conn: &Connection,
     campaign_id: &str,
@@ -3095,11 +3083,10 @@ pub fn claim_next_send(
         let experiment=studio::load(&tx,&campaign_id)?;
         let recent=if experiment.is_some(){studio::recent(&tx,now_utc)?}else{HashMap::new()};
         let must_pass = email_check::required(&tx)?;
-        // Find an eligible recipient with a due step.
-        // The local sourcing job installs this opt-in view and an insert guard
-        // in one transaction. Skip held recipients so they cannot starve later
-        // verified recipients. Missing evidence (including a missing view) never
-        // falls back to the unrestricted query on a managed database.
+        // The local sourcing job's opt-in view skips held recipients so they can't starve verified
+        // ones. Missing
+        // evidence (even a missing view) never falls back to the unrestricted query on a managed
+        // database.
         let managed = get_setting(&tx, "require_verified_mailbox")?.is_some();
         let mut r_stmt = tx.prepare(if managed {
             "SELECT r.id, r.email, r.slots_json FROM campaign_recipients r

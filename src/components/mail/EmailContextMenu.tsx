@@ -12,12 +12,9 @@ import { useUnsubscribe } from "@/hooks/useUnsubscribe";
 import { queueMessageAction } from "@/lib/messageActions";
 import type { MessageSummary, EmailCategory } from "@/types/email";
 
-// Module-level Option tracker. Window keydown for Option DOES fire on this
-// WebView (verified — Sidebar's identical pattern works for Option-drag).
-// One install per module load. The frozen snapshot read at contextmenu
-// time prevents the gotcha #16 click race: state is written here only by
-// keydown/keyup/blur, never by the contextmenu handler — and the menu's
-// onSelect reads `altHeldRef`, frozen at right-click time.
+// Module-level Option tracker (window keydown for Option does fire in this WebView).
+// Only keydown/keyup/blur write it, never the contextmenu handler, and the menu reads `altHeldRef`
+// frozen at right-click (gotcha #16).
 let isOptionPressed = false;
 let trackerInstalled = false;
 /** Last path segment, for a toast that has to fit on one line. */
@@ -66,20 +63,14 @@ export default function EmailContextMenu({ message, children, triggerClassName =
 
   const { handleUnsubscribeResult, addToast } = useUnsubscribe();
 
-  // Sticky-on-true snapshot: set at menu open, can flip to true (but not
-  // back to false) by pressing Option while the menu is open. Never
-  // listens to keyup — that's what caused the gotcha #16 click race.
-  // Reset only on menu close.
+  // Set at menu open, can flip to true but not back while open. Never listens to keyup, which
+  // caused the gotcha #16 click race.
   const [altHeld, setAltHeld] = useState(false);
   const altHeldRef = useRef(false);
   const [menuOpen, setMenuOpen] = useState(false);
 
-  // While the menu is open, watch Option keydown/keyup so the label
-  // tracks the live state — pressing flips to "Copy Chat Prompt",
-  // releasing flips back. Per gotcha #16 (mode B): this re-introduces
-  // the click race, where releasing Option to mouse onto the menu item
-  // can flip altHeldRef to false before the click fires. Accepted by the
-  // user for the live-update UX.
+  // Tracks live Option state so the label flips with "Copy Chat Prompt". This reintroduces the
+  // gotcha #16 click race (releasing Option before clicking); the user accepted it.
   useEffect(() => {
     if (!menuOpen) return;
     const onKey = (e: KeyboardEvent) => {

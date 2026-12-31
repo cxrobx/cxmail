@@ -8,10 +8,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 
-// The pure half of this module lives in `cxmail-core` so `cxmail-db` can reach
-// it without depending on `cxmail-email` — that edge was the db/email import
-// cycle. Re-exported here because these are still parser concepts: callers say
-// `email::parser::clean_snippet`, and did before the split.
+// The pure half lives in `cxmail-core` to break the db/email cycle; re-exported so callers are
+// unchanged.
 pub use cxmail_core::mail::text::{
     clean_snippet, html_to_plain_text, html_to_plain_text_public,
     normalize_unstructured_header, repair_double_encoded_utf8, AttachmentMeta,
@@ -375,10 +373,9 @@ fn parse_message_opts(raw: &[u8], extract_attachment_text: bool) -> ParsedMessag
         }
     }
 
-    // Inline cid: image refs as data: URLs. Walk every part (not just
-    // attachments — iPhone-style multipart/related inline images aren't
-    // surfaced through `message.attachment(i)`). Dedupe by normalized
-    // Content-ID.
+    // Inline cid: images as data: URLs. Walk every part, since iPhone-style related images aren't
+    // in
+    // `message.attachment(i)`; dedupe by Content-ID.
     if let Some(html) = sanitized_html.as_ref() {
         if html.contains("cid:") {
             let mut cid_parts: HashMap<String, (String, Vec<u8>)> = HashMap::new();

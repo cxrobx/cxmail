@@ -54,13 +54,9 @@ impl RepoScope {
     }
 }
 
-/// Which mapping to write or clear.
-///
-/// An enum rather than four nullable columns on the wire, so the two ways to
-/// get this wrong — a contact row carrying a `group_id`, an account row
-/// carrying nothing — cannot be spelled at all. The same reasoning as
-/// `voice_pinned_rules`' scope/address check, one step earlier: there the
-/// contradiction is rejected, here it is unrepresentable.
+/// Which mapping to write or clear. An enum rather than nullable columns, so invalid combinations
+/// (a contact
+/// with a `group_id`, an account with nothing) are unrepresentable.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "scope", rename_all = "snake_case")]
 pub enum RepoKey {
@@ -101,14 +97,9 @@ pub struct ResolvedRepo {
     pub source: String,
 }
 
-/// Canonical spelling of a repo path, so two spellings of one directory can't
-/// become two rows.
-///
-/// Expands a leading `~/`, trims, drops trailing slashes — deliberately
-/// WITHOUT touching the filesystem, so it stays usable on a path that is merely
-/// typed, or on an external drive that is currently unmounted. (`canonicalize`
-/// resolves symlinks and fails outright on a missing path.) Same shape as
-/// cxtasks' `db::projects::normalize_repo_path`.
+/// Canonical repo path so two spellings can't become two rows. Deliberately does not touch the
+/// filesystem
+/// (unlike `canonicalize`), so it works on unmounted drives or merely typed paths.
 pub fn normalize_repo_path(raw: &str) -> String {
     let trimmed = raw.trim();
     let expanded = match trimmed.strip_prefix("~/") {
@@ -129,13 +120,9 @@ pub fn normalize_repo_path(raw: &str) -> String {
     }
 }
 
-/// Validate a path on the way in. Absolute only: a relative path would be
-/// resolved against whatever directory the app happened to be launched from,
-/// which is not a thing the user can see or predict.
-///
-/// Existence is deliberately NOT required here — a repo on an unmounted volume
-/// is still a correct mapping, and the handoff reports a missing directory at
-/// the moment it matters instead of refusing to save it.
+/// Absolute paths only, since a relative one would resolve against the app's launch directory.
+/// Existence is
+/// deliberately not required: an unmounted repo is still valid, and the handoff reports it later.
 fn validate_repo_path(raw: &str) -> Result<String, AppError> {
     let path = normalize_repo_path(raw);
     if path.is_empty() {
@@ -149,11 +136,9 @@ fn validate_repo_path(raw: &str) -> Result<String, AppError> {
     Ok(path)
 }
 
-/// Canonical spelling of a contact key: lowercase, `@`-stripped, `mailto:`-stripped.
-///
-/// Accepts both a full address (`dana@northwind.example`) and a bare domain
-/// (`northwind.example`) — the domain form is what makes one row cover a whole
-/// client, including people you have not met yet.
+/// Canonical contact key: lowercase, `@`- and `mailto:`-stripped. A full address or a bare domain;
+/// a domain
+/// row covers a whole client, including people not met yet.
 pub fn normalize_contact(raw: &str) -> Result<String, AppError> {
     let cleaned = raw
         .trim()
@@ -399,10 +384,9 @@ pub fn resolve_for_message(
     }))
 }
 
-/// A mapping as a person reads it — "contact northwind.example", "group
-/// Northwind", "account me@example.com", "default". The same labels
-/// `resolve_for_message` puts in `ResolvedRepo::source`, so the chat's list of
-/// readable directories and a resolution's "chosen by" say the same thing.
+/// Human label for a mapping, the same as `resolve_for_message` puts in `ResolvedRepo::source`, so
+/// the chat
+/// and a resolution's "chosen by" match.
 pub fn describe(conn: &Connection, mapping: &RepoMapping) -> String {
     match mapping.scope {
         RepoScope::Contact => format!("contact {}", mapping.contact.as_deref().unwrap_or("?")),
@@ -785,10 +769,9 @@ mod tests {
         );
     }
 
-    /// A domain must not match a *prefix* of another domain. `harborline.example`
-    /// mapped must not swallow `notharborline.example`, and — the case that motivated
-    /// the whole check — `bluestonepresents.example` (the concert promoter) must not be
-    /// caught by a mapping for Bluestone Advisors Group.
+    /// A mapped domain must not match a longer domain: `harborline.example` must not catch
+    /// `notharborline.example`,
+    /// nor Bluestone Advisors Group's mapping catch `bluestonepresents.example`.
     #[test]
     fn a_domain_matches_on_a_label_boundary_not_a_suffix_of_text() {
         let conn = test_db();
@@ -888,11 +871,8 @@ mod tests {
         );
     }
 
-    /// `inbox_groups.id` is a plain INTEGER PRIMARY KEY, so SQLite hands a
-    /// deleted group's id to the next group created. Without the cascade the
-    /// stale mapping would silently reattach to an unrelated group — mail
-    /// landing in a repo nobody pointed it at, with nothing to read that says
-    /// why.
+    /// SQLite reuses a deleted `inbox_groups.id`, so without the cascade a stale mapping reattaches
+    /// to an unrelated group.
     #[test]
     fn deleting_a_group_deletes_its_mapping_because_ids_get_reused() {
         let conn = test_db();
@@ -909,10 +889,9 @@ mod tests {
         );
     }
 
-    /// The wire contract with `src/lib/tauri.ts`'s `ClaudeRepoKey`. The panel
-    /// sends these four shapes verbatim; a serde attribute changed here would
-    /// break every write at runtime with a deserialization error the type
-    /// checker cannot see, since the two type systems never meet.
+    /// Wire contract with `ClaudeRepoKey` in `src/lib/tauri.ts`: a changed serde attribute breaks
+    /// every write at
+    /// runtime, and no type checker can see it.
     #[test]
     fn the_key_deserializes_from_exactly_what_the_frontend_sends() {
         let cases = [

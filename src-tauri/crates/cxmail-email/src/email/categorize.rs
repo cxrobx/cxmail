@@ -320,12 +320,9 @@ fn is_freemail_domain(domain: &str) -> bool {
     )
 }
 
-/// Heuristic keyboard-mash detector for email local-parts.
-///
-/// Trips when the local-part is "obviously random" — the typical shape of
-/// throwaway spam senders (e.g. `hejdididjfhdieifjhf`). Requires at least
-/// two independent signals to minimise false positives on legit short or
-/// acronym-style handles.
+/// Detect keyboard-mash email local-parts from throwaway spammers. Requires two independent signals
+/// to spare
+/// legit short or acronym handles.
 pub fn is_gibberish_local_part(local_part: &str) -> bool {
     // Strip common separators people actually use in handles.
     let stripped: String = local_part

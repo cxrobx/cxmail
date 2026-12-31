@@ -46,11 +46,9 @@ if [ "$(team_of "$BIN")" != "$TEAM" ]; then
   tmp="$BIN.signing.$$"
   trap 'rm -f "$tmp"' EXIT
   cp "$BIN" "$tmp"
-  # Same flags as ship.md step 2b, minus --timestamp: that needs network, and
-  # this may run at boot before the network is up. The identifier is pinned
-  # because codesign derives it from the filename, and the temp name would give
-  # "cxmail-mcp.signing". It must stay cxmail-mcp, the same as the bundled copy
-  # (gotcha #58).
+  # ship.md step 2b flags minus --timestamp (needs network at boot). Pin identifier cxmail-mcp, as
+  # the temp name
+  # would give "cxmail-mcp.signing" (gotcha #58).
   codesign --force --identifier cxmail-mcp --sign "$IDENTITY" "$tmp" 2>&1 | sed 's/^/  codesign: /' >&2 || true
   if [ "$(team_of "$tmp")" != "$TEAM" ] && [ "${CXMAIL_MCP_ON_SIGN_FAIL:-}" = "run" ]; then
     rm -f "$tmp"; trap - EXIT

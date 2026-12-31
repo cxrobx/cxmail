@@ -48,10 +48,8 @@ private struct SendProposalRow: View {
     }
 }
 
-/// Every item with its full recipient set (never truncated: this is the last
-/// place a wrong address is visible), a keep/skip checkbox each, and the
-/// approve/reject decision. The approval echoes the digest of the proposal on
-/// screen; nothing here computes one.
+/// Every item with full recipients, never truncated: the last place to see a wrong address.
+/// Approval echoes the on-screen digest; nothing here computes one.
 struct SendProposalDetailView: View {
     let proposals: SendProposalsStore
     let id: String

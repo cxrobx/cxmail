@@ -4,21 +4,11 @@ import { useUIStore } from "@/stores/uiStore";
 import { lookUpOrFetch, notFoundMessage } from "@/lib/fetchMissing";
 
 /**
- * What a `cxmail://message/…` or `cxmail://thread/…` link names:
- *
- *   cxmail://message/<Message-ID>?account=<address>&folder=<name>&uid=<n>
- *
- * The MCP's read_email / read_thread / search_emails results carry these so an
- * agent citing an email can hand the user one click to it. The Message-ID
- * (unbracketed, percent-encoded) is the key: it survives a UID change, a move
- * and a different Mac. The query parameters are hints that pick the copy the
- * agent read; none of them is required. A thread link opens the newest message
- * of the conversation; the reading pane shows the rest.
- *
- * Resolved by the `resolve_message_id_link` command against this Mac's DB.
- * Not to be confused with `cxmail://message/<row id>/<sha256>` (Needs You's
- * single-Mac link, resolved by `resolve_message_link`); AppLayout checks that
- * exact form first, and `parseMessageLink` rejects it (no "@", two segments).
+ * cxmail://message/<Message-ID>?account=<address>&folder=<name>&uid=<n>
+ * The unbracketed, percent-encoded Message-ID is the key; query parameters are optional hints. A
+ * thread link opens the newest message. Resolved by `resolve_message_id_link`.
+ * `cxmail://message/<row id>/<sha256>` is a different link (`resolve_message_link`); AppLayout
+ * checks it first.
  */
 export type MessageLink = {
   kind: "message" | "thread";
@@ -81,10 +71,8 @@ function whereTheReaderIs(): string {
 let latestLink = 0;
 
 /**
- * Show the message a link names. One this Mac doesn't have yet is fetched
- * first, which can take a while: if a newer link was clicked by then this one
- * gives way, and if the reader opened something else it is offered, not forced
- * on them. Resolves to null, or to the line saying why it couldn't be shown.
+ * A missing message is fetched first; a newer link click supersedes it, and if the reader moved on
+ * it's offered, not forced. Resolves null or why it couldn't be shown.
  */
 export async function openMessageLink(link: MessageLink): Promise<string | null> {
   const { messageId, account, folder } = link;

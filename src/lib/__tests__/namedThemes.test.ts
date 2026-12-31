@@ -12,10 +12,8 @@ import {
 } from "@/stores/uiStore";
 
 /**
- * The built-in named themes ride the vault path (`deriveVaultTheme`), so the
- * light ones inherit its glass-safe text shades. What that path does NOT check
- * is a dark palette's own shades, nor whether a palette's accent survived — so
- * those are pinned here.
+ * Named themes use the vault path (`deriveVaultTheme`), so light ones get glass-safe shades. Dark
+ * shades and accent survival aren't checked there, so pin them here.
  */
 
 const bg = (n: string) => document.documentElement.style.getPropertyValue(n);

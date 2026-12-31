@@ -10,11 +10,8 @@ export interface FloatingWindowState {
   isMinimized: boolean;
   props: Record<string, unknown>;
   /**
-   * Identity of the thing the window shows, when it has one — see
-   * `draftWindowKey` / `emailWindowKey`. `openWindow` with a key that is
-   * already open FOCUSES that window instead of opening a second one; that is
-   * what makes clicking a draft (or an email) idempotent. Fresh composes have
-   * no identity until their first autosave lands (`setWindowKey`).
+   * Identity of what the window shows (`draftWindowKey` / `emailWindowKey`); `openWindow` with an
+   * open key focuses it. Fresh composes get one at first autosave.
    */
   key?: string;
 }
@@ -43,11 +40,8 @@ interface WindowStore {
   /** Restore + raise the window with this key; returns its id, or null if none is open. */
   focusWindowByKey: (key: string) => string | null;
   /**
-   * Re-key an open window. A compose window's draft moves to a new UID on every
-   * autosave (edit_draft expunges and re-appends), so the key has to follow it
-   * or the next click on the draft's row opens a second copy. A no-op when the
-   * key is unchanged — it is called from a render-time effect and must not
-   * churn the store.
+   * Re-key when autosave moves a draft to a new UID, or clicking its row opens a second copy. A
+   * no-op if unchanged, since it runs from a render-time effect.
    */
   setWindowKey: (id: string, key: string | null) => void;
   /**

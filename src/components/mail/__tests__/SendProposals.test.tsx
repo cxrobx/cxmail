@@ -1,9 +1,7 @@
 /**
- * An agent's propose_scheduled_send only snapshots drafts; this view is where a
- * person approves them (specs/scheduled-send-proposals.md). Pinned here: every
- * recipient — To, Cc and Bcc — is on screen, nothing is approved before a
- * click, and the approval carries the digest the person saw plus exactly the
- * items they unticked.
+ * Pins the approval view (specs/scheduled-send-proposals.md): every To, Cc and Bcc recipient is on
+ * screen, nothing is approved before a click, and approval carries the digest seen plus exactly
+ * the unticked items.
  */
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen } from "@testing-library/react";

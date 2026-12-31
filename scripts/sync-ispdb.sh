@@ -1,14 +1,7 @@
 #!/bin/bash
-# Refresh the vendored ISPDB snapshot from upstream.
-#
-# The data is bundled rather than fetched from autoconfig.thunderbird.net at
-# runtime — see src-tauri/resources/ispdb/README.md for why. That trade buys
-# offline support and removes a third-party runtime dependency, at the cost of
-# needing this script periodically. Run it before a release.
-#
-# The files are redistributed UNMODIFIED under MPL-2.0. Do not hand-edit them:
-# modifying an MPL file makes it a modified work and triggers source-availability
-# obligations that vendoring an untouched snapshot does not.
+# Refresh the vendored ISPDB snapshot (see src-tauri/resources/ispdb/README.md); run before a
+# release.
+# Do not hand-edit: modifying MPL-2.0 files triggers source-availability obligations.
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

@@ -1,57 +1,20 @@
-//! What may leave this machine for the inference provider, and whether
-//! anything may at all.
-//!
-//! Every byte the triage pass sends passes through `gate()`. Nothing else in
-//! the triage path is allowed to build a payload, so this module is the single
-//! place to read when the question is "what did we send?".
-//!
-//! The provider is the one already configured for Reply with AI and Summarize
-//! (`email::inference`), whose terms Chris has accepted for this class of data
-//! — so this is not the gate that made the Jev experiment unshippable. It
-//! stays because triage is a BACKGROUND SWEEP, not a click: the user does not
-//! choose each message, so the code has to be stricter than the buttons are.
-//! Three layers, and the last one is the one that holds:
-//!
-//! 1. **Mode and account scope.** Off by default; per-account opt-in.
-//! 2. **Withhold** a message whose sender is a known financial institution.
-//!    Cheap, exact, and structurally incapable of catching a forward.
-//! 3. **Redact** every body that does go, whoever sent it. Account and card
-//!    numbers, routing and tax ids, amounts, passcodes, keys and tokens become
-//!    typed placeholders before the body is serialized — then a **final check**
-//!    refuses the whole message if anything shaped like those survived.
-//!
-//! **Redacting the amounts costs nothing we wanted.** None of the four triage
-//! questions need a figure: "an invoice is past due" is the whole signal, and
-//! `[amount]` carries it. The thing we would rather not send is the thing the
-//! judgment could not have used.
-//!
-//! **Fail closed.** Every path that cannot complete returns `Withheld`. A
-//! withheld message is reported as `unknown` downstream and never as "no
-//! response needed" — absence of a judgment must not read as a judgment.
-//!
-//! History: built 2026-09-17 for a TypeSafe/Jev experiment and hardened over
-//! four live audit rounds on real mail (URLs, phone numbers, a one-time
-//! passcode, letter-glued reference numbers). The experiment was shelved on
-//! vendor-retention grounds; the gate outlived it because every hole it found
-//! is a hole regardless of who is on the other end.
+//! What may leave for the inference provider. Only `gate()` builds triage payloads; stricter than
+//! buttons since it's a background sweep.
+//! Off by default, per-account opt-in; financial senders are withheld; every body is redacted, then
+//! a final check refuses anything left.
+//! **Fail closed**: `Withheld` is reported as `unknown`, never "no response needed".
 
 use regex::Regex;
 use std::sync::LazyLock;
 
-/// Credential-store key for the triage mode. Runtime, deliberately NOT an
-/// `option_env!` like `CXMAIL_OWNER_LICENSE`: owner builds skip the update
-/// check entirely (gotcha #28), so a compile-time flag would mean waiting on a
-/// `/ship` to turn this off. The kill switch has to be reachable from Settings.
-///
-/// Same store and the same resolution shape as `ai:writer:model`.
+/// Triage mode key. Runtime, not `option_env!`, because owner builds skip update checks (gotcha
+/// #28) and the kill
+/// switch must work from Settings.
 pub const TRIAGE_MODE_KEY: &str = "triage:mode";
 
-/// How much of the triage feature is live.
-///
-/// `Off` is the default and means byte-identical behaviour to a build without
-/// this feature: no request is made and no verdict is read. `Shadow` records
-/// verdicts against live mail while changing nothing on screen — it is how the
-/// benchmark runs without putting the inbox at risk.
+/// `Off` (default) makes no request and reads no verdict. `Shadow` records verdicts on live mail
+/// without changing
+/// the screen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TriageMode {
     Off,
@@ -79,11 +42,8 @@ impl TriageMode {
     }
 }
 
-/// The pure half of `effective_mode`, so precedence is testable without a
-/// credential store — the shape `external_writer::effective_default_from` uses.
-///
-/// Anything unrecognized resolves to `Off`. A typo in the stored value must not
-/// leave the feature running.
+/// Pure half of `effective_mode`, testable without a credential store. Unrecognized values resolve
+/// to `Off`.
 pub fn effective_mode_from(configured: Option<&str>) -> TriageMode {
     match configured.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
         Some("shadow") => TriageMode::Shadow,
@@ -112,13 +72,9 @@ pub fn save_mode(mode: TriageMode) -> Result<(), crate::error::AppError> {
     }
 }
 
-/// Registrable domains whose mail never leaves this machine.
-///
-/// Matched on a label boundary, never as a substring — gotcha #49's lesson,
-/// where a substring test made `notharborline.example` a client. `chase.com` must not
-/// match `notchase.com`, and `mail.chase.com` must.
-///
-/// Extend this list. Never add a way to turn it off.
+/// Domains whose mail never leaves this machine, matched on label boundaries (gotcha #49):
+/// `notchase.com` must not
+/// match `chase.com`. Extend it; never add a way to turn it off.
 const FINANCIAL_SENDERS: &[&str] = &[
     // Banking and cards
     "chase.com", "bankofamerica.com", "wellsfargo.com", "citi.com", "citibank.com",
@@ -129,12 +85,8 @@ const FINANCIAL_SENDERS: &[&str] = &[
     "mercury.com", "brex.com", "ramp.com", "stripe.com", "squareup.com",
     "block.xyz", "paypal.com", "venmo.com", "wise.com", "payoneer.com",
     "gusto.com", "rippling.com", "adp.com", "bill.com",
-    // Brokerage, retirement, crypto
-    // `ml.com` (Merrill) and `passiv.com` were added after the first live run
-    // sent their mail through. Note what is deliberately NOT here:
-    // `schwabedigital.com` appeared in the same corpus and is not Charles
-    // Schwab — the label-boundary matcher already refused it, and adding it
-    // would be exactly the mistake that matcher exists to prevent.
+    // Brokerage, retirement, crypto. `schwabedigital.com` is deliberately NOT listed: it isn't
+    // Charles Schwab.
     "fidelity.com", "vanguard.com", "etrade.com", "robinhood.com",
     "ml.com", "merrilledge.com", "passiv.com", "tdameritrade.com",
     "edwardjones.com", "troweprice.com", "morganstanley.com",
@@ -196,18 +148,9 @@ impl Withheld {
     }
 }
 
-/// Patterns that must not appear in a finished payload.
-///
-/// Deliberately BROADER than the redactor — six digits where the redactor takes
-/// six-and-context, any currency sigil followed by a digit — so they
-/// over-report. That asymmetry is the point: a rule written to catch exactly
-/// what the redactor removes can only ever agree with it. This set is what
-/// caught a live one-time passcode the redactor's 7-digit rule had passed.
-///
-/// These run on EVERY payload at runtime, not only in the probe. Before this
-/// existed the guarantee was "a sample was audited"; now it is "no payload
-/// matching these can leave", which is a claim the code keeps rather than one
-/// an operator remembers to check.
+/// Patterns that must not appear in a finished payload, run on every payload at runtime.
+/// Deliberately BROADER than
+/// the redactor, since a check matching exactly what it removes could only agree with it.
 static FINAL_CHECKS: LazyLock<Vec<(&'static str, Regex)>> = LazyLock::new(|| {
     vec![
         ("digits", Regex::new(r"\d{6,}").unwrap()),
@@ -257,12 +200,9 @@ pub enum Gate {
     Withheld(Withheld),
 }
 
-/// Bodies are cut to this many characters before sending.
-///
-/// Two reasons, pulling the same way: cost is linear in tokens, and a large
-/// state full of irrelevant detail degrades the judgment — filter first.
-/// A reply's value lives at the top; a 40k-character newsletter footer has
-/// never decided whether Chris owes someone an answer.
+/// Body cap before sending: cost is linear in tokens, excess detail degrades judgment, and a
+/// reply's value is at
+/// the top.
 pub const MAX_BODY_CHARS: usize = 2_000;
 
 /// The one way to build a payload.
@@ -285,11 +225,8 @@ pub fn gate(mode: TriageMode, msg: &MessageForTriage<'_>) -> Gate {
         return Gate::Withheld(Withheld::Empty);
     }
 
-    // The last word. Redaction is a pile of rules that each remove one thing;
-    // this asks the opposite question — does anything that must not leave
-    // remain? — and refuses the whole message if so. A message withheld here
-    // is reported as `unknown`, which is a triage result we are happy to have
-    // and strictly better than a payload nobody inspected.
+    // Final check: refuse the whole message if anything that must not leave remains. Withheld
+    // reads as `unknown`.
     if let Some(pattern) = final_check(&subject).or_else(|| final_check(&body)) {
         return Gate::Withheld(Withheld::FailedFinalCheck(pattern));
     }
@@ -318,11 +255,9 @@ fn financial_sender(email: &str) -> Option<&'static str> {
     })
 }
 
-/// Cut to `max` characters on a CHARACTER boundary.
-///
-/// `&s[..max]` guarded by `s.len() >= max` is a panic on multi-byte input —
-/// gotcha #21b, where a `──────` separator line took down the event detector.
-/// A length check is not a boundary check.
+/// Cut on a CHARACTER boundary: a length check is not a boundary check, and `&s[..max]` panics on
+/// multi-byte input
+/// (gotcha #21b).
 fn truncate_chars(s: &str, max: usize) -> (&str, bool) {
     match s.char_indices().nth(max) {
         Some((idx, _)) => (&s[..idx], true),
@@ -330,32 +265,14 @@ fn truncate_chars(s: &str, max: usize) -> (&str, bool) {
     }
 }
 
-// redaction
-//
-// Applied to the BODY and SUBJECT only. Envelope addresses are deliberately
-// sent intact: who wrote and who was copied is most of what decides whether a
-// reply is owed, and it is data CXMail already holds about Chris's own
-// correspondents. An address *inside* a body is usually a third party's, in a
-// signature or a forwarded header, and is worth nothing to the judgment.
-//
-// Order matters: the most specific pattern must run before a general one that
-// would consume part of it, or the general placeholder hides what it ate.
+// Redacts BODY and SUBJECT only; envelope addresses go intact because who wrote and was copied
+// decides whether a
+// reply is owed. Order matters: specific patterns must run before general ones that would consume
+// part of them.
 
-/// A CSS rule: a selector and its declaration block.
-///
-/// Newsletters routinely leak their entire stylesheet into `text/plain`, and
-/// the 2,000-character cap then spends the whole budget on it. One message in
-/// the probe corpus — an Oktoberfest newsletter — sent 2,000 characters of
-/// `!important` and not one word of content.
-///
-/// Stripping it improves three things at once: the payload stops carrying
-/// class names that read like opaque tokens, the tokens are no longer wasted,
-/// and the judgment stops reading a stylesheet (jaggedness #5, large state full
-/// of irrelevant detail). A body that was nothing but CSS now redacts to
-/// nothing and is withheld as `Empty` rather than sent as noise.
-///
-/// Gated on the block LOOKING like declarations — a colon plus a semicolon or
-/// an `!important` — so a sentence that happens to contain braces survives.
+/// CSS rules leaked into `text/plain` can consume the whole 2,000-character cap, so strip them; a
+/// CSS-only body
+/// is withheld as `Empty`. Gated on looking like declarations so prose with braces survives.
 static CSS_RULE_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?s)[^{}\n]{0,200}\{[^{}]{0,4000}\}").unwrap());
 
@@ -385,16 +302,9 @@ static COMMENT_RE: LazyLock<Regex> =
 static CSS_DEBRIS_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)@(?:media|import|font-face|charset)[^{};]{0,200}[{;]?").unwrap());
 
-/// Invisible padding and runaway whitespace, collapsed.
-///
-/// Marketing mail pads its preheader with hundreds of U+034F combining grapheme
-/// joiners so the preview text fills out — one Plugin Alliance body in the probe
-/// corpus was mostly this. It is billed like any other token and carries nothing.
-///
-/// Deliberately NOT `cxmail_core::mail::text::strip_invisible_chars`: that one
-/// is private, cleans snippets for DISPLAY, and does not know U+034F. Widening
-/// it would change every stored snippet's behaviour to save tokens on an
-/// outbound payload — two different jobs that happen to rhyme.
+/// Collapse invisible preheader padding (U+034F) and whitespace. Deliberately NOT
+/// `strip_invisible_chars`, which
+/// cleans stored snippets for display.
 fn collapse_filler(s: &str) -> String {
     let stripped: String = s
         .chars()
@@ -437,12 +347,7 @@ fn collapse_filler(s: &str) -> String {
     out
 }
 
-/// Drop braces with no partner.
-///
-/// Stripping a rule out of an `@media` wrapper leaves its closing brace behind.
-/// Removing every brace would eat `{name}` out of a mail-merge template, so
-/// this drops only the UNMATCHED ones — which is exactly what CSS debris is and
-/// what balanced prose is not.
+/// Drop only UNMATCHED braces: CSS debris, while keeping `{name}` in mail-merge templates.
 fn drop_unmatched_braces(s: &str) -> String {
     let chars: Vec<char> = s.chars().collect();
     let mut doomed = vec![false; chars.len()];
@@ -469,18 +374,9 @@ fn drop_unmatched_braces(s: &str) -> String {
         .collect()
 }
 
-/// A whole URL, tracking query and all.
-///
-/// The single biggest carrier of opaque identifiers in real mail, and the
-/// least useful thing in it. The probe's first run over 300 live messages found
-/// 49 payloads carrying tokens, every one of them inside a URL — Klaviyo
-/// unsubscribe links, LinkedIn tracking parameters, Nextdoor profile tokens.
-/// An unsubscribe token is a capability: whoever holds it can act as the
-/// recipient. None of the four triage questions need the address, only that a
-/// link was there, so `[link]` carries the whole signal.
-///
-/// This is zen-mcp's "withhold what you don't need" rule — removing the field
-/// beats pattern-matching its contents, because the pattern list is never done.
+/// Replace each whole URL with `[link]`: it carries opaque identifiers, and an unsubscribe token is
+/// a capability.
+/// Removing the field beats pattern-matching it.
 static URL_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)\b(?:https?://|www\.)\S+").unwrap());
 
@@ -523,17 +419,9 @@ static AMOUNT_RE: LazyLock<Regex> = LazyLock::new(|| {
     .unwrap()
 });
 
-/// A one-time passcode, keyed on the words around it rather than its length.
-///
-/// The probe's second live run caught `verification code to continue: 437101`
-/// leaving intact: an OTP is six digits and the generic rule took seven. Length
-/// alone cannot separate a passcode from a year, so this rule reads the
-/// sentence instead — which is also why it can take a 4-digit PIN that no
-/// digit-count rule could reach without eating every date in the mailbox.
-///
-/// The prefix is captured and put back, so `verification code to continue:`
-/// survives and only the secret goes. The judgment wants to know a code was
-/// sent; it has never wanted the code.
+/// One-time passcodes are keyed on surrounding words, not length, so even a 4-digit PIN goes
+/// without eating dates.
+/// The prefix is put back, so only the secret is removed.
 static OTP_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r"(?i)((?:verification|confirmation|security|authentication|one[- ]?time|login|access|passcode|pin|otp|2fa)\D{0,24})\b\d{4,8}\b",
@@ -557,14 +445,9 @@ static OTP_RE: LazyLock<Regex> = LazyLock::new(|| {
 static MIXED_REF_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\b[A-Za-z0-9]{8,}\b").unwrap());
 
-/// Any remaining run of 6 or more digits: account, routing, tax, policy, order
-/// and receipt numbers all live here.
-///
-/// Six rather than seven since the OTP find — six-digit runs in real mail are
-/// passcodes, order numbers and campaign codes, none of which a triage question
-/// needs. Still above four, so a year stays a year.
-/// No word boundaries, deliberately: see `MIXED_REF_RE`. `\b` is what let
-/// `DE812871812` through.
+/// Remaining runs of 6+ digits (account, order and passcode numbers); above four, so years stay. No
+/// word
+/// boundaries, deliberately (see `MIXED_REF_RE`): `\b` let `DE812871812` through.
 static LONG_DIGITS_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\d{6,}").unwrap());
 
 /// A long opaque token: 32+ hex or base64-ish characters with no vowel-driven

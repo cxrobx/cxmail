@@ -94,10 +94,10 @@ export async function commitGlobalSearch(q: string): Promise<void> {
   }
 }
 
-/** Kick off the IMAP server-side search fallback for the CURRENT committed
- * query. Results merge into the store tagged with a cloud badge. Stale
- * completions (query changed while searching) are dropped. Failures are
- * non-fatal — the indicator just hides. */
+/**
+ * IMAP server search fallback for the committed query; stale results are dropped and failures are
+ * non-fatal.
+ */
 export async function runServerSearch(
   query: string,
   filters: SearchFilters,

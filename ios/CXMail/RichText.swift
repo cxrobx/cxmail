@@ -1,12 +1,8 @@
 import UIKit
 
-/// Converts a draft's simple prose markup (paragraphs, bold, italic, underline,
-/// links, bulleted and numbered lists, headings) to editable attributed text and
-/// back. The mini sanitizes the markup on both ends; this only has to be faithful.
-///
-/// In the editor a list item is a paragraph that starts with "• " or "1. ", so the
-/// list survives typing, pasting and the plain-text alternative without any
-/// hidden structure. Each line is one paragraph; an empty line is a blank one.
+/// Draft prose markup to attributed text and back (the mini sanitizes both ends).
+/// A list item is a paragraph starting "• " or "1. ", so lists survive plain text. One line per
+/// paragraph.
 enum RichText {
     /// Paragraph-level block tag (h1–h3) carried on a heading's characters.
     static let blockKey = NSAttributedString.Key("cxBlock")

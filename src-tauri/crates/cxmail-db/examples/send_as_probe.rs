@@ -1,7 +1,5 @@
-//! What send-as detection finds on a copy of a real mailbox: per account, the
-//! send-as list (configured + found on Sent mail) and the delivery-header
-//! suggestions. Point it at a `.backup` of the live DB, never the live DB (#12).
-//!
+//! What send-as detection finds per account. Point it at a `.backup` of the live DB, never the live
+//! DB (#12).
 //!     cargo run -p cxmail-db --example send_as_probe -- /tmp/probe.db
 
 fn main() {

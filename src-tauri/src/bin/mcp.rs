@@ -334,11 +334,7 @@ async fn main() -> anyhow::Result<()> {
 
     tracing::info!("CXMail MCP server starting, DB: {:?}", db_path);
 
-    // Run schema migrations. The Tauri app also runs these on startup, but the
-    // MCP binary may be invoked first by an external Claude session — without
-    // this, calls to new tables (e.g. voice_profiles_recipient) would fail with
-    // "no such table". Migrations are idempotent (version-gated) and use
-    // CREATE TABLE IF NOT EXISTS, so it's safe to run alongside the Tauri app.
+    // The MCP may run before the app, so migrate here; idempotent and safe alongside it.
     if db_path.exists() {
         match rusqlite::Connection::open(&db_path) {
             Ok(conn) => {
@@ -424,10 +420,8 @@ async fn main() -> anyhow::Result<()> {
 fn spawn_orphan_watchdog(claimed: std::sync::Arc<std::sync::atomic::AtomicBool>) {
     use std::sync::atomic::Ordering;
 
-    // Grace before an unclaimed process reaps itself. Env-overridable so it can
-    // be tuned or disabled (0 = watchdog off — a safety valve for a background
-    // task that calls process::exit). The poll interval tracks the grace (capped
-    // at 30s) so a small grace still reacts quickly.
+    // Grace before an unclaimed process reaps itself; env 0 disables the watchdog. Polls at most
+    // every 30s.
     let grace_secs: u64 = std::env::var("CXMAIL_MCP_IDLE_GRACE_SECS")
         .ok()
         .and_then(|v| v.parse().ok())

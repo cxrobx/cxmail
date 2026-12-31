@@ -20,11 +20,9 @@ fn is_insufficient_scope(error: &AppError) -> bool {
     }
 }
 
-/// A scope 403 is terminal, not transient: the stored grant can never satisfy
-/// the call, so the default retry-every-two-minutes behaviour just buries a
-/// warning nobody reads (it logged once per account per tick, indefinitely).
-/// Invalidating the grant drops the account out of the sync loop and flips the
-/// UI back to "Connect", which is the only thing that actually fixes it.
+/// A scope 403 is terminal: retrying just buries it. Invalidating the grant stops syncing and shows
+/// "Connect",
+/// the only fix.
 fn handle_sync_error(email: &str, error: &AppError) {
     if is_insufficient_scope(error) {
         log::error!(
@@ -240,10 +238,9 @@ async fn push_account(
                     .await
             }
             "local_deleted" => {
-                // Dormant today — nothing writes `local_deleted` (gotcha #44) —
-                // but it is left correct rather than as a landmine for whoever
-                // resurrects it. Same rule as the interactive delete: notify
-                // unless the ledger positively says nobody was ever told.
+                // Dormant (nothing writes `local_deleted`, gotcha #44) but kept correct: notify
+                // unless the ledger positively
+                // says nobody was told.
                 let cancel_updates = {
                     let conn = db_conn.safe_lock();
                     let notified = db::invite_notifications::notified_emails(

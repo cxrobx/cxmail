@@ -10,13 +10,9 @@ export type MissingMail =
 export type Fetched<T> = { value: T } | { value: null; outcome: FetchOutcome | null };
 
 /**
- * Look something up here; on a miss, sync the folders that could hold it and
- * look once more. The background sync is up to 5 minutes behind, which is how a
- * draft saved on one Mac used to be "not on this Mac yet" on the other.
- *
- * `noun` names it in the toast that stays up while the sync runs. The Rust
- * side (`fetch_missing.rs`) picks the accounts, shares syncs already running
- * and gives up after 25 seconds.
+ * On a local miss, sync likely folders and look again, since background sync is up to 5 minutes
+ * behind.
+ * `noun` names it in the toast. The Rust side (`fetch_missing.rs`) gives up after 25 seconds.
  */
 export async function lookUpOrFetch<T>(
   lookUp: () => Promise<T | null>,

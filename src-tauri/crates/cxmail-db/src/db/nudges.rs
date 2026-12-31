@@ -1,20 +1,9 @@
-//! Follow-up and reply nudges — "Sent 5 days ago. Follow up?" on a thread you
-//! are waiting on, "Received 4 days ago. Reply?" on one that is waiting on you.
-//!
-//! The whole feature is the filter. Measured against the live mailbox, the
-//! obvious rule — "I sent it, nobody answered, it's been a few days" — nudges
-//! **299 of 317** recent sends, because cold-outreach batches are outbound mail
-//! that by design never gets a reply. What separates a client from a sequence is
-//! not how much we wrote to them but whether they ever wrote back, which is why
-//! this module keys on `Correspondence::repliers` rather than the
-//! `CORRESPONDENCE_THRESHOLD` used by Needs You. Same data, 8 nudges instead of
-//! 299.
-//!
-//! Both lanes are one question asked of the newest message in a thread: is it
-//! mine, or theirs? Mine and unanswered → follow up. Theirs and unanswered →
-//! reply. The reply lane defers to `cxmail_core::mail::needs_you::evaluate` for "is this a
-//! person worth surfacing", so the automation/cold-pitch vocabulary has exactly
-//! one definition in the codebase.
+//! Follow-up and reply nudges. The whole feature is the filter: it keys on
+//! `Correspondence::repliers` (did they
+//! ever write back), not `CORRESPONDENCE_THRESHOLD`, or cold batches flood it (299 of 317 sends).
+//! The newest message in a thread decides the lane: mine means follow up, theirs means reply.
+//! The reply lane reuses `cxmail_core::mail::needs_you::evaluate` so cold-pitch vocabulary has one
+//! definition.
 
 use crate::db::needs_you::{extract_addresses, load_correspondence};
 use cxmail_core::mail::needs_you::{evaluate, Candidate};
@@ -126,11 +115,9 @@ pub fn list(conn: &Connection, opts: &NudgeOptions) -> Result<Vec<Nudge>, AppErr
     let dismissed = load_dismissals(conn)?;
     let unsubscribed = load_unsubscribed(conn)?;
 
-    // One pass over inbox + sent inside the window. `julianday` parses the
-    // timestamp instead of comparing it bytewise, which is what makes the age
-    // correct for the ISO-8601-with-offset strings this column holds — the
-    // trap gotcha #23 documents. The window bound wraps BOTH sides in
-    // `datetime()` for the same reason.
+    // `julianday` and `datetime()` on BOTH sides, because bytewise comparison of ISO-8601 offset
+    // strings is wrong
+    // (gotcha #23).
     let window = format!("-{} days", opts.max_age_days);
     // The hidden-account rule drops the hidden account's SENT side as well as
     // its inbox, so no thread of its ever forms in either lane.
@@ -213,10 +200,8 @@ pub fn list(conn: &Connection, opts: &NudgeOptions) -> Result<Vec<Nudge>, AppErr
             continue;
         }
         let Some((badge_folder, badge_uid, badge_subject)) = thread.badge else {
-            // No inbox row: the thread isn't in the list, so a badge has nothing
-            // to attach to. Threads whose last send predates the In-Reply-To fix
-            // land here — they root to themselves and never join their own
-            // conversation (gotcha #39).
+            // No inbox row means nothing to badge. Threads sent before the In-Reply-To fix land
+            // here (gotcha #39).
             continue;
         };
 
@@ -255,12 +240,9 @@ pub fn list(conn: &Connection, opts: &NudgeOptions) -> Result<Vec<Nudge>, AppErr
                 .is_some_and(|(_, bare)| corr.sent_message_ids.contains(&bare.to_lowercase()));
             let domain = sender.split_once('@').map(|(_, d)| d).unwrap_or("");
             let candidate = Candidate {
-                // Deliberately None, not an oversight. The nudge lane asks a
-                // different question — did mail WE sent go unanswered — and
-                // reuses this classifier only for its two-way correspondent
-                // test. A verdict about an inbound message has no bearing on
-                // it, and feeding one in would let triage quietly reshape a
-                // lane it was never measured against.
+                // Deliberately None: the nudge lane judges mail WE sent, and an inbound verdict
+                // would let triage quietly reshape
+                // a lane it was never measured against.
                 triage: None,
                 subject: newest.subject.as_deref().unwrap_or(""),
                 snippet: newest.snippet.as_deref().unwrap_or(""),
@@ -275,16 +257,9 @@ pub fn list(conn: &Connection, opts: &NudgeOptions) -> Result<Vec<Nudge>, AppErr
                 known_domain: !domain.is_empty() && corr.domains.contains(domain),
                 is_self: false,
             };
-            // `evaluate` alone is not enough here. It was tuned for Needs You —
-            // a queue the user opens deliberately, where a borderline row costs
-            // a glance. A nudge is an unsolicited badge in the inbox list, so it
-            // has to clear a higher bar: measured on the live mailbox, the
-            // verdict alone admitted mortgage promos and a store-credit blast
-            // from senders whose DOMAIN we had corresponded with.
-            //
-            // Same two-way standard as the follow-up lane, and it collapses to
-            // one test: `replies_to_me` proves they answered us, which is
-            // exactly what puts an address in `repliers`.
+            // A nudge is an unsolicited badge, so `evaluate` alone is too weak (it admitted promos
+            // from domains we'd written
+            // to). Require the sender to be in `repliers`.
             if !corr.repliers.contains(&sender) {
                 continue;
             }
@@ -350,11 +325,9 @@ pub(super) fn load_unsubscribed(conn: &Connection) -> Result<HashSet<(String, St
 mod tests {
     use super::*;
 
-    /// Timestamps are written in the ISO-8601-with-offset shape the sync path
-    /// actually stores, NOT SQLite's native space format. That distinction is
-    /// the whole point: an implementation that compares these bytewise against
-    /// `datetime('now')` passes with space-format fixtures and misbehaves on
-    /// real mail (gotcha #23).
+    /// Fixtures use the ISO-8601-with-offset shape sync stores: space-format fixtures would pass a
+    /// bytewise
+    /// comparison that misbehaves on real mail (gotcha #23).
     fn iso_days_ago(days: i64) -> String {
         format!("strftime('%Y-%m-%dT%H:%M:%S+00:00','now','-{days} days')")
     }
@@ -467,10 +440,9 @@ mod tests {
         assert_eq!(nudges[0].uid, 1);
     }
 
-    /// Nudges are a cross-account lane, so a hidden account contributes no
-    /// thread — even the textbook follow-up shape above. Built in a second
-    /// account (`h`) that is the exact mirror of `a_real_correspondent_we_are_waiting_on_nudges`;
-    /// the un-hide at the end proves it is the flag and nothing else.
+    /// A hidden account contributes no nudge; account `h` mirrors
+    /// `a_real_correspondent_we_are_waiting_on_nudges`,
+    /// and un-hiding proves it is only the flag.
     #[test]
     fn a_hidden_account_contributes_no_nudges() {
         let conn = setup();
@@ -605,16 +577,11 @@ mod tests {
         assert!(list(&conn, &NudgeOptions::default()).unwrap().is_empty());
     }
 
-    /// Run the real filter over a real mailbox — the only check that can catch
-    /// the failure this module exists to prevent, since no fixture reproduces
-    /// the shape of 317 real sends. Point it at a COPY (the app holds the live
-    /// file open, and the copy gets migrated to the current schema):
-    ///
-    /// ```sh
-    /// cp ~/Library/Application\ Support/com.cxmail.app/cxmail.db /tmp/probe.db
-    /// CXMAIL_NUDGE_PROBE_DB=/tmp/probe.db \
-    ///   cargo test --lib -- db::nudges::tests::probe --ignored --nocapture
-    /// ```
+    /// Run the real filter over a real mailbox, the only check for this failure. Use a COPY (it
+    /// gets migrated):
+    ///     cp ~/Library/Application\ Support/com.cxmail.app/cxmail.db /tmp/probe.db
+    ///     CXMAIL_NUDGE_PROBE_DB=/tmp/probe.db cargo test --lib -- db::nudges::tests::probe
+    ///     --ignored --nocapture
     #[test]
     #[ignore = "needs a real mailbox; set CXMAIL_NUDGE_PROBE_DB"]
     fn probe_against_a_real_mailbox() {
@@ -661,11 +628,9 @@ mod tests {
     }
 }
 
-/// Silence one lane of one conversation, permanently.
-///
-/// Per-lane rather than per-thread: dismissing "follow up?" says the ball is not
-/// in their court, which says nothing about whether they later write something
-/// you owe an answer to.
+/// Permanently silence one lane of one conversation. Per-lane, since dismissing "follow up?" says
+/// nothing about
+/// whether they later write something you owe an answer to.
 pub fn dismiss(
     conn: &Connection,
     account_id: &str,

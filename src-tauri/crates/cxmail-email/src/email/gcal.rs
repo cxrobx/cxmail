@@ -92,16 +92,9 @@ pub struct EventsPage {
     pub next_sync_token: Option<String>,
 }
 
-/// Which conferencing provider backs an event.
-///
-/// **One enum, not a second `add_zoom` bool.** Two independent booleans make an
-/// illegal state representable (`add_meet && add_zoom`), and the two ways to get
-/// it wrong fail differently: Google would provision a Meet link that the Zoom
-/// block then sits underneath, and the user would see two join buttons with no
-/// way to know which one the invitees will use.
-///
-/// `Meet` is the default so existing behaviour is preserved byte-for-byte — every
-/// caller that says nothing keeps getting exactly what it got before.
+/// Conferencing provider. One enum, not a second `add_zoom` bool, so Meet and Zoom can't both be
+/// set.
+/// `Meet` is the default to keep existing behaviour.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Conferencing {
     #[default]
@@ -123,17 +116,9 @@ impl Conferencing {
     pub const VALID: [&'static str; 3] = ["meet", "zoom", "none"];
 }
 
-/// Resolve the conferencing choice from the two parameters that can express it.
-///
-/// `conference` is the real control; `add_meet` is the pre-Zoom boolean, kept for
-/// back-compatibility. The back-compat pin is the last arm: both absent ⇒
-/// `Meet`, exactly as before Zoom existed.
-///
-/// A **contradiction is rejected in both directions**, because each direction
-/// fails invisibly and oppositely: `conference="zoom"` with `add_meet=true` would
-/// silently pick one provider and drop the other, and `conference="meet"` with
-/// `add_meet=false` would produce an event with no conferencing at all while the
-/// caller believes it asked for a Meet link.
+/// Resolve `conference` and the legacy `add_meet`; both absent means `Meet`. Contradictions are
+/// rejected both
+/// ways, because each would fail invisibly.
 pub fn parse_conferencing(
     conference: Option<&str>,
     add_meet: Option<bool>,

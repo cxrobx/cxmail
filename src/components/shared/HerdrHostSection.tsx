@@ -2,12 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import { api } from "@/lib/tauri";
 
 /**
- * Which Mac's Herdr takes Session handoffs. Blank is this Mac, so one build works
- * on a Mac running Herdr itself and on one sending its sessions elsewhere.
- *
- * It saves on blur and Enter, like the Onyx address. What comes back is what was
- * saved, trimmed, and a value the backend refuses stays in the field with the
- * reason beside it, so it can be fixed rather than retyped.
+ * Which Mac's Herdr takes Session handoffs; blank is this Mac. Saves on blur and Enter; a refused
+ * value stays in the field with the reason.
  */
 export default function HerdrHostSection() {
   const [draft, setDraft] = useState("");

@@ -1,10 +1,6 @@
-//! RFC 2822 date normalization.
-//!
-//! Lives here rather than in `email::imap` because `db::schema`'s v-series
-//! migrations re-normalize stored `Date` headers, and a migration reaching into
-//! the email crate is half of what made `db` and `email` mutually dependent.
-//!
-//! `email::imap` re-exports `normalize_date_to_iso8601` and `DATE_SENTINEL`.
+//! RFC 2822 date normalization, here (not `email::imap`) because `db::schema` migrations use it and
+//! `db` and
+//! `email` must not depend on each other. `email::imap` re-exports it.
 
 /// Sentinel stored when a `Date` header is present but unrecoverable. Sorts to
 /// the *bottom* of date-DESC views so garbage never floats above real mail
@@ -68,10 +64,8 @@ fn parse_tz_offset(s: &str) -> i32 {
     0
 }
 
-/// Truncate a date string at the first valid numeric timezone offset
-/// (`+HHMM` / `-HHMM`) that follows whitespace, returning the leading
-/// candidate RFC 2822 date. Used to recover dates with sender-appended junk
-/// after the offset. Returns `None` if no such offset is found.
+/// Cut at the first numeric offset (`+HHMM`/`-HHMM`) after whitespace to recover dates with
+/// appended junk.
 fn salvage_rfc2822(date_str: &str) -> Option<String> {
     let bytes = date_str.as_bytes();
     for i in 1..bytes.len() {

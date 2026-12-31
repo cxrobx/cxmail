@@ -94,20 +94,16 @@ describe("resolveFrom", () => {
     expect(got?.is_primary).toBe(false);
   });
 
-  /// `reply_from_for_message` is a round trip and can land after the user has
-  /// already opened the menu and chosen. A person's choice outranks a default,
-  /// always — which is why the two are separate rungs rather than one piece of
-  /// seeded state.
+  /// `reply_from_for_message` can land after the user has already chosen; a person's choice always
+  /// outranks the default.
   it("never lets a late reply default overwrite the user's own pick", () => {
     expect(resolveFrom(options, "ic", "sidalias@icloud.com", "rileyprime@icloud.com")?.email).toBe(
       "sidalias@icloud.com",
     );
   });
 
-  /// Switching the From account leaves the previous account's address
-  /// selected. Carrying it would put an address on the wire that the new
-  /// account cannot send as — refused by the backend, at send time, after the
-  /// user thought they were done.
+  /// An override from the previous account must not carry over: the new account can't send as it
+  /// and the backend would refuse at send time.
   it("ignores an override belonging to a different account and falls back visibly", () => {
     const got = resolveFrom(options, "cxv", "rileyprime@icloud.com", null);
     expect(got?.email).toBe("chris@cxventures.io");

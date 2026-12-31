@@ -1,15 +1,9 @@
 import SwiftUI
 import UIKit
 
-// Themes: Appearance (System / Light / Dark) picks the mode; a light theme and a
-// dark theme pick the palette each mode wears. So System follows the phone with
-// your chosen palette on both sides, instead of one theme pinning a mode.
-//
-// Colours reach views through a custom UIKit trait bridged into the SwiftUI
-// environment. The tokens below are dynamic UIColors, so they resolve against
-// the trait like they already do against light/dark, and every existing
-// `Color.mailCanvas` use repaints when the theme changes with no view edits.
-// The accent stays CXMail blue in every theme (design-system: one accent).
+// Appearance picks the mode; a light and a dark theme pick each mode's palette.
+// Colours are dynamic UIColors over a custom trait, so views repaint without edits. Accent stays
+// blue in every theme.
 
 enum LightTheme: String, CaseIterable, Identifiable, Sendable {
     case paper, cream, white, mist

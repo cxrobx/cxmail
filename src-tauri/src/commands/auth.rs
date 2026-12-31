@@ -101,12 +101,9 @@ pub async fn calendar_connection_status(
     oauth2::is_gcal_connected(&email)
 }
 
-/// Discover server settings for an email address, without connecting.
-///
-/// Safe to call speculatively as the user types: it never sends a credential,
-/// never opens a mail connection, and the offline tiers answer known domains
-/// with no network access at all. Returns `None` when nothing is found, which
-/// is the signal for the form to ask for settings manually.
+/// Safe to call as the user types: no credential or mail connection, offline for known domains.
+/// `None` means ask
+/// manually.
 #[tauri::command]
 pub async fn discover_mail_config(
     email: String,
@@ -118,11 +115,7 @@ pub async fn discover_mail_config(
     Ok(autoconfig::discover(&email).await)
 }
 
-/// Server settings for a generic IMAP account, as the setup form sends them.
-///
-/// `preset_id` is a convenience: when present and known, its host/port/security
-/// fill in anything the form left blank, so the two-field preset path and the
-/// full manual path are one command.
+/// Generic IMAP settings from the form; a known `preset_id` fills blank host/port/security.
 #[derive(Debug, Clone, serde::Deserialize)]
 pub struct ImapAccountSettings {
     pub preset_id: Option<String>,
@@ -237,13 +230,9 @@ fn resolve_security(
     }
 }
 
-/// Add a generic IMAP/SMTP account using email + password.
-///
-/// Validates **both** transports before saving anything, so a mistyped password
-/// leaves an account that works alone. `add_icloud_account` checks IMAP only, which
-/// can "verify" an account that cannot send — the two stacks do not share a
-/// trust store (IMAP is native-tls, SMTP is rustls + webpki-roots), so an IMAP
-/// success is not evidence about SMTP.
+/// Validate **both** transports before saving: IMAP (native-tls) and SMTP (rustls) don't share a
+/// trust store, so
+/// IMAP success proves nothing about sending.
 #[tauri::command]
 pub async fn add_imap_account(
     app: tauri::AppHandle,

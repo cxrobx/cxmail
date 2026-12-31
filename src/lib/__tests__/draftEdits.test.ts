@@ -146,10 +146,8 @@ describe("bodyEndPos / appendParagraph", () => {
   });
 
   /**
-   * `getDraftSnapshot` feeds `editor.getText()` to the validator, so this is a
-   * load-bearing contract: a placeholder or a stale name inside the signature
-   * or the quoted history must NOT be reported as a finding — that would fire
-   * on every draft the user ever writes.
+   * `getDraftSnapshot` feeds `editor.getText()` to the validator, so placeholders or names in the
+   * signature or quoted history must NOT be reported.
    */
   it("getText() excludes signature and quoted-history content", () => {
     const e = makeEditor(

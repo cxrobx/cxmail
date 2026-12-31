@@ -1,9 +1,6 @@
-//! Pure campaign domain logic: template rendering, slot validation,
-//! canonical SHA-256 fingerprints, sending-window math, and stop-rule parsers.
-//!
-//! Kept in `cxmail-core` with zero DB or I/O dependencies so every crate
-//! (`cxmail-db`, `cxmail-email`, `cxmail-mcp`, desktop app) shares one exact
-//! definition of fingerprints, validation, and stop-rule matching.
+//! Pure campaign logic (rendering, validation, fingerprints, windows, stop rules), no DB or I/O, so
+//! every crate
+//! shares one definition.
 
 use chrono::{DateTime, Datelike, Duration, FixedOffset, NaiveDate, Timelike};
 use serde::{Deserialize, Serialize};
@@ -453,10 +450,9 @@ pub fn render_step_subject(
     Ok(rendered)
 }
 
-/// Compose the final plain-text body with optional account signature,
-/// unsubscribe line, and CAN-SPAM postal address footer. `postal_address` is
-/// `None` when a person hid the address for this campaign; the unsubscribe line
-/// is never optional.
+/// Plain body with signature, unsubscribe line and CAN-SPAM address. `postal_address` `None` means
+/// a person hid it;
+/// the unsubscribe line is never optional.
 pub fn compose_campaign_plain_body(
     rendered_body: &str,
     signature: Option<&str>,
@@ -795,10 +791,9 @@ pub fn extract_message_ids(text: &str) -> Vec<String> {
     ids
 }
 
-/// Detect an unsubscribe reply from its subject or first non-empty body line.
-/// Matches "unsubscribe", "remove me" or "no thanks" / "no thank you" (the phrase
-/// `UNSUBSCRIBE_LINE` asks for), case-insensitive, ignoring Re:/Fwd:
-/// prefixes and light surrounding punctuation.
+/// Matches "unsubscribe", "remove me", "no thanks"/"no thank you" (as `UNSUBSCRIBE_LINE` asks) in
+/// subject or
+/// first body line, ignoring case, Re:/Fwd: and punctuation.
 pub fn is_unsubscribe_reply(subject: Option<&str>, body_plain: Option<&str>) -> bool {
     if let Some(subj) = subject {
         let cleaned = strip_subject_prefixes(subj);

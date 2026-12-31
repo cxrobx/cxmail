@@ -1,13 +1,7 @@
-//! What does hiding an account from aggregates actually remove, on real mail?
-//!
+//! What does hiding an account remove from aggregates? Point it at a `.backup` copy, never the live
+//! database (gotcha #12).
 //! `cargo run -p cxmail-db --example hidden_scope_probe -- <copy.db> <account email>`
-//!
-//! Point it at a `.backup` copy, never the live database (gotcha #12). It runs
-//! `initialize` (so a pre-v58 copy is migrated first), then prints every
-//! aggregate before and after flipping the flag for the named account — and
-//! that account's own inbox, which must not move. Every drop should equal that
-//! account's own share and nothing else; a drop anywhere else means a
-//! predicate landed on the wrong side of a join.
+//! Every drop should equal that account's own share, and its own inbox must not move.
 
 use cxmail_db::db::{self, accounts, categories, inbox_groups, messages, needs_you, nudges, search};
 use rusqlite::Connection;

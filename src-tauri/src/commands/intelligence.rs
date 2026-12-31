@@ -326,11 +326,9 @@ async fn embed_backlog(
             texts.push(text);
         }
         if !pending.is_empty() {
-            // Remote only: before paying, drop chunks that changed or lost their
-            // opt-in while the gate ran. It reads on its own connection, never
-            // under the app's mutex: `pending()` sorts the whole backlog (~90 ms,
-            // 5.7 s measured under build load, once per batch). Local skips it;
-            // `save_embedding` is a compare-and-set, so a stale vector never lands.
+            // Remote only: before paying, drop chunks that changed or lost opt-in. Read on its own
+            // connection, never under
+            // the app mutex. Local skips it; `save_embedding` is compare-and-set.
             if !local {
                 let current = {
                     let c = state.open_read_conn()?;
@@ -406,10 +404,9 @@ pub(crate) enum ReplyPrep {
     Withheld,
 }
 
-/// The one assembler for a suggested reply's material: the gated message, the
-/// user's voice for that sender, the last five gated thread messages and busy
-/// times. Proactive drafts and the phone's Proposed Reply both use it, so the
-/// privacy gate has one definition.
+/// The one assembler for suggested replies (proactive drafts and phone Proposed Reply), so the
+/// privacy gate has
+/// one definition.
 pub(crate) fn prepare_reply(
     c: &rusqlite::Connection,
     id: i64,

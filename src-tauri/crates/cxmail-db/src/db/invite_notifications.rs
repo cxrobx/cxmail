@@ -50,10 +50,9 @@ pub mod state {
     /// **Not** a delivery receipt — says nothing about bounces, spam filing, or
     /// tenant-level quarantine. Label it "sent", never "received".
     pub const SENT: &str = "sent";
-    /// This attendee is on the guest list and we have positive reason to believe
-    /// they were never announced: either the event has a ledger (so we know what
-    /// a send looks like here and they are not in it) or it is flagged as having
-    /// un-notified attendees.
+    /// On the guest list with positive reason to believe they were never announced: the event has a
+    /// ledger without
+    /// them, or is flagged as having un-notified attendees.
     pub const UNSENT: &str = "unsent";
     /// We have no record either way. The overwhelmingly common cause is an event
     /// created or edited in Google Calendar's own web UI, where the Send /
@@ -76,22 +75,16 @@ pub struct AttendeeDelivery {
     pub state: String,
 }
 
-/// Trim and lowercase, so a ledger write and a later lookup cannot disagree over
-/// spelling. Mirrors what `email::gcal_invite::normalize_recipients` does to the
-/// approval snapshot; kept independent because `cxmail-db` sits *below*
-/// `cxmail-email` in the dependency order and must not reach up into it.
+/// Trim and lowercase so ledger writes and lookups agree. Mirrors
+/// `email::gcal_invite::normalize_recipients`,
+/// kept separate because `cxmail-db` sits below `cxmail-email`.
 pub fn normalize_email(email: &str) -> String {
     email.trim().to_ascii_lowercase()
 }
 
-/// Record that Google accepted a request to notify these addresses.
-///
-/// Call this **only after a 2xx**. The whole value of the ledger is that a row
-/// means "Google took the send", so writing optimistically before the call
-/// would reintroduce exactly the ambiguity it exists to remove.
-///
-/// Idempotent: re-notifying the same attendee refreshes `notified_at` rather
-/// than stacking rows, so the ledger answers "when were they last told".
+/// Record that Google accepted a notify request. Call **only after a 2xx**: a row means "Google
+/// took the send".
+/// Idempotent; re-notifying refreshes `notified_at`.
 pub fn record_notified(
     conn: &Connection,
     account_id: &str,
@@ -137,22 +130,14 @@ pub fn notified_emails(
     Ok(rows)
 }
 
-/// The whole ledger for an account (or every account when `None`), keyed by the
-/// remote triple.
-///
-/// One query for a range of events rather than one per event: the calendar view
-/// renders a month at a time, and a per-event lookup there is a query storm held
-/// under the DB mutex (gotcha #11).
+/// The whole ledger for an account (or all when `None`), keyed by the remote triple. One query for
+/// a range,
+/// because per-event lookups would be a query storm under the DB mutex (gotcha #11).
 pub type LedgerIndex = HashMap<(String, String, String), HashSet<String>>;
 
-/// Whether the ledger table exists at all.
-///
-/// The MCP binary runs migrations on a non-fatal path, so a database that never
-/// reached v57 is reachable at runtime (the same hazard gotcha #26 guards for
-/// `messages_fts`). This read sits on `list_unified_by_range`, so an error here
-/// would refuse to render the entire calendar over a missing bookkeeping table.
-/// Degrading is also semantically right rather than a papering-over: no ledger
-/// means no record, which is precisely what `unknown` says.
+/// The MCP migrates non-fatally, so a pre-v57 database can be live, and an error here would blank
+/// the whole calendar.
+/// Degrading is right: no ledger means no record, which is `unknown`.
 fn ledger_exists(conn: &Connection) -> bool {
     conn.query_row(
         "SELECT 1 FROM sqlite_master WHERE type='table' AND name='invite_notifications'",
@@ -193,17 +178,10 @@ pub fn notified_by_event(
     Ok(index)
 }
 
-/// Resolve every attendee on an event to a display state.
-///
-/// Pure — no DB, no network — so the four-state rule is unit-testable and lives
-/// in exactly one place. Deriving it a second time in TypeScript is how the
-/// sidebar and the detail panel end up disagreeing (gotcha #36's one-matcher
-/// rule), so the frontend renders what this returns and decides nothing.
-///
-/// `event_has_ledger` is what separates `UNSENT` from `UNKNOWN`: if we have ever
-/// notified anyone for this event, we know what a send looks like here, so an
-/// attendee absent from the ledger was genuinely added afterwards and left out.
-/// With no ledger at all and nothing flagged, we simply do not know.
+/// Resolve each attendee to a display state. Pure, so the four-state rule lives in one place and
+/// the frontend
+/// decides nothing (gotcha #36). `event_has_ledger` separates `UNSENT` (added after a send) from
+/// `UNKNOWN`.
 pub fn derive(
     attendees_json: Option<&str>,
     notified: Option<&HashSet<String>>,
@@ -262,23 +240,11 @@ pub fn derive(
         .collect()
 }
 
-/// Whether cancelling this event should send cancellation notices.
-///
-/// Deleting an event used to pass `SendUpdates::None`, so a meeting vanished
-/// from the organizer's calendar and stayed on everyone else's — the same defect
-/// as the create path, one step worse because the guests who *were* told are
-/// exactly the ones left holding a dead slot.
-///
-/// **Fail safe means notify.** The rule is "notify unless we have positive
-/// evidence nobody was ever told": only an event where *every* guest resolves to
-/// [`state::UNSENT`] stays silent, because a cancellation there would be the
-/// first any of them ever heard of the meeting. `UNKNOWN` deliberately counts as
-/// "might know" — most of a pre-v57 calendar is unknown, and the harm of a
-/// surprising cancellation notice is trivial beside the harm of someone holding
-/// time for a meeting that no longer exists.
-///
-/// An event with no guests returns false: there is nobody to tell, and passing
-/// `All` there would be a claim the code does not mean.
+/// Should cancelling send notices? Fail safe means notify: stay silent only if every guest is
+/// [`state::UNSENT`].
+/// `UNKNOWN` counts as "might know", since holding time for a dead meeting is far worse than a
+/// surprise notice.
+/// No guests returns false.
 pub fn cancellation_should_notify(delivery: &[AttendeeDelivery]) -> bool {
     let others: Vec<&AttendeeDelivery> = delivery.iter().filter(|a| !a.is_self).collect();
     if others.is_empty() {
@@ -287,16 +253,10 @@ pub fn cancellation_should_notify(delivery: &[AttendeeDelivery]) -> bool {
     !others.iter().all(|a| a.state == state::UNSENT)
 }
 
-/// Whether a delete should actually send cancellation notices, given what the
-/// caller asked for and what the ledger knows.
-///
-/// **The asymmetry is the invariant.** A caller can always choose silence, and
-/// can never force mail that [`cancellation_should_notify`] would not send. That
-/// is what makes it safe to honour a value arriving from the frontend at all
-/// (architecture invariant #6): it can only ever *reduce* the blast radius, so a
-/// buggy or hostile caller passing `true` on an event nobody was ever told about
-/// still sends nothing. Inverting either half is a way to email a client's whole
-/// team by accident, so both directions are test-pinned.
+/// Whether a delete sends cancellations. A caller can choose silence but can never force mail that
+/// [`cancellation_should_notify`] would not send, which makes the frontend value safe (invariant
+/// #6).
+/// Inverting either half can email a client's whole team by accident.
 pub fn cancellation_send_updates(requested_notify: bool, delivery: &[AttendeeDelivery]) -> bool {
     requested_notify && cancellation_should_notify(delivery)
 }
@@ -409,11 +369,9 @@ mod tests {
 
     #[test]
     fn a_database_without_the_ledger_table_degrades_instead_of_erroring() {
-        // Reachable in the wild: the MCP migrates non-fatally, so a pre-v57
-        // database can be live. This read hangs off `list_unified_by_range`, so
-        // returning an error here would refuse to draw the whole calendar over a
-        // missing bookkeeping table — and "no ledger" already has an honest
-        // rendering, which is `unknown`.
+        // The MCP migrates non-fatally, so a pre-v57 database can be live; an error here would
+        // blank the whole calendar,
+        // and "no ledger" already renders as `unknown`.
         let conn = Connection::open_in_memory().unwrap();
         let index = notified_by_event(&conn, None).unwrap();
         assert!(index.is_empty());

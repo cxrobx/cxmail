@@ -1,12 +1,6 @@
-//! The background AI triage pass.
-//!
-//! Lives in the app package because it needs `AppState`'s DB handle and the
-//! same small-lock-scope discipline the reclassify path uses (gotcha #11): a
-//! held mutex across an HTTP await stalls `fetchBody`, which the user sees as
-//! "Loading message…" that never resolves.
-//!
-//! Shape: read a batch under the lock, DROP the lock, await the provider, take
-//! the lock again to write. Never one scope around the whole thing.
+//! Background AI triage, in the app for `AppState`'s DB. Read under lock, DROP it, await, lock to
+//! write: a mutex
+//! held across HTTP stalls `fetchBody` (gotcha #11).
 
 use crate::error::AppError;
 use crate::AppState;
@@ -112,15 +106,9 @@ pub async fn run_pass(state: &AppState) -> Result<TriagePassStats, AppError> {
         let safe = match gated {
             Gate::Send(safe) => safe,
             Gate::Withheld(reason) => {
-                // Recorded, but NOT as a verdict. `mark_withheld` writes a row
-                // whose only job is to take this message out of `list_pending`;
-                // `get` filters it, so it reaches Needs You as nothing at all
-                // rather than as "no reply needed".
-                //
-                // Leaving it merely pending — which is what this did first —
-                // livelocked the pass: `list_pending` is newest-first with a
-                // limit of five, so the same withheld messages were re-picked
-                // every two minutes and nothing behind them was ever reached.
+                // `mark_withheld` only removes the message from `list_pending` and is NOT a
+                // verdict. Leaving it pending
+                // livelocked the pass.
                 let conn = state.db.safe_lock();
                 if let Err(e) = db::triage::mark_withheld(
                     &conn,

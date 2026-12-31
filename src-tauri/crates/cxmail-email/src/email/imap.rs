@@ -22,59 +22,14 @@ pub type ImapSession = async_imap::Session<ImapStream>;
 pub trait ImapIo: futures::io::AsyncRead + futures::io::AsyncWrite + Unpin + std::fmt::Debug + Send {}
 impl<T: futures::io::AsyncRead + futures::io::AsyncWrite + Unpin + std::fmt::Debug + Send> ImapIo for T {}
 
-// ---------------------------------------------------------------------------
-// Session ledger — diagnostic instrumentation, added 2026-08-11.
-//
-// Sync failures ("Connection timed out for X") climbed ~5x between late July
-// and Aug 11 while "IMAP LOGOUT timed out" climbed ~45x over the same window,
-// and 24 of 28 failures on Aug 11 landed between 00:00-06:00 local while the
-// machine was awake and idle — i.e. failures are WORST when the app is least
-// used. Two explanations fit that shape and imply opposite fixes:
-//
-//   (a) we leak Gmail-side connection slots. A session whose LOGOUT fails or
-//       times out keeps its slot until the server reaps it; Gmail caps
-//       simultaneous IMAP connections PER ACCOUNT, so a leak on one account
-//       eventually starves that same account's next connect.
-//   (b) the network (or Gmail's throttling of nine accounts from one IP) is
-//       simply worse than it was, and no code change helps.
-//
-// They could not be told apart because `disconnect` did not know WHICH account
-// it was closing, so a drop could never be matched to the later failure it
-// supposedly caused. These counters are per-account for exactly that reason,
-// and they are reported inline on the timeout error itself — the failure line
-// carries its own evidence rather than requiring a correlation pass over the log.
-//
-// CORRECTION, 2026-08-14. The first cut of this shipped a counter named
-// `believed_open` (`opened - closed_clean - dropped`) and read it as live
-// connections. It is not, in two independent ways, and reading it that way
-// pointed the diagnosis straight at (a):
-//
-//   * `idle.rs` opens a session per account and reaches `disconnect` on NO
-//     error path — every reconnect incremented `opened` alone. Since that loop
-//     reconnects hardest on the sickest account, the bogus number correlated
-//     beautifully with the real symptom, which is what made it convincing.
-//   * Even a genuinely unaccounted session is not an open socket. `Drop`
-//     closes the `TcpStream`; only the SERVER-side slot is in question.
-//
-// Measured while it claimed 14 open for chris@cxventures.io and 35 across four
-// accounts: `lsof` showed 11 sockets to :993 for the whole process, all nine
-// accounts, and 0 in the helper. So `abandoned` now counts the sessions that
-// end without a LOGOUT attempt (see `SessionGuard`), `unaccounted` is a
-// self-check on the ledger that should read 0, and `slot_suspect`
-// (`dropped + abandoned`) is the only number that speaks to hypothesis (a).
-// Do not reintroduce a counter that infers live sockets from arithmetic —
-// count sockets, or count endings.
-//
-// Cheap by construction: three u64s per account behind a std Mutex, touched
-// twice per IMAP session. Not wired to any UI.
-// ---------------------------------------------------------------------------
+// Session ledger: per-account counts of how IMAP sessions end, to tell leaked Gmail-side slots
+// from a worse network.
+// Only `slot_suspect` (`dropped + abandoned`) speaks to leaks; `unaccounted` is a self-check.
+// Do not infer live sockets from arithmetic: count sockets, or count endings.
 
-/// Per-account session accounting.
-///
-/// **None of these counters is a socket count.** Dropping an `ImapSession`
-/// closes its `TcpStream`, so our side is gone the moment the value dies by any
-/// path. What the counters track is how each session ENDED, because that is
-/// what predicts whether the *server* still holds a slot for it.
+///  *None of these counters is a socket count** (dropping a session closes its `TcpStream`). They
+/// *track how each
+/// session ENDED, which predicts whether the server still holds its slot.
 #[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SessionLedger {
     pub opened: u64,
@@ -83,33 +38,18 @@ pub struct SessionLedger {
     /// LOGOUT was attempted and returned an error or timed out. The socket is
     /// gone on our side; the server-side slot is NOT, until the server reaps it.
     pub dropped: u64,
-    /// The session ended without LOGOUT being attempted at all — it left scope
-    /// via `?`, a `return`, or a panic, and `Drop` closed the socket. The FIN
-    /// releases the slot on a live path; on a path that has already gone dead
-    /// (the case that produces these) it may not, so this counts alongside
-    /// `dropped` as slot-suspect.
+    /// Ended without LOGOUT (`?`, `return` or panic). On a dead path the slot may stay held, so it
+    /// counts as
+    /// slot-suspect with `dropped`.
     pub abandoned: u64,
 }
 
 impl SessionLedger {
-    /// Sessions opened whose ending has not been recorded — i.e. the ones
-    /// currently IN USE, plus any the ledger has lost track of.
-    ///
-    /// Read it as a live-session gauge with a bounded resting value, never as a
-    /// running total. Each account keeps one long-lived IDLE session, so at rest
-    /// this reads **1 per connected account** and 0 for an account that cannot
-    /// connect; it rises briefly during a sync and settles back. Measured
-    /// 2026-08-14, ten minutes after the fix shipped: 8 accounts × 1, summing to
-    /// 8, against exactly 8 sockets to `:993` in `lsof`.
-    ///
-    /// **A value that climbs without settling is the bug this replaced** — that
-    /// is the ledger losing sessions, not Gmail holding them. The distinction
-    /// matters because the old counter conflated the two and read 66 across nine
-    /// accounts while 9 sockets were open. For "might the server still hold a
-    /// slot", use [`SessionLedger::slot_suspect`].
-    ///
-    /// Signed on purpose: negative means double-counted closes, which is itself
-    /// a bug worth seeing rather than clamping away.
+    /// Opened sessions with no recorded ending: in use or lost. A gauge: at rest 1 per connected
+    /// account (IDLE).
+    /// Climbing without settling means the ledger is losing sessions; for server slots use
+    /// [`SessionLedger::slot_suspect`].
+    /// Signed on purpose: negative means double-counted closes.
     pub fn unaccounted(&self) -> i64 {
         self.opened as i64
             - self.closed_clean as i64
@@ -171,24 +111,11 @@ pub fn ledger_snapshot() -> Vec<(String, SessionLedger)> {
         .unwrap_or_default()
 }
 
-// --- background connect breaker -------------------------------------------
-//
-// A background loop that retries a refused account on a fixed cadence is how a
-// server-side throttle gets RENEWED instead of expiring. Measured 2026-08-14:
-// `chris@cxventures.io` was refused at XOAUTH2 for three days while CXMail kept
-// knocking ~76 times an hour, harder than any healthy account. Adding backoff
-// to the IDLE loop alone only halved it — `sync_all_inboxes` runs every ~3.75
-// minutes and tried every account unconditionally, so the account still took
-// ~16 attempts an hour with no decay.
-//
-// The breaker lives here, at the connect layer, rather than in either loop:
-// both of them are asking the same question ("is it worth talking to this
-// account right now?"), and the failure they are reacting to is observed here.
-//
-// It is ADVISORY and background-only by construction — `connect_for_account`
-// records outcomes but never refuses. A user clicking a message, sending, or
-// saving a draft must always get a real attempt; a circuit breaker that makes
-// the app feel broken to a person is worse than the throttle it is dodging.
+// Background connect breaker, because fixed-cadence retries renew a server throttle instead of
+// letting it expire.
+// It lives at the connect layer since both loops ask the same question.
+// ADVISORY and background-only: `connect_for_account` never refuses, so user actions always get a
+// real attempt.
 
 const CONNECT_BACKOFF_BASE: std::time::Duration = std::time::Duration::from_secs(30);
 const CONNECT_BACKOFF_MAX: std::time::Duration = std::time::Duration::from_secs(15 * 60);
@@ -227,11 +154,8 @@ fn note_connect_outcome(account_email: &str, ok: bool) {
     }
 }
 
-/// How long a BACKGROUND caller should hold off on this account; `None` means
-/// go ahead.
-///
-/// **User-initiated work must not consult this.** Reading a message, sending,
-/// and saving a draft all connect on a person's behalf and must always try.
+/// How long BACKGROUND callers should wait; `None` means go. **User-initiated work must not consult
+/// this.**
 pub fn background_cooldown_remaining(account_email: &str) -> Option<std::time::Duration> {
     let h = CONNECT_HEALTH.lock().ok()?.get(account_email).copied()?;
     let until = h.retry_after?;
@@ -261,28 +185,18 @@ pub fn note_abandoned(account_email: &str) {
     ledger_update(account_email, |l| l.abandoned += 1);
 }
 
-/// Accounts for a session that can leave scope via `?`, `return`, or a panic.
-///
-/// `disconnect` can only count sessions it is handed, so any function that
-/// opens one and then uses `?` before closing it leaves `opened` incremented
-/// and nothing else — which is exactly how `idle.rs` made the old
-/// `believed_open` climb to 14 for an account holding ~2 real sockets. A guard
-/// rather than a call at each error site because the failing property was that
-/// a NEW error path silently reintroduces the hole; here it cannot, since the
-/// accounting rides on the scope rather than on remembering.
-///
-/// Disarm immediately before handing the session to [`disconnect`], which does
-/// its own accounting.
+/// Counts sessions that leave scope via `?`, `return` or panic, which `disconnect` never sees; a
+/// scope guard means
+/// new error paths can't reopen the hole. Disarm just before [`disconnect`].
 pub struct SessionGuard<'a> {
     account_email: &'a str,
     armed: bool,
 }
 
 impl<'a> SessionGuard<'a> {
-    /// Arm accounting for a session that has just been opened successfully.
-    /// Only construct this after `connect_for_account` returns `Ok` — a failed
-    /// connect never incremented `opened`, so counting it would push
-    /// `unaccounted` negative.
+    /// Only construct after `connect_for_account` returns `Ok`; a failed connect never counted as
+    /// `opened`, so
+    /// `unaccounted` would go negative.
     pub fn new(account_email: &'a str) -> Self {
         Self { account_email, armed: true }
     }
@@ -347,10 +261,9 @@ pub struct ImapMessageHeader {
     /// `X-CXMail-Draft-Id` — the logical draft this revision belongs to
     /// (`db::drafts`, v60). Only drafts this software saved carry it.
     pub draft_id: Option<String>,
-    /// The addresses the delivery headers name (`Delivered-To`,
-    /// `X-Original-To`, iCloud's `Original-recipient`), comma-joined; `None`
-    /// when there are none. Stored as `messages.delivered_to` (v64) — evidence
-    /// for send-as suggestions and the reply default, never proof.
+    /// Delivery-header addresses (`Delivered-To`, `X-Original-To`, `Original-recipient`),
+    /// comma-joined, stored as
+    /// `messages.delivered_to`. Evidence for send-as, never proof.
     pub delivered_to: Option<String>,
 }
 
@@ -361,37 +274,27 @@ pub struct ImapMessageFlags {
     pub is_flagged: bool,
 }
 
-/// The keychain key holding a password-auth account's password.
-///
-/// Reproduces the literals that predated the generic provider byte-for-byte
-/// (`icloud:{email}:password`, previously spelled inline here and in what is
-/// now `smtp::get_smtp_transport`). Changing the shape orphans every already
-/// stored credential — the keychain has no rename.
+/// Keychain key for an account password (`icloud:{email}:password`). Changing its shape orphans
+/// every stored
+/// credential, since the keychain has no rename.
 // `pub`: the Keychain key format is consumed by `commands::auth` and
 // `commands::accounts`, both now in the app crate.
 pub fn password_key(provider: &str, email: &str) -> String {
     format!("{}:{}:password", provider, email)
 }
 
-/// Open a TCP+TLS connection to an IMAP server and consume its greeting,
-/// returning a client ready to authenticate.
-///
-/// Shared by every connect path so there is one place TLS is established —
-/// and, critically, one place that could ever grow a plaintext branch. There
-/// isn't one: `native_tls::TlsConnector::new()` keeps default certificate
-/// verification, and no caller can opt out.
+/// The one place TLS is established for IMAP. There is no plaintext branch, certificate
+/// verification stays on and
+/// no caller can opt out.
 async fn open_imap_client(
     host: &str,
     port: u16,
     security: TlsMode,
 ) -> Result<async_imap::Client<ImapStream>, AppError> {
     if security == TlsMode::StartTls {
-        // Deferred deliberately, not overlooked. `ImapSession` is aliased to a
-        // concrete TlsStream type, so a STARTTLS path makes the stream generic
-        // across ~40 signatures — and the upgrade itself has a silent-corruption
-        // trap: the greeting is read through a BufReader, whose `into_inner()`
-        // DISCARDS anything already buffered, exactly as the connection goes
-        // secure. Every host CXMail presets is 993 implicit. See gotcha #41.
+        // STARTTLS is deferred deliberately: it would make `ImapSession` generic across ~40
+        // signatures, and the
+        // BufReader's `into_inner()` DISCARDS buffered bytes during the upgrade (gotcha #41).
         return Err(AppError::Imap(format!(
             "IMAP STARTTLS is not supported yet — {}:{} needs implicit TLS (usually port 993)",
             host, port
@@ -612,10 +515,8 @@ pub async fn list_folders(
         // a caller or stored on `ImapFolder`.
         let (folder_type, special_use) = if provider == "imap" {
             let attrs = name.attributes();
-            // \Noselect names are hierarchy placeholders (Dovecot, Courier).
-            // They are not mailboxes — persisting one means every later
-            // SELECT of it fails. Skipped only here; the three legacy
-            // providers keep their existing behavior untouched.
+            // \Noselect names are placeholders, not mailboxes; persisting one makes every SELECT
+            // fail. Skipped only here.
             if attrs.contains(&NameAttribute::NoSelect) {
                 log::debug!("Skipping \\Noselect placeholder folder {:?}", folder_name);
                 continue;
@@ -674,13 +575,9 @@ pub async fn connect_outlook(email: &str) -> Result<ImapSession, AppError> {
     connect_xoauth2("outlook.office365.com", 993, email, &access_token).await
 }
 
-/// Sign in to iCloud, or to an arbitrary IMAP server using the settings on the
-/// account row.
-///
-/// The generic provider is the only connect path that reads
-/// host/port/security/username from the DB — the other three keep their
-/// literals, so a corrupted row cannot redirect an existing Gmail account at an
-/// attacker's host.
+/// Sign in to iCloud or a generic IMAP server. Only the generic provider reads connection settings
+/// from the DB,
+/// so a corrupted row can't redirect a Gmail account to an attacker's host.
 async fn connect_with(account: &Account, password: &str) -> Result<ImapSession, AppError> {
     let email = account.email.as_str();
     if account.provider == "icloud" {
@@ -709,15 +606,9 @@ async fn connect_with(account: &Account, password: &str) -> Result<ImapSession, 
 /// Dead sockets (TCP alive but no data flow) can hang indefinitely without this.
 const CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 
-/// Connect to the account's IMAP server and return an authenticated session.
-/// Wraps the entire connect+auth flow in a timeout to prevent dead-socket hangs.
-///
-/// Takes the whole `Account` rather than `(email, provider)` because the
-/// generic `imap` provider's host, port, security mode and login name live on
-/// the row — there is nothing to dispatch on without it. The old
-/// `connect_for_provider` was **deleted** rather than kept as a wrapper so a
-/// missed call site is a compile error instead of an account that silently
-/// cannot connect.
+/// Connect and authenticate, with a timeout against dead sockets. Takes the whole `Account` because
+/// generic `imap`
+/// settings live on the row.
 pub async fn connect_for_account(account: &Account) -> Result<ImapSession, AppError> {
     let outcome = tokio::time::timeout(CONNECT_TIMEOUT, async {
         match account.provider.as_str() {
@@ -731,13 +622,9 @@ pub async fn connect_for_account(account: &Account) -> Result<ImapSession, AppEr
 
     match outcome {
         Err(_elapsed) => {
-            // Carry the evidence on the failure itself, rather than requiring a
-            // correlation pass over the log. A leaked-slot cause shows up here
-            // as a climbing `slot_suspect` for THIS account at the moment its
-            // connect timed out; a network cause shows up as a timeout with it
-            // flat. Read `slot_suspect`, never `unaccounted` — the latter is a
-            // self-check on the ledger and says nothing about the server. See
-            // the correction in the ledger comment above.
+            // Carry the evidence on the failure: a leaked slot shows as climbing `slot_suspect`
+            // for this account. Read
+            // `slot_suspect`, never `unaccounted`, which says nothing about the server.
             let l = ledger_for(&account.email);
             log::warn!(
                 "connect timeout for {} ({}) [uptime={}s opened={} closed_clean={} dropped={} abandoned={} slot_suspect={} unaccounted={}]",
@@ -757,11 +644,9 @@ pub async fn connect_for_account(account: &Account) -> Result<ImapSession, AppEr
                 account.email, account.provider
             )))
         }
-        // Count only sessions that genuinely exist. Counting the inner Err too
-        // (an auth failure, an unsupported provider) would inflate `opened`
-        // against an ending that never happens, pushing `unaccounted` positive
-        // for a session that was never created. This is also why
-        // `SessionGuard::new` may only be constructed on the Ok path.
+        // Count only sessions that exist: counting auth failures would push `unaccounted`
+        // positive. Hence
+        // `SessionGuard::new` only on the Ok path.
         Ok(Ok(session)) => {
             ledger_update(&account.email, |l| l.opened += 1);
             note_connect_outcome(&account.email, true);
@@ -819,18 +704,9 @@ fn classify_outlook_folder(name: &str) -> String {
     }
 }
 
-/// Map an RFC 6154 SPECIAL-USE attribute to a CXMail `folder_type`.
-///
-/// Checked in a **fixed precedence order**, not in the order the server listed
-/// them, so a mailbox carrying two attributes classifies the same way on every
-/// server. `\All` maps to `archive` to match `classify_gmail_folder`'s
-/// treatment of `[Gmail]/All Mail`.
-///
-/// Applied to the generic provider ONLY. Gmail labels `[Gmail]/Starred` with
-/// `\Flagged` and `[Gmail]/Important` with an extension attribute, and its
-/// existing classification maps those to `starred` / `important` — which are
-/// not RFC 6154 concepts. Letting SPECIAL-USE win there would silently rewrite
-/// `folder_type` for accounts that already work, and six call sites read it.
+/// Map RFC 6154 SPECIAL-USE to `folder_type` in fixed precedence (`\All` is `archive`). Generic
+/// provider ONLY:
+/// applying it to Gmail would silently rewrite `folder_type` for accounts that already work.
 fn special_use_folder_type(attrs: &[NameAttribute<'_>]) -> Option<&'static str> {
     const PRECEDENCE: &[(NameAttribute<'static>, &str)] = &[
         (NameAttribute::Sent, "sent"),
@@ -847,12 +723,9 @@ fn special_use_folder_type(attrs: &[NameAttribute<'_>]) -> Option<&'static str> 
         .map(|(_, kind)| *kind)
 }
 
-/// Classify a folder by name when the server declared no SPECIAL-USE.
-///
-/// Matches the **last hierarchy segment** so `INBOX.Sent` and `INBOX/Sent`
-/// work, and matches it **whole** — a substring match would make `Sent to
-/// Legal` the account's Sent folder, which silently blinds follow-up nudges
-/// (`db::nudges` reads "my last message in this thread" out of Sent).
+/// Name heuristic on the **last hierarchy segment**, matched **whole**: a substring would make
+/// `Sent to Legal`
+/// the Sent folder and silently blind follow-up nudges.
 fn heuristic_folder_type(name: &str, delimiter: Option<&str>) -> &'static str {
     if name.eq_ignore_ascii_case("INBOX") {
         return "inbox";
@@ -952,12 +825,9 @@ pub async fn uid_search_all(session: &mut ImapSession) -> Result<Vec<u32>, AppEr
     Ok(uids)
 }
 
-/// Fetch message headers by UID range.
-///
-/// All of them or an error. The sync records how far it got from this, so a
-/// dropped connection read as "that's all" would skip mail for good. The one
-/// exception is a message the server refuses by itself while it gives the
-/// others: that one is left out, or the folder would never get past it.
+/// Fetch headers by UID range, all or an error: the sync records progress from this, so a dropped
+/// connection read
+/// as complete would skip mail for good. Only a message the server refuses by itself is left out.
 pub async fn fetch_headers<S: ImapIo>(
     session: &mut async_imap::Session<S>,
     uid_start: u32,
@@ -1047,16 +917,9 @@ pub fn fetched_section<'a>(attrs: &'a [async_imap::imap_proto::AttributeValue<'_
     })
 }
 
-/// Run one command and read every response up to its own tagged completion,
-/// handing each untagged response to `each`.
-///
-/// The library's typed helpers are not safe on a session that stays open
-/// (`body_fetch`): its FETCH stream drops the tagged status, so a NO and a
-/// hang-up both read as "no such message", and its SELECT returns an empty
-/// mailbox on a hang-up and stops reading at an untagged `* NO`, leaving the
-/// rest on the wire. Here the outcome is the tagged status only: OK, NO or BAD
-/// as such; the connection ending first is `ConnectionLost`; and a `* BYE` is
-/// `ConnectionLost` whatever follows, since that session is finished.
+/// Read every response to the tagged completion. The library's FETCH and SELECT helpers misreport
+/// NO or a hang-up
+/// on long-lived sessions. Here: OK, NO or BAD by tag; early close or `* BYE` is `ConnectionLost`.
 pub async fn run_to_completion<S: ImapIo>(
     session: &mut async_imap::Session<S>,
     command: &str,
@@ -1275,14 +1138,9 @@ pub async fn fetch_body<S: ImapIo>(session: &mut async_imap::Session<S>, uid: u3
     Ok(body)
 }
 
-/// Fetch ONLY the verbatim RFC 5322 header block of one message.
-///
-/// Deliberately separate from `fetch_body`'s `BODY.PEEK[]`: the sync FETCH asks
-/// for `BODY.PEEK[HEADER.FIELDS (…)]`, a named subset, so full headers are not
-/// available for already-synced mail and widening that FETCH would pull
-/// megabytes of header text across a 14.6k-message mailbox for messages nobody
-/// will audit. This is the lazy alternative — one message, headers only, on the
-/// first request for that message's source. `.PEEK` so it never sets `\Seen`.
+/// Fetch only one message's header block, lazily: sync fetches only a subset, and widening it would
+/// pull
+/// megabytes. `.PEEK` so it never sets `\Seen`.
 pub async fn fetch_raw_headers(
     session: &mut ImapSession,
     uid: u32,
@@ -1388,38 +1246,10 @@ pub async fn uid_search_range<S: ImapIo>(
     Ok(existing)
 }
 
-/// Update flags on a message (e.g., mark read/unread).
-///
-/// **Draining a response stream is not the same as checking the response**, and
-/// that distinction is the whole reason this is written with
-/// `run_command_and_check_ok` rather than the obvious `uid_store`.
-///
-/// `Session::uid_store` hands back a stream of `Fetch` items built by
-/// `parse_fetches`, which is `take_while(filter)`-terminated: `filter_sync`
-/// returns `tag != command_tag`, so the **tagged completion is what ends the
-/// stream and is dropped inside the library**. A tagged `NO` or `BAD` therefore
-/// never becomes an item, and the earlier
-/// `while let Some(_item) = stream.next().await {}` could not have seen one
-/// however carefully it inspected what it drained. The call only failed when
-/// `uid_store` itself failed to *dispatch*, so a STORE the server actively
-/// refused — expunged UID, mailbox selected read-only, per-account rate
-/// limiting — was reported to every caller as success.
-///
-/// `run_command_and_check_ok` is the same public API `uid_copy` / `uid_mv`
-/// already use, and sends byte-identical wire traffic (`uid_store` builds
-/// exactly this string). It loops to the tagged response, calls
-/// `check_status_ok`, and returns `Error::No` / `Error::Bad` on a refusal.
-/// Untagged `FETCH` responses the STORE emits are forwarded to
-/// `handle_unilateral`, whose catch-all arm is a lossy
-/// `try_send(..).ok()` — so a full unsolicited channel drops them rather than
-/// blocking us. We discarded those responses before this change anyway.
-///
-/// One assumption worth stating because nothing enforces it: `check_done_ok`
-/// checks the status of **any** `Done` it meets, including one carrying a
-/// stale tag from an earlier command. Every helper in this module fully drains
-/// its own responses before the next command is sent, so the buffer is clean in
-/// practice — but pipelining two commands on one session would break that
-/// silently.
+/// Uses `run_command_and_check_ok`, not `uid_store`: that stream drops the tagged NO/BAD inside the
+/// library, so
+/// a refused STORE was reported as success (draining is not checking).
+/// Its `check_done_ok` accepts any stale `Done`, so never pipeline two commands on one session.
 pub async fn store_flags<S: ImapIo>(
     session: &mut async_imap::Session<S>,
     uid: impl std::fmt::Display,
@@ -1430,24 +1260,17 @@ pub async fn store_flags<S: ImapIo>(
     let command = format!("UID STORE {} {} ({})", uid, op, flags);
 
     session.run_command_and_check_ok(&command).await.map_err(|e| {
-        // Name the command and the UID: a refusal and a dispatch failure read
-        // identically from a log line otherwise, and they have different
-        // remedies (the message is gone / the mailbox is read-only, versus the
-        // connection is broken).
+        // Name the command and UID, since a refusal and a dispatch failure need different remedies
+        // but log alike.
         AppError::Imap(format!("{} failed: {}", command, e))
     })?;
 
     Ok(())
 }
 
-/// Move a message to another folder with UID MOVE (RFC 6851).
-///
-/// Only a BAD falls back to copy-and-remove: BAD is how a server without MOVE
-/// answers an unknown command, and only then are the two the same operation. A
-/// NO is a refusal (no such folder, read-only, already there) and a transport
-/// error leaves the outcome unknown; either one falling through to a COPY could
-/// duplicate the message, or on Gmail, where a COPY into the folder a message is
-/// already in does nothing, mark it `\Deleted` and expunge it.
+/// UID MOVE (RFC 6851). Only BAD (no MOVE support) falls back to copy-and-remove: a NO or transport
+/// error falling
+/// through could duplicate the message or, on Gmail, delete it.
 pub async fn move_message<S: ImapIo>(
     session: &mut async_imap::Session<S>,
     uid: u32,
@@ -1496,13 +1319,9 @@ pub async fn copy_and_remove<S: ImapIo>(
     remove_messages(session, uids).await
 }
 
-/// Mark `uids` `\Deleted` and expunge them, and nothing else: a mailbox-wide
-/// EXPUNGE would also purge whatever another client has marked in the folder.
-///
-/// The STORE goes through `store_flags`, not a second inline `uid_store` +
-/// drain: that had the swallowed-refusal bug (see its doc comment). A refused
-/// one stops here, which after a COPY leaves a duplicate, visible and
-/// recoverable.
+/// `\Deleted` and expunge only `uids`; a full EXPUNGE would purge other clients' marks. STORE goes
+/// through
+/// `store_flags` so a refusal stops here, leaving at worst a recoverable duplicate.
 pub async fn remove_messages<S: ImapIo>(
     session: &mut async_imap::Session<S>,
     uids: &[u32],
@@ -1521,18 +1340,12 @@ pub async fn expunge<S: ImapIo>(session: &mut async_imap::Session<S>) -> Result<
         .map_err(|e| AppError::Imap(format!("EXPUNGE failed: {}", e)))
 }
 
-/// Expunge exactly these UIDs (`UID EXPUNGE`, RFC 4315 UIDPLUS).
-///
-/// A mailbox-wide `EXPUNGE` also purges every message *another client* has
-/// marked `\Deleted` in the folder — collateral the draft-replace path has no
-/// business causing. Sent through `run_command_and_check_ok`, not the library's
-/// `uid_expunge` stream: draining that stream swallows a tagged NO/BAD (gotcha
-/// #38), and the BAD is the one signal this needs — it is how a server without
-/// UIDPLUS answers an unknown command. A NO is a refusal and propagates.
-///
-/// Such a server has only the mailbox-wide form, so that is used when these and
-/// nothing else are marked `\Deleted`, and refused otherwise. They then stay marked,
-/// which is visible and can be undone; an expunged stranger can't be.
+/// `UID EXPUNGE`, not a full `EXPUNGE`, which purges other clients' `\Deleted`. Sent with
+/// `run_command_and_check_ok`
+/// because the `uid_expunge` stream swallows NO/BAD (gotcha #38); BAD means no UIDPLUS, NO
+/// propagates.
+/// Then use full EXPUNGE only if nothing else is `\Deleted`; otherwise refuse, since an expunged
+/// stranger can't be undone.
 pub async fn uid_expunge<S: ImapIo>(session: &mut async_imap::Session<S>, uids: &[u32]) -> Result<(), AppError> {
     let command = format!("UID EXPUNGE {}", uid_set(uids));
     match session.run_command_and_check_ok(&command).await {
@@ -1591,12 +1404,8 @@ async fn deleted_uids<S: ImapIo>(session: &mut async_imap::Session<S>) -> Result
     Ok(uids)
 }
 
-/// Is `uid` currently in `folder`? Selects the folder, then `UID SEARCH UID n`.
-///
-/// This is the only way to tell: a `UID STORE` / `UID FETCH` on a UID the
-/// server no longer holds is silently ignored (RFC 9051 §6.4.9 — UID commands
-/// skip nonexistent UIDs), so "the command succeeded" says nothing about
-/// whether the message exists.
+/// Is `uid` in `folder`? Only SEARCH can tell: UID STORE / FETCH silently ignore missing UIDs (RFC
+/// 9051 §6.4.9).
 pub async fn uid_exists(session: &mut ImapSession, folder: &str, uid: u32) -> Result<bool, AppError> {
     let _ = select_folder(session, folder).await?;
     let hits = session
@@ -1637,15 +1446,9 @@ pub async fn rename_folder(
     Ok(())
 }
 
-/// Disconnect cleanly from the IMAP server (5s timeout — drops session on hang).
-///
-/// `account_email` is required rather than optional: a dropped session's cost is
-/// a server-side connection slot held against **that account**, and without
-/// knowing which one, a drop can never be matched to the connect failure it
-/// later causes. The parameter was added by changing this signature instead of
-/// adding a second labelled function, so every call site is a compile error
-/// until it says which account it is closing — the same reasoning that deleted
-/// `connect_for_provider` rather than wrapping it (gotcha #41).
+/// Disconnect with a 5s timeout. `account_email` is required because a dropped session holds that
+/// account's server
+/// slot, and drops must be matchable to later failures.
 pub async fn disconnect(mut session: ImapSession, account_email: &str) -> Result<(), AppError> {
     match tokio::time::timeout(std::time::Duration::from_secs(5), session.logout()).await {
         Ok(Ok(_)) => ledger_update(account_email, |l| l.closed_clean += 1),
@@ -1797,10 +1600,9 @@ fn decode_envelope_str(data: &[u8]) -> Option<String> {
     Some(decoded)
 }
 
-/// Convert IMAP envelope addresses (`to`, `cc`) into a JSON array of
-/// `{name, email}` objects matching the `EmailAddress` shape used elsewhere.
-/// Used by sync to populate `messages.to_list` / `messages.cc_list` so the
-/// per-recipient voice queries can match against sent mail.
+/// Envelope `to`/`cc` as `EmailAddress`-shaped JSON for `messages.to_list` / `cc_list`, which
+/// per-recipient voice
+/// queries match against.
 fn envelope_addresses_to_json(
     addresses: Option<&Vec<async_imap::imap_proto::types::Address<'_>>>,
 ) -> String {
@@ -2095,10 +1897,7 @@ mod tests {
 
     #[test]
     fn a_dropped_session_is_accounted_for_but_still_slot_suspect() {
-        // The distinction the whole investigation rests on: a drop is NOT a
-        // clean close. It is fully ACCOUNTED (our socket is gone and we know
-        // how it ended) while remaining slot-suspect, because LOGOUT failed and
-        // the server may still hold it.
+        // A drop is NOT a clean close: it is accounted for but slot-suspect, since LOGOUT failed.
         let l = SessionLedger { opened: 10, closed_clean: 7, dropped: 3, abandoned: 0 };
         assert_eq!(l.unaccounted(), 0);
         assert_eq!(l.slot_suspect(), 3);
@@ -2106,11 +1905,9 @@ mod tests {
 
     #[test]
     fn an_abandoned_session_is_accounted_for_and_is_equally_slot_suspect() {
-        // The `idle.rs` case. It must NOT show up as unaccounted — that was the
-        // bug: the ledger read these as live connections and pointed the
-        // diagnosis at slot starvation on evidence that was really a counting
-        // hole. No LOGOUT was attempted, so it is every bit as slot-suspect as
-        // a `dropped` one.
+        // The `idle.rs` case: no LOGOUT must NOT count as unaccounted (that bug misdiagnosed slot
+        // starvation), but is
+        // slot-suspect.
         let l = SessionLedger { opened: 10, closed_clean: 4, dropped: 1, abandoned: 5 };
         assert_eq!(l.unaccounted(), 0, "abandoned sessions are accounted, not unknown");
         assert_eq!(l.slot_suspect(), 6, "no-LOGOUT counts alongside failed-LOGOUT");
@@ -2118,10 +1915,9 @@ mod tests {
 
     #[test]
     fn unaccounted_counts_sessions_still_in_use_not_sessions_gmail_holds() {
-        // Six sessions opened and still running is what an in-progress sync
-        // looks like. The number is only alarming when it fails to settle back
-        // toward one-per-account — and it says nothing about the server either
-        // way, which is what `slot_suspect` is for.
+        // Six open sessions is an in-progress sync; alarming only if it fails to settle, and it
+        // says nothing about the
+        // server.
         let l = SessionLedger { opened: 10, closed_clean: 4, dropped: 0, abandoned: 0 };
         assert_eq!(l.unaccounted(), 6);
         assert_eq!(l.slot_suspect(), 0, "in-use sessions are not slot-suspect");
@@ -2294,10 +2090,9 @@ mod tests {
         assert_eq!(heuristic_folder_type("INBOX/Trash", None), "trash");
     }
 
-    /// The load-bearing negative. A substring match would make "Sent to Legal"
-    /// the account's Sent folder — and `db::nudges` computes "my last message
-    /// in this thread" out of Sent, so the follow-up lane would go quiet with
-    /// no error anywhere.
+    /// The load-bearing negative: a substring match would make "Sent to Legal" the Sent folder and
+    /// silently quiet
+    /// `db::nudges`.
     #[test]
     fn a_folder_merely_containing_a_keyword_is_not_special() {
         assert_eq!(heuristic_folder_type("Sent to Legal", None), "other");

@@ -5,24 +5,13 @@ import type { Account, TriageStatus } from "@/types/email";
 import { cn } from "@/lib/utils";
 
 /**
- * The background AI triage pass, in the Settings dialog.
- *
- * It lives HERE and not in `AIProviderSettings`, which only renders as a setup
- * prompt when no provider is configured — a fine place to be told something is
- * missing and a bad place to discover a preference exists. Same reasoning that
- * moved appearance out of the command palette (gotcha #52).
- *
- * Three modes, and the middle one is the point: `shadow` classifies real mail
- * and records verdicts while changing nothing on screen, so thresholds can be
- * read against a real queue before anything acts on them. `on` is the only mode
- * where a verdict reaches Needs You, and even then it can only ADD a row.
+ * AI triage settings, here rather than in `AIProviderSettings`, which shows only when no provider
+ * is configured (gotcha #52).
+ * `shadow` records verdicts without changing the screen; only `on` affects Needs You, and it can
+ * only ADD a row.
  */
-// Suggestions only — the field stays free text. A fixed dropdown would go
-// stale the moment a model is released or retired, and the whole reason this
-// control exists is that model availability changes outside our control: a
-// hardcoded id that gets deprecated leaves triage silently dead with no
-// recovery short of a rebuild. Reasoning effort has no such failure mode, which
-// is why it is a constant in the backend and not a control here.
+// Suggestions only, the field stays free text: a deprecated hardcoded model id would leave triage
+// silently dead until a rebuild.
 const MODEL_SUGGESTIONS = [
   // Not a model: selects OpenAI's Decisions API (the default since 2026-10-06).
   "decisions",
@@ -43,13 +32,8 @@ export default function TriageSection() {
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
 
-  // `Promise.resolve(...)` rather than calling `.then` on the result directly.
-  // If the running backend has no `get_triage_status` — an older binary, a
-  // partial upgrade, or a test harness that stubs invoke — the call returns
-  // undefined, and a bare `.then` would throw during render and take the WHOLE
-  // Settings dialog down with it. Theme and transparency have nothing to do
-  // with triage and must not be reachable only when triage is.
-  // Undefined status renders nothing, which is the honest fallback.
+  // Wrapped in `Promise.resolve(...)` because a backend without `get_triage_status` returns
+  // undefined, and a bare `.then` would crash the whole Settings dialog.
   const refresh = useCallback(() => {
     Promise.resolve(api.ai.getTriageStatus())
       .then((s) => setStatus(s ?? null))
@@ -134,11 +118,8 @@ export default function TriageSection() {
               {enabledCount} of {accounts.length}
             </span>
           </div>
-          {/* Enabled first, then alphabetical. Nine identical rows in account
-              order makes the one that matters hard to find; the ticked ones
-              are the answer to "what is this doing", so they go on top. Capped
-              height with a scroll so this section cannot push the mode control
-              off the screen, which is exactly what the first version did. */}
+          {/* Enabled accounts first, then alphabetical. Height is capped with a scroll so the mode
+              control isn't pushed off screen. */}
           <div className="max-h-[132px] overflow-y-auto">
             {[...accounts]
               .sort(

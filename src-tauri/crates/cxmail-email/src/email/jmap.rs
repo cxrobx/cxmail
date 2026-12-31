@@ -1,9 +1,5 @@
-//! JMAP (JSON Meta Application Protocol) transport layer.
-//!
-//! Alternative to IMAP for providers that support it (e.g., Fastmail).
-//! Implements the same operations as imap.rs behind a common trait.
-//!
-//! RFC 8620 (JMAP Core) + RFC 8621 (JMAP Mail)
+//! JMAP transport (RFC 8620 / RFC 8621), an alternative to IMAP with the same operations as
+//! imap.rs.
 
 use crate::error::AppError;
 use serde::{Deserialize, Serialize};

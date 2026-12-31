@@ -1,12 +1,6 @@
 /**
- * The default-writer-model setting (agent draft writing via `agy`).
- *
- * Three behaviours worth pinning: choosing the "Default" option must save
- * `null` (saving `""` would be rejected by the Rust side and the setting would
- * appear stuck — same trap ClaudeRepoSettings pins); the dropdown only exists
- * when `agy models` answered, degrading to a free-text id field otherwise
- * rather than a dead control; and a save failure surfaces the backend's own
- * refusal text (it names valid ids), not a generic error.
+ * Pins: choosing "Default" saves `null` (Rust rejects `""`); the dropdown exists only if `agy
+ * models` answered, else a free-text id field; a save failure shows the backend's refusal text.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';

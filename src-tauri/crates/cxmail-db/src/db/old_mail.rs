@@ -1,13 +1,7 @@
-//! Mail kept from a mailbox the server has replaced (gotcha #75).
-//!
-//! An IMAP UID means something only inside one mailbox. When an account is
-//! deleted and made again under the same address, the new mailbox starts at
-//! UID 1, and Gmail gives it the same UIDVALIDITY. The rows stored here then
-//! name mail that no longer exists, while their UIDs name somebody else's
-//! message on the server: anything done to one of them would hit the other.
-//!
-//! So those rows move to a folder that exists only on this Mac. They stay
-//! readable and searchable, and [`check_on_server`] keeps them away from IMAP.
+//! Mail kept from a replaced mailbox (gotcha #75): a re-made account restarts at UID 1, even with
+//! the same Gmail
+//! UIDVALIDITY, so old UIDs would hit other messages. Those rows move to a local-only folder, and
+//! [`check_on_server`] keeps them away from IMAP.
 
 use crate::error::AppError;
 use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
@@ -19,10 +13,9 @@ pub const FOLDER_TYPE: &str = "old";
 /// "sent" or "draft" in it for the account's own.
 const PREFIX: &str = "CXMail old mail ";
 
-/// Tables whose rows are about the server's mailbox, not about the mail in it:
-/// how far it was read, what to tell it, and which draft has which number there.
-/// They are cleared, also when the folder has no mail to keep. Every other table
-/// keyed by folder moves with the mail.
+/// Tables about the server's mailbox rather than its mail; cleared even when the folder keeps no
+/// mail.
+/// Every other folder-keyed table moves with the mail.
 const ABOUT_THE_SERVER: [(&str, &str); 4] = [
     ("pending_flags", "folder_name"),
     ("sync_state", "folder_name"),
@@ -89,12 +82,9 @@ pub fn message_ids(
     Ok(found)
 }
 
-/// Move what is stored for `folder` into an old folder, so that it starts again
-/// from the server. Returns what the new folder is called.
-///
-/// `generation` is the `sync_state` row the caller judged the folder by. If it
-/// is gone, somebody else has already done this and the rows here are the new
-/// mailbox's: nothing moves, and the answer is None.
+/// Move `folder`'s rows into an old folder so it restarts from the server; returns its name.
+/// `generation` is the
+/// `sync_state` row the caller judged by: if gone, another caller did this, so return None.
 pub fn set_aside(
     conn: &Connection,
     account_id: &str,
@@ -121,10 +111,10 @@ pub fn set_aside(
 
     forget_the_server(&tx, account_id, folder)?;
     if folder.eq_ignore_ascii_case("INBOX") {
-        // Nobody deletes an INBOX, so the whole account was made again. The
-        // other folders are judged one by one as they sync. Until then their
-        // UIDVALIDITY is unknown, so none of their mail is deleted unproven. A
-        // new row, so that a sync already under way can't put the old value back.
+        // Nobody deletes an INBOX, so the account was re-made. Other folders' UIDVALIDITY becomes
+        // unknown so none of
+        // their mail is deleted unproven; a new row stops an in-flight sync restoring the old
+        // value.
         tx.execute(
             "INSERT OR REPLACE INTO sync_state (account_id, folder_name, last_uid, last_synced)
              SELECT account_id, folder_name, last_uid, last_synced FROM sync_state WHERE account_id = ?1",

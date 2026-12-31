@@ -1,27 +1,9 @@
-//! Mail server autodiscovery.
-//!
-//! Answers "where does this email address get its mail?" so a user with a
-//! custom domain doesn't have to know their own IMAP hostname. Tiers, in order,
-//! first hit wins:
-//!
-//! 0. **Curated presets** (`providers::PRESETS`) — nine providers we hand-wrote,
-//!    because they carry app-password `hint` text the ISPDB has no field for.
-//! 1. **Bundled ISPDB** — a vendored, unmodified MPL-2.0 snapshot of the
-//!    Thunderbird autoconfig database (`resources/ispdb`, embedded by
-//!    `build.rs`). Deliberately NOT fetched from `autoconfig.thunderbird.net`
-//!    at runtime: see that directory's README. Local, offline, instant.
-//! 2. **ISP-hosted autoconfig** — the user's OWN domain, over HTTPS only.
-//! 3. **DNS SRV (RFC 6186)**, then **MX** → retry tiers 1–2 against the mail
-//!    operator's domain, which is what resolves "my custom domain is hosted by
-//!    someone else".
-//!
-//! Every tier is either local or talks only to the user's own domain. Nothing
-//! here contacts a third party.
-//!
-//! **Discovery never connects and never sees the password.** It returns
-//! settings for the setup form to display; the user sees the hostname before
-//! any credential is sent. That is the mitigation for tier 3, where DNS is
-//! spoofable without DNSSEC.
+//! Autodiscovery, first hit wins: presets, bundled ISPDB (never fetched at runtime; see its
+//! README), the user's
+//! OWN domain over HTTPS only, then DNS SRV/MX. Nothing contacts a third party.
+//!  *Discovery never connects and never sees the password**: the user sees the hostname before any
+//! *credential is sent,
+//! which mitigates spoofable DNS.
 
 use crate::email::providers;
 use hickory_resolver::proto::rr::RData;
@@ -64,21 +46,16 @@ fn local_part_of(email: &str) -> Option<&str> {
     email.rsplit_once('@').map(|(local, _)| local)
 }
 
-/// Resolve a Mozilla `<username>` template.
-///
-/// `%EMAILADDRESS%` means "log in with the whole address", which is our
-/// `None` (the connect path already falls back to `account.email`). Storing
-/// the address literally would work but would silently stop tracking the
-/// account's email if it were ever corrected.
+/// Resolve a Mozilla `<username>` template. `%EMAILADDRESS%` becomes `None` (connect falls back to
+/// `account.email`),
+/// so it keeps tracking the account's email.
 fn resolve_username(template: &str, email: &str) -> Option<String> {
     match template.trim() {
         "%EMAILADDRESS%" | "" => None,
         "%EMAILLOCALPART%" => local_part_of(email).map(str::to_string),
-        // Tier 2 passes `?emailaddress=`, and some providers (verified against
-        // Migadu) substitute the template SERVER-side — so the response holds
-        // the literal address rather than `%EMAILADDRESS%`. Treat that as the
-        // same thing, or we store a frozen copy of the address that stops
-        // tracking the account if the email is ever corrected.
+        // Some providers (Migadu) fill the template server-side, returning the literal address;
+        // treat it as
+        // `%EMAILADDRESS%` so we don't freeze a copy.
         literal if literal.eq_ignore_ascii_case(email.trim()) => None,
         literal => Some(literal.to_string()),
     }
@@ -96,13 +73,9 @@ fn socket_type_to_security(socket_type: &str) -> Option<&'static str> {
     }
 }
 
-/// Is this an auth mechanism we can actually perform?
-///
-/// We do IMAP `LOGIN` / SMTP `AUTH PLAIN`, i.e. the password crosses an
-/// already-encrypted channel. `password-encrypted` means CRAM-MD5 or similar,
-/// which we do not implement; `OAuth2` is handled by the dedicated providers,
-/// not the generic path. Accepting either here would produce settings that
-/// look right and fail at login.
+/// We only do IMAP `LOGIN` / SMTP `AUTH PLAIN` over an encrypted channel. `password-encrypted`
+/// (CRAM-MD5) isn't implemented and
+/// `OAuth2` belongs to the dedicated providers, so accepting them would fail at login.
 fn auth_supported(auth: &str) -> bool {
     matches!(
         auth.trim().to_ascii_lowercase().as_str(),
@@ -110,13 +83,8 @@ fn auth_supported(auth: &str) -> bool {
     )
 }
 
-/// Pick the best usable server entry from a `clientConfig` document.
-///
-/// Prefers implicit TLS over STARTTLS, because CXMail cannot do IMAP STARTTLS
-/// yet (gotcha #41) — and the schema explicitly allows several entries, so a
-/// provider offering both must resolve to the one we can use. Measured against
-/// the bundled snapshot: 116 of 120 IMAP providers offer implicit TLS, so this
-/// preference costs almost nothing.
+/// Prefer implicit TLS over STARTTLS, since CXMail cannot do IMAP STARTTLS (gotcha #41) and
+/// providers may list both.
 fn pick_server<'a>(
     doc: &'a roxmltree::Document<'a>,
     tag: &str,
@@ -207,12 +175,9 @@ pub fn parse_client_config(
     })
 }
 
-/// Every domain the bundled snapshot answers for, mapped to its XML.
-///
-/// Built once. Indexes BOTH the filename and each `<domain>` element inside —
-/// one file routinely covers several domains (`gmx.net.xml` also serves
-/// gmx.de and gmx.com), so filename-only lookup would silently lose most of
-/// the coverage we just vendored.
+/// Index BOTH each filename and every `<domain>` inside: one file covers several domains
+/// (`gmx.net.xml` serves
+/// gmx.de and gmx.com).
 fn bundled_index() -> &'static std::collections::HashMap<String, &'static str> {
     static INDEX: std::sync::OnceLock<std::collections::HashMap<String, &'static str>> =
         std::sync::OnceLock::new();
@@ -276,15 +241,10 @@ pub fn discover_offline(email: &str) -> Option<DiscoveredConfig> {
 /// black-holed host must fall through quickly rather than stall the form.
 const TIER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
-/// Tier 2 — autoconfig published by the user's OWN domain.
-///
-/// **HTTPS only.** Thunderbird historically also tried plain HTTP here, which
-/// lets anyone on the path hand back a config pointing at their own server and
-/// collect the user's password. There is no http fallback, deliberately.
-///
-/// The address is passed as a query parameter because some providers vary the
-/// response by mailbox — and it goes only to the user's own mail provider,
-/// which already knows it.
+/// Tier 2, the user's own domain. **HTTPS only**, deliberately no http fallback: on-path attackers
+/// could return
+/// their own server and collect the password. The address is sent because some providers vary by
+/// mailbox.
 async fn fetch_isp_hosted(domain: &str, email: &str) -> Option<DiscoveredConfig> {
     let client = reqwest::Client::builder()
         .timeout(TIER_TIMEOUT)
@@ -321,12 +281,9 @@ fn resolver() -> Option<hickory_resolver::TokioResolver> {
         .ok()
 }
 
-/// Tier 3a — RFC 6186 SRV records.
-///
-/// `_imaps._tcp` is implicit TLS and usable; `_imap._tcp` is the STARTTLS/plain
-/// variant and is deliberately ignored, since we cannot do IMAP STARTTLS.
-/// A target of `.` means "this service is explicitly not offered" (RFC 6186 §6)
-/// and must not be treated as a hostname.
+/// RFC 6186 SRV. Only `_imaps._tcp` (implicit TLS) is used, since we can't do IMAP STARTTLS. A
+/// target of `.`
+/// means not offered and is not a hostname.
 async fn lookup_srv(domain: &str) -> Option<DiscoveredConfig> {
     let resolver = resolver()?;
 
@@ -384,13 +341,9 @@ async fn lookup_srv(domain: &str) -> Option<DiscoveredConfig> {
     })
 }
 
-/// Progressively shorter suffixes of a hostname, longest first, down to two
-/// labels: `aspmx.l.google.com` -> `l.google.com` -> `google.com`.
-///
-/// Used to turn an MX hostname into something the ISPDB might know. This is
-/// deliberately not "strip one label" — that yields `l.google.com`, which no
-/// database has — and deliberately not a Public Suffix List, which would be a
-/// whole dependency and a data file to keep current for one lookup.
+/// Suffixes of a hostname, longest first, down to two labels, to match an MX host against the
+/// ISPDB. Deliberately
+/// not one-label stripping or a Public Suffix List.
 fn domain_suffixes(host: &str) -> Vec<String> {
     let labels: Vec<&str> = host.split('.').filter(|l| !l.is_empty()).collect();
     (0..labels.len().saturating_sub(1))
@@ -399,11 +352,8 @@ fn domain_suffixes(host: &str) -> Vec<String> {
         .collect()
 }
 
-/// Tier 3b — MX, then retry the earlier tiers against the mail operator.
-///
-/// This is what resolves "my custom domain is hosted by Fastmail/Migadu":
-/// `cxventures.io` has no autoconfig of its own, but its MX points somewhere
-/// that does.
+/// Tier 3b: MX, then retry earlier tiers against the mail operator, for custom domains hosted
+/// elsewhere.
 async fn lookup_via_mx(domain: &str, email: &str) -> Option<DiscoveredConfig> {
     let resolver = resolver()?;
     let lookup = tokio::time::timeout(TIER_TIMEOUT, resolver.mx_lookup(domain))

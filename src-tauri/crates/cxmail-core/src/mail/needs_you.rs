@@ -1,15 +1,8 @@
-//! Deterministic "does this actually need me?" classifier.
-//!
-//! Pure functions only — no DB, no network, no inference provider. The queue is
-//! built entirely from local metadata so opening Needs You never sends message
-//! data anywhere.
-//!
-//! The rules here were tuned against a live 1,537-message / 21-day corpus. The
-//! headline numbers from that run, for anyone retuning: the old subject+snippet
-//! LIKE sweep kept 518 messages (34% of the inbox); these rules keep ~90, which
-//! collapse to ~21 rows. Recall was checked in the other direction too — the
-//! only messages dropped from established correspondents were older siblings of
-//! threads already represented in the queue.
+//! Deterministic "does this actually need me?" classifier. Pure functions, no DB or network, so
+//! opening Needs You
+//! never sends message data anywhere. The rules were tuned against a live 1,537-message corpus:
+//! about 90
+//! messages kept, about 21 rows.
 
 use serde::Serialize;
 
@@ -63,12 +56,9 @@ pub struct Candidate<'a> {
     pub known_domain: bool,
     /// Sender is one of our own addresses.
     pub is_self: bool,
-    /// The stored AI verdict for this message, when triage is in `on` mode.
-    ///
-    /// `None` in `off` and `shadow`, which is what keeps this function pure and
-    /// keeps "opening Needs You never sends message data anywhere" literally
-    /// true: the verdict was written by a background pass long before, and this
-    /// is a table read like every other field here.
+    /// The stored AI verdict, only when triage is in `on` mode. A background pass wrote it earlier,
+    /// so this is a
+    /// table read and opening Needs You still never sends message data anywhere.
     pub triage: Option<&'a crate::mail::triage::TriageVerdict>,
 }
 
@@ -161,9 +151,7 @@ const OPS_FAILURE: &[&str] = &[
     "deploy failed", "backup failed",
 ];
 
-/// Senders whose alerts never need the user, whatever they say. The NAS's
-/// "Container X stopped unexpectedly" mail fires on every redeploy and
-/// blue/green swap, and the user asked (2026-12-18) to stop seeing it here.
+/// Senders whose alerts never need the user (the NAS's container mail fires on every redeploy).
 /// Matched on the sender's domain or any parent of it.
 const MUTED_SENDER_DOMAINS: &[&str] = &["synologynotification.com"];
 
@@ -384,25 +372,20 @@ pub fn evaluate(c: &Candidate) -> Option<Verdict> {
     let ask = first_match(&low, ASK);
     let question = real_question(&blob);
 
-    // The model gets a vote HERE and nowhere earlier, which is the whole design
-    // of the integration. Everything above this line is a veto — bulk mail,
-    // transactional receipts, senders we have never written to — and those
-    // stay the user's rules, not the model's to overturn. What the model is
-    // allowed to do is notice a request the word lists missed, which is exactly
-    // what a word list is bad at and a reader is good at.
-    //
-    // ADD-ONLY: a verdict can put a message INTO the queue and can never take
-    // one out. A false positive costs a glance; a false negative costs a client
-    // question nobody sees, and that asymmetry is the reason for the direction.
+    // The model gets a vote only here: the vetoes above are the user's rules, not the model's to
+    // overturn.
+    // ADD-ONLY: a verdict can put a message INTO the queue but never take one out, because a
+    // missed client
+    // question costs far more than a false positive.
     let ai_says_reply = c.triage.is_some_and(|t| t.says_needs_response());
     if obligation.is_none() && ask.is_none() && question.is_none() && !ai_says_reply {
         return None;
     }
 
-    // Cold-pitch language is a hard veto. Note that a `Re:` subject or a
-    // populated In-Reply-To confers NO trust on its own — outreach sequences
-    // forge both to look like an existing thread. Only `replies_to_me` (their
-    // In-Reply-To matches a Message-ID we sent) proves the thread is real.
+    // Cold-pitch language is a hard veto. A `Re:` subject or In-Reply-To confers no trust, because
+    // outreach
+    // sequences forge both; only `replies_to_me` (In-Reply-To matching a Message-ID we sent)
+    // proves it.
     if !c.replies_to_me && (first_match(&low, COLD).is_some() || is_name_pitch(subject)) {
         return None;
     }
@@ -448,10 +431,9 @@ pub fn evaluate(c: &Candidate) -> Option<Verdict> {
                 .or_else(|| Some(truncate(subject, 120))),
         )
     } else if obligation.is_none() && ask.is_none() && question.is_none() {
-        // Reached only when the gate above let this through on the verdict
-        // alone. It gets its own reason rather than falling into "Asked you a
-        // direct question", which would be a claim about the text that nothing
-        // in the text supports.
+        // Reached on the verdict alone, so it gets its own reason: "Asked you a direct question"
+        // would claim
+        // something nothing in the text supports.
         let urgency = c.triage.map(|t| t.urgency_label()).unwrap_or("whenever");
         (
             ActionType::Reply,

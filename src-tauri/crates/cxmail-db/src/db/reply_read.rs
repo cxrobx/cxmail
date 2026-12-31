@@ -144,11 +144,9 @@ pub fn plan(conn: &Connection, account_id: &str, sent_folder: &str) -> Result<Re
     })
 }
 
-/// Record the outcome: mark the `marked` rows read locally and, only when every
-/// planned message was marked on the server, advance the watermark. A partial
-/// failure leaves the watermark where it was so the next tick retries; the query
-/// skips what is already read, so a retry never double-counts. So does a Sent
-/// folder that started again meanwhile: the watermark was the old one's.
+/// Mark the `marked` rows read locally; advance the watermark only if all planned messages were
+/// marked on the
+/// server and the Sent folder didn't restart meanwhile, so failures retry.
 pub fn commit(
     conn: &Connection,
     account_id: &str,

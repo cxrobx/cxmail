@@ -12,10 +12,8 @@ describe("the dtstart three-way contract", () => {
   });
 
   /**
-   * The bug this module exists to prevent. `new Date("2026-08-13")` is UTC
-   * midnight, so rendering it in any negative-offset zone shows the PREVIOUS day.
-   * Building from components makes it local midnight, and the assertions below
-   * are timezone-independent so they hold on CI as well as on a Mac in ET.
+   * `new Date("2026-08-13")` is UTC midnight and renders as the previous day west of UTC. Building
+   * from components gives local midnight, so these assertions are timezone-independent.
    */
   it("parses an all-day date as LOCAL midnight, not UTC midnight", () => {
     const local = parseEventDate("2026-08-13")!;

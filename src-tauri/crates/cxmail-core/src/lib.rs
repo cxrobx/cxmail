@@ -1,11 +1,5 @@
-//! Foundations shared by every cxmail crate.
-//!
-//! The rule for this crate: everything in it is a leaf. It may depend on
-//! third-party crates, but never on `cxmail-db`, `cxmail-email`, `cxmail-mcp`
-//! or the app — which is what lets all four depend on it. Chief among them is
-//! [`error::AppError`], referenced from roughly two thirds of the backend; had
-//! it stayed in the app crate, every other crate would have re-coupled to Tauri
-//! through it.
+//! Everything here is a leaf: never depend on `cxmail-db`, `cxmail-email`, `cxmail-mcp` or the app,
+//! so all four can depend on it (notably [`error::AppError`]).
 
 pub mod agent_mode;
 pub mod bridge;

@@ -6,28 +6,11 @@ import type { Account, SendAsAddress, SendAsSuggestion } from "@/types/email";
 import { cn } from "@/lib/utils";
 
 /**
- * Send-as addresses, in the Settings dialog.
- *
- * An account can own alias addresses (iCloud and Gmail both allow it), and
- * until now CXMail had no way to know about them: compose always sent from the
- * account's own address, so a reply to mail that arrived at an alias went out
- * from the primary with no way to change it.
- *
- * They are USER-ENTERED, and that is a finding rather than a shortcut. IMAP is
- * a mailbox-access protocol with no identity extension, so there is nothing to
- * ask. The provider APIs that do know are outside CXMail's grant: Gmail's
- * `users.settings.sendAs.list` needs `gmail.settings.basic` while CXMail holds
- * plain `https://mail.google.com/` for IMAP/SMTP, and widening it runs into the
- * restricted-scope verification + CASA wall that made generic IMAP worth
- * building in the first place; iCloud exposes aliases only through its private
- * web API. So the compromise is to make typing one cheap: `suggest_send_as`
- * offers the same-domain addresses this mailbox has actually RECEIVED at,
- * most-received first, and the user confirms which of them is really an alias.
- *
- * ⚠ Adding an address here does not make the provider accept it. SMTP still
- * authenticates as the account, and a provider that does not recognise the
- * alias will reject or rewrite the send — which is why the note below says so
- * rather than implying the app can grant the right.
+ * Send-as addresses are USER-ENTERED: IMAP has no identity extension, Gmail's sendAs list needs
+ * `gmail.settings.basic` (restricted-scope verification), and iCloud exposes aliases only
+ * privately. `suggest_send_as` offers same-domain addresses this mailbox has received at.
+ * Adding an address doesn't make the provider accept it; SMTP authenticates as the account and may
+ * reject or rewrite the send.
  */
 export default function SendAsSection() {
   const [accounts, setAccounts] = useState<Account[]>([]);
@@ -70,10 +53,8 @@ export default function SendAsSection() {
   const add = useCallback(async () => {
     const email = newEmail.trim();
     if (!email) return;
-    // Both checks fail SILENTLY without this. A malformed address is accepted
-    // by the store and then refused at the write boundary, much later; and the
-    // account's own address is folded into the primary by `build_send_as`, so
-    // adding it looks like the button did nothing at all.
+    // Both checks fail silently otherwise: a malformed address is refused much later, and the
+    // account's own address folds into the primary in `build_send_as`.
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
       setError("That does not look like an email address.");
       return;
@@ -174,10 +155,8 @@ export default function SendAsSection() {
               </span>
             )}
             {a.is_primary ? (
-              // The account's own address is not a row anyone created and
-              // cannot be removed — deleting the identity row that folds into
-              // it would only drop its signature, which is not what a bin icon
-              // next to an address reads as.
+              // The account's own address can't be removed: deleting its identity row would only
+              // drop its signature.
               <span className="shrink-0 text-[10px] uppercase tracking-wide text-content-faint">
                 primary
               </span>

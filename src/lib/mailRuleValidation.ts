@@ -1,22 +1,10 @@
 /**
- * Mail rule validation — the UI half of the guard added at the MCP boundary
- * on 2026-08-03 (see gotcha #36).
- *
- * `db::rules::MailRule` is wider than the engine that runs it: `evaluate()`
- * resolves an unknown field to `""` and an unknown operator to `false`, so bad
- * input degrades to "never matches" rather than to an error. Two of those
- * traps are reachable from this UI, one of them destructive:
- *
- *  - `body` conditions can never match — rules run at classification time,
- *    against headers only.
- *  - a blank condition value, or a rule with no conditions at all, matches
- *    EVERY message (`"".contains("")` is true; `.all()` is vacuously true on an
- *    empty list) and applies its actions to the whole mailbox.
- *
- * These predicates deliberately mirror `validate_rule_conditions` /
- * `validate_rule_actions` / `mail_rule_warnings` in
- * `src-tauri/src/mcp/server.rs`. Keep the two boundaries in step — if the
- * allowed fields/operators/actions change there, change them here.
+ * The engine treats unknown fields or operators as "never matches". `body` conditions can never
+ * match (header-only).
+ * A blank value or zero conditions matches EVERY message and applies its actions to the whole
+ * mailbox.
+ * Mirrors `validate_rule_conditions` / `validate_rule_actions` / `mail_rule_warnings` in
+ * `src-tauri/src/mcp/server.rs`; keep them in step.
  */
 
 import type { MailRule, RuleAction, RuleCondition } from "@/types/email";
@@ -142,10 +130,8 @@ export function validateRuleActions(actions: RuleAction[]): string[] {
 }
 
 /**
- * Non-blocking annotations for rules ALREADY stored — created before this
- * guard, or through some other writer. Mirrors `mail_rule_warnings()` in
- * `src-tauri/src/mcp/server.rs`, which does the same job for
- * `list_mail_rules` over the MCP.
+ * Non-blocking warnings for already-stored rules; mirrors `mail_rule_warnings()` in
+ * `src-tauri/src/mcp/server.rs`.
  */
 export function mailRuleWarnings(rule: MailRule): string[] {
   const warnings: string[] = [];

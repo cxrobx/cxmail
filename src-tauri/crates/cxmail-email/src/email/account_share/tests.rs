@@ -1489,10 +1489,10 @@ async fn refusals_are_noted_once_and_taken_once() {
     assert!(!take_refused().contains("noted@kestrel.example"));
 }
 
-/// Not run by default: asks the real Google about the Gmail accounts on this Mac.
-/// Saves nothing and names nobody. Build it with the Google client (gotcha #70)
-/// and sign a copy the way `scripts/dev-signed.sh` does, or the Keychain prompts
-/// for every account.
+/// Not run by default: asks real Google about this Mac's Gmail accounts, saving nothing. Build with
+/// the Google
+/// client (gotcha #70) and sign as `scripts/dev-signed.sh` does, or the Keychain prompts for every
+/// account.
 #[tokio::test]
 #[ignore = "talks to Google with this Mac's own sign-ins"]
 async fn real_google_answers_the_way_we_read_it() {

@@ -1,35 +1,10 @@
-//! Sync now, then look again: for a link or a `cx-` code that names mail this
-//! Mac does not have yet.
-//!
-//! The background sync runs every 5 minutes, so a draft saved on one Mac was
-//! unknown to the other for up to that long, and its link failed. A miss now
-//! asks here. The folders that could hold the message are synced, several
-//! accounts at a time, and the search stops at the first account that turns it
-//! up. A draft id and a short code cannot be searched for on a mail server, so
-//! "sync, then re-check" is the rule for every kind of target.
-//!
-//! One thing a sync can't find: mail that was archived, moved or deleted. Only
-//! the inbox, Sent and Drafts are kept in sync. When the Message-ID is known,
-//! from the link itself or from `departed_emails` for a code whose email was
-//! here before, the account's other folders are searched for it.
-//!
-//! Three callers, one function: the web view (`fetch_missing_mail`), the MCP
-//! and the phone's server (both over the socket bridge, `bridge::FETCH_MISSING`).
-//! They ask the app rather than syncing themselves because the app is where
-//! new-mail alerts come from, and whoever inserts a row first is the only one
-//! who sees it as new.
-//!
-//! Not piling up:
-//! - [`gate`] gives every folder one lock that all of the app's syncs share
-//!   (background, IDLE and this), so a folder is synced once at a time.
-//! - A sync that *began* after a request was made answers that request. Ten
-//!   clicks on one link cost one sync, not ten. A sync already running when
-//!   the request arrived does not count: it may have read the folder before
-//!   the message landed.
-//! - One login per account at a time here, and [`PARALLEL`] accounts overall.
-//! - A link names the account it came from, so that one is asked first and the
-//!   others only if it doesn't have it.
-//! - An agent repeating a request that just failed is answered from memory.
+//! Sync then re-check, for a link or `cx-` code naming mail not here yet; for archived mail with a
+//! known Message-ID, other folders are searched.
+//! MCP and phone ask the app (`bridge::FETCH_MISSING`), since whoever inserts a row first alone
+//! sees it as new.
+//! One lock per folder ([`gate`]); only a sync that *began* after the request answers it.
+//! One login per account, [`PARALLEL`] accounts; a named account is asked first; repeated failures
+//! answer from memory.
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -54,11 +29,9 @@ pub const LIMIT: Duration = Duration::from_secs(25);
 const PARALLEL: usize = 5;
 /// One account's whole job, so a dead socket cannot hold its turn forever.
 const ACCOUNT_LIMIT: Duration = Duration::from_secs(60);
-/// How long another sync may hold a folder before we go ahead regardless. The
-/// gate avoids duplicate work; it must never be able to stop mail arriving. No
-/// shorter than any routine sync's own time limit (45 s in the background, 60 s
-/// here), so only a hung one, or the first sync of a huge folder, is passed. A
-/// fetch never passes it: [`ACCOUNT_LIMIT`] ends first.
+/// Wait this long for another sync before going ahead: the gate must never stop mail arriving. No
+/// shorter than any
+/// routine sync limit; a fetch never passes it, since [`ACCOUNT_LIMIT`] ends first.
 const GATE_WAIT: Duration = ACCOUNT_LIMIT;
 /// The account a link names gets this long before the others are asked too.
 const HEAD_START: Duration = Duration::from_secs(6);
@@ -244,16 +217,10 @@ fn search_folders(
     Ok(folders.into_iter().map(|(_, f)| f).filter(|f| !synced.contains(f)).collect())
 }
 
-/// Which accounts and folders, best guess first.
-///
-/// A draft id names no account, so every account's Drafts folder is a
-/// candidate, the one with the most recent draft activity first. A message or
-/// code is looked for in every account's inbox and Sent, where new mail lands,
-/// starting with any that had the email before. The account a link names goes
-/// first, its hinted folder too; the others follow, since the same email may
-/// have reached one of them. When `only_named` (an agent named the account
-/// itself), no other account is touched.
-/// Accounts whose logins are being refused go last.
+/// Best guess first. A draft id means every Drafts folder, most recently active first; a message or
+/// code means
+/// each inbox and Sent, starting with accounts that had it. A linked account goes first.
+/// `only_named` touches no other account; accounts with refused logins go last.
 pub(crate) fn plan(
     conn: &rusqlite::Connection,
     target: &Target,

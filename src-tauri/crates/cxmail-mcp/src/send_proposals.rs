@@ -103,10 +103,9 @@ fn body_sha256(p: &parser::ParsedMessage) -> String {
     sha256_hex(&buf)
 }
 
-/// What the reviewer reads: the whole email, signature and quoted tail
-/// included, with its paragraph and line breaks. The shared
-/// `html_to_plain_text` flattens to one line (it is built for snippets), so
-/// block ends are marked as newlines first and source whitespace is folded.
+/// The full email as the reviewer reads it. `html_to_plain_text` flattens to one line, so mark
+/// block ends as
+/// newlines first.
 fn review_text(p: &parser::ParsedMessage) -> String {
     use std::sync::OnceLock;
     static PARA: OnceLock<regex::Regex> = OnceLock::new();
@@ -514,12 +513,9 @@ pub fn detail(db_path: &str, id: &str) -> Result<Proposal, AppError> {
     db::send_proposals::get(&conn, id)?.ok_or_else(|| AppError::NotFound("Send proposal not found".into()))
 }
 
-/// The review read for a pending proposal: re-fetch each undecided draft and
-/// compare its bytes with the snapshot. A match may show the draft's full text
-/// in place of a legacy 600-character preview (same bytes, so it is exactly
-/// what approving sends). A mismatch is flagged `draft_changed`, because
-/// approval will refuse that item as stale. If the mail server can't be
-/// reached the snapshot is returned unchanged: this read never blocks review.
+/// Re-fetch each undecided draft: a match shows full text, a mismatch is flagged `draft_changed`
+/// (approval will
+/// refuse it). Unreachable server returns the snapshot; review never blocks.
 pub async fn with_live_bodies(db_path: &str, mut p: Proposal) -> Proposal {
     if p.status != "pending" {
         return p;
@@ -881,10 +877,9 @@ mod tests {
         assert_eq!(scheduled_count(&c), 0);
     }
 
-    /// No MCP-reachable code may write `scheduled_emails` or approve a
-    /// proposal. The MCP server's source names neither the scheduling writer
-    /// nor the approval path, and only this module (behind human surfaces)
-    /// calls `schedule_outgoing` inside the crate.
+    /// No MCP-reachable code may write `scheduled_emails` or approve a proposal; only this module
+    /// calls
+    /// `schedule_outgoing` in the crate.
     #[test]
     fn the_mcp_server_cannot_schedule_or_approve() {
         let server = include_str!("mcp/server.rs");

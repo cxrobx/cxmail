@@ -9,13 +9,8 @@ import {
 } from "@/stores/uiStore";
 
 /**
- * The message body's dial, and the veil that implements it.
- *
- * The veil is solved, not tuned: one extra layer, in the colour of whatever the
- * body lies on, whose alpha makes the stack let through exactly as much desktop
- * as a single surface at the email's transparency. Every test here checks that
- * claim against compositing arithmetic rather than restating the formula —
- * because each way of getting it wrong still renders, just not as asked.
+ * The veil is solved so the body lets through exactly as much desktop as one surface at the
+ * email's transparency. Tests check compositing arithmetic, since wrong versions still render.
  */
 
 const ROOT = resolve(__dirname, "../../..");

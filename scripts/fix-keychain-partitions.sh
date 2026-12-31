@@ -1,39 +1,10 @@
 #!/usr/bin/env bash
-# Set the PARTITION LIST on every `cxmail` Keychain item.
-#
-# ⚠️  THIS DOES NOT STOP AUTHORIZATION PROMPTS ON ITS OWN, and it used to claim
-#     it did. Corrected 2026-07-30 — see gotcha #31. A prompt-free read needs
-#     THREE things:
-#
-#       1. the reading binary is signed with TeamIdentifier=CCYV5HQZCM
-#       2. the item's PARTITION LIST contains teamid:CCYV5HQZCM   <- this script
-#       3. the item's ACL TRUSTED-APPLICATION LIST names that binary
-#
-#     The prompt is gated by (3) — ACL `entry 1`, `authorizations: decrypt …`.
-#     No `security` subcommand can write it: `SecKeychainAddGenericPassword`
-#     sets it to the creating binary alone, and changing it afterwards needs the
-#     `change_acl` authorization, which no binary holds. An audit on 2026-07-30
-#     found all 43 items already correct on (2) — including ones created after
-#     the previous sweep, because macOS assigns `teamid:` automatically for a
-#     signed creator — while 19 were missing `cxmail-helper` on (3). The sweep
-#     had been fixing a non-problem.
-#
-#     (3) is handled inside the app now: `keychain::repair_keychain_acls()` runs
-#     once at launch and recreates each item with every CXMail binary trusted,
-#     and `keychain::macos_acl` mints new items that way from the start.
-#
-# SO WHEN DO YOU RUN THIS? Only as a fallback, if
-# `bash scripts/audit-keychain-acls.sh` reports a MISSING partition — e.g. if a
-# future macOS stops auto-assigning `teamid:` to app-created items. Check first;
-# don't run it reflexively.
-#
-# RUN THIS YOURSELF — it needs your login password, which must never be pasted
-# into a Claude session. Run it in your own terminal:
-#     bash scripts/fix-keychain-partitions.sh
-#
-# NOTE ON -k: the password is passed to `security` as an argument, so it is
-# briefly visible to `ps` on this machine. The alternative is one GUI dialog per
-# item (40+). Single-user Mac, so the tradeoff is deliberate.
+# Sets the PARTITION LIST on `cxmail` Keychain items. It does NOT stop prompts alone (gotcha #31):
+# the ACL trusted list gates them, fixed inside the app by `keychain::repair_keychain_acls()`.
+# Run only as a fallback if `bash scripts/audit-keychain-acls.sh` reports a MISSING partition.
+# RUN IT YOURSELF (`bash scripts/fix-keychain-partitions.sh`): it needs your login password, never
+# paste it into Claude.
+# `-k` exposes it briefly to `ps`, accepted on a single-user Mac.
 set -uo pipefail
 
 TEAM_ID="CCYV5HQZCM"

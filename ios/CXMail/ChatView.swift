@@ -1,10 +1,7 @@
 import SwiftUI
 
-// Layout and behaviour follow T3 Code's mobile thread screen (MIT,
-// github.com/pingdotgg/t3code, apps/mobile/src/features/threads, 67c442a):
-// assistant text without a bubble, consecutive tool calls folded into one work
-// log, approvals above the composer, a floating working control with a
-// scroll-to-end button, and a feed inset so nothing sits under the composer.
+// Follows T3 Code's mobile thread screen (MIT, github.com/pingdotgg/t3code,
+// apps/mobile/src/features/threads, 67c442a).
 
 struct ChatView: View {
     @Bindable var mail: MailStore

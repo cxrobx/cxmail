@@ -60,11 +60,9 @@ pub fn load(conn: &Connection, account_id: &str, folder: &str, uid: u32) -> Resu
     })
 }
 
-/// The label, or nothing when the sender or subject talks to an assistant or
-/// about its instructions. That net is wide on purpose: a newsletter about AI
-/// prompts loses its label and nothing else. Checked on the raw text AND on
-/// what would be shown, because cleaning can undo what a stranger split up to
-/// get past the check.
+/// Blank the label when sender or subject address an assistant; the net is deliberately wide. Check
+/// both raw and
+/// displayed text, since cleaning can rejoin what a stranger split.
 fn safe_label(sender: Option<&str>, subject: Option<&str>) -> String {
     let label = short_id::label(sender, subject);
     let raw = format!("{}\n{}", sender.unwrap_or(""), subject.unwrap_or(""));

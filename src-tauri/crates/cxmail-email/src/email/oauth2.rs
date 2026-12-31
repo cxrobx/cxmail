@@ -37,19 +37,15 @@ static PENDING_GCAL: Mutex<Option<PendingGcalOAuth>> = Mutex::new(None);
 /// `events.*` call CXMail makes (list/get/insert/patch/delete).
 pub(crate) const GCAL_EVENTS_SCOPE: &str = "https://www.googleapis.com/auth/calendar.events";
 
-/// Read access to the calendar *list*. Non-sensitive, and NOT implied by
-/// `calendar.events` — `calendarList.list` accepts only calendar,
-/// calendar.calendarlist, calendar.calendarlist.readonly, or calendar.readonly.
-/// Without it the very first call of every sync 403s.
+/// Read access to the calendar list, NOT implied by `calendar.events`; without it every sync 403s
+/// on its first
+/// call.
 pub(crate) const GCAL_CALENDARLIST_SCOPE: &str =
     "https://www.googleapis.com/auth/calendar.calendarlist.readonly";
 
-/// Which of the scopes CXMail requires are absent from a space-separated grant.
-///
-/// Matching is whitespace-tokenised on purpose: a substring test for
-/// "calendar.events" is also satisfied by `calendar.events.readonly`, which
-/// cannot write an event, so the app would report itself connected and then
-/// fail on the first insert.
+/// Missing required scopes, matched by whitespace token: a substring test for "calendar.events"
+/// would accept
+/// `calendar.events.readonly`, which can't write.
 pub(crate) fn missing_gcal_scopes(granted: &str) -> Vec<&'static str> {
     let granted: Vec<&str> = granted.split_whitespace().collect();
     [GCAL_EVENTS_SCOPE, GCAL_CALENDARLIST_SCOPE]
@@ -404,10 +400,9 @@ async fn fetch_gmail_email(access_token: &str) -> Result<String, AppError> {
         .ok_or_else(|| AppError::OAuth2("No email in userinfo response".to_string()))
 }
 
-/// A build compiled without the Google client (no `CXMAIL_GOOGLE_CLIENT_ID`/`_SECRET`
-/// at build time) cannot renew Gmail access. Say so, instead of sending
-/// `client_id=""` and passing on Google's "Could not determine client ID from
-/// request", which reads like a broken account (gotcha #70).
+/// A build without `CXMAIL_GOOGLE_CLIENT_ID`/`_SECRET` can't renew Gmail access; say so instead of
+/// sending an
+/// empty `client_id` and showing Google's confusing error (gotcha #70).
 fn google_refresh_client(id: &str, secret: &str) -> Result<(), AppError> {
     if id.trim().is_empty() || secret.trim().is_empty() {
         return Err(AppError::OAuth2(
@@ -531,12 +526,9 @@ pub fn start_gcal_oauth(
     let (auth_url, csrf_state) = client
         .authorize_url(CsrfToken::new_random)
         .add_scope(Scope::new(GCAL_EVENTS_SCOPE.to_string()))
-        // calendar.events does NOT authorize calendarList.list, which is the
-        // first call every sync makes (gcal_sync::sync_account). Per Google's
-        // discovery doc that method needs one of calendar / calendar.calendarlist
-        // / calendar.calendarlist.readonly / calendar.readonly. This is the
-        // least-privileged of those, and it is a non-sensitive scope, so it adds
-        // nothing to the verification burden.
+        // `calendar.events` does NOT authorize `calendarList.list`, the first call of every sync.
+        // This is the
+        // least-privileged, non-sensitive scope that does.
         .add_scope(Scope::new(GCAL_CALENDARLIST_SCOPE.to_string()))
         .add_extra_param("access_type", "offline")
         .add_extra_param("prompt", "consent")
@@ -655,13 +647,9 @@ async fn exchange_gcal_code(
         )
     })?;
     let expires = Utc::now().timestamp() + token["expires_in"].as_i64().unwrap_or(3600);
-    // Never assume the scope we asked for is the scope we got. Google silently
-    // drops any scope that is not registered on the consent screen's Data Access
-    // list, and it may omit `scope` from the response entirely. The previous
-    // `unwrap_or(".../calendar.events")` fabricated the very grant this value
-    // exists to verify: a scope-less token was stored as fully connected, so
-    // `is_gcal_connected` returned true and every sync tick marched into a
-    // guaranteed 403 that only ever surfaced as a log warning.
+    // Never assume the requested scope was granted: Google silently drops unregistered scopes and
+    // may omit `scope`.
+    // Defaulting it once marked a scope-less token connected, causing an endless 403.
     let scopes = token["scope"].as_str().unwrap_or_default();
     let missing = missing_gcal_scopes(scopes);
     if !missing.is_empty() {
@@ -701,12 +689,9 @@ pub fn is_gcal_connected(email: &str) -> Result<bool, AppError> {
             .is_some_and(|value| missing_gcal_scopes(value).is_empty()))
 }
 
-/// Mark a Calendar grant unusable after the API rejects it for scope reasons.
-///
-/// Dropping the `:scopes` key makes [`is_gcal_connected`] report false, which
-/// takes the account out of the sync loop and flips the UI back to "Connect".
-/// The refresh token is deliberately left in place — the grant is not revoked,
-/// it is under-scoped, and reconnecting is what fixes it.
+/// Drop the `:scopes` key so [`is_gcal_connected`] is false and the UI shows "Connect". Keep the
+/// refresh token:
+/// the grant is under-scoped, not revoked.
 pub fn invalidate_gcal_connection(email: &str) -> Result<(), AppError> {
     super::account_share::note_refused(email);
     keychain::delete_credential(&format!("gmail:{email}:calendar:scopes"))
@@ -1208,14 +1193,9 @@ mod emission_tests {
     use crate::db::accounts::Account;
     use cxmail_core::events::to_payload;
 
-    /// The frontend listens with `listen<Account>("account-added")` and
-    /// `listen<string>("oauth-error")`. Before the crate split these payloads
-    /// went to `AppHandle::emit` as the typed value directly; they now go
-    /// through `serde_json::Value` so `cxmail-email` need not link Tauri.
-    ///
-    /// That is only a no-op if the round trip is lossless — and `to_payload`
-    /// falls back to `null` when serialization fails, which would reach the UI
-    /// as a silently empty event rather than an error. Pin both.
+    /// Payloads go through `serde_json::Value` so the crate needn't link Tauri, and `to_payload`
+    /// yields `null` on
+    /// failure, a silently empty event. Pin both.
     #[test]
     fn to_payload_round_trips_the_account_added_shape() {
         // Spelled out rather than `..Default::default()` — Account has no
@@ -1250,12 +1230,8 @@ mod emission_tests {
                 .unwrap();
         let via_sink = to_payload(&account);
 
-        // Compared as VALUES, not as strings. `serde_json::to_value` builds a
-        // BTreeMap, so the sink emits keys alphabetically where a direct
-        // `AppHandle::emit` emitted them in declaration order. JSON objects are
-        // unordered and the frontend reads `event.payload.id` by name
-        // (`AccountSetup.tsx` -> `addAccount`), so that reordering is invisible
-        // — but a dropped or renamed field would not be, and this catches it.
+        // Compare as VALUES: key order changes harmlessly, but a dropped or renamed field must
+        // fail.
         assert_eq!(direct, via_sink, "the event sink must not reshape the payload");
         assert!(
             !via_sink.is_null(),

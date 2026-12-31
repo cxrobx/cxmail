@@ -27,11 +27,9 @@ fn open_db(db_path: &str) -> Result<Connection, AppError> {
     Ok(conn)
 }
 
-/// Post a native macOS notification from a headless process (`cxmail-mcp`).
-///
-/// Arguments are passed via `on run {t, m}` argv rather than interpolated into
-/// AppleScript source, so arbitrary campaign names or subjects can never break
-/// quoting or inject script syntax. Best-effort and non-blocking.
+/// macOS notification from a headless process. Arguments go as argv, not interpolated into
+/// AppleScript, so names
+/// can't inject. Best-effort, non-blocking.
 pub fn post_macos_notification(title: &str, body: &str) {
     if std::env::var("CXMAIL_DISABLE_NOTIFICATIONS")
         .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
@@ -282,10 +280,9 @@ pub fn delete(db_path: &str, campaign_id: &str) -> Result<CampaignSummary, AppEr
     db::campaigns::delete_campaign(&conn, campaign_id, "remote")
 }
 
-/// Set, move or clear a campaign's start date from Remote. Remote is a person,
-/// so it may bring the date earlier or clear it (agents may only push it
-/// later; see `db::campaigns::set_campaign_start_date`). The agent-shell hook
-/// denies this subcommand for that reason.
+/// Set, move or clear a start date from Remote, a person, so it may bring it earlier. Agents may
+/// only push it
+/// later (`db::campaigns::set_campaign_start_date`), so the agent-shell hook denies this.
 pub fn set_start_date(
     db_path: &str,
     campaign_id: &str,
@@ -307,14 +304,9 @@ pub fn set_show_postal_address(
     db::campaigns::set_campaign_show_postal_address(&mut conn, campaign_id, show, "remote")
 }
 
-// ─── Campaign settings (human-only, like approve) ────────────────────────────
-//
-// Turning an account into a campaign sender and setting the CAN-SPAM postal
-// address were desktop-only in the first cut. The owner runs CXMail on a
-// headless Mac mini, so Remote needs them too. Neither sends anything on its
-// own (a campaign still needs a fingerprint-bound approval), but both stay off
-// the MCP surface and the agent-shell hook denies these subcommands, exactly
-// like `campaign-approve`.
+// Campaign settings are human-only, like approve: in Remote for the headless mini, but off MCP and
+// denied by the
+// agent-shell hook. Sending still needs a fingerprint-bound approval.
 
 #[derive(Debug, serde::Serialize)]
 pub struct CampaignSenderAccount {

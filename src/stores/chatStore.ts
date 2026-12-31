@@ -1,8 +1,6 @@
 /**
- * The chat panel's state. The conversation lives in a `claude -p` process on
- * the Rust side (`commands::chat`); this store is the transcript and the
- * controls. Only the panel's open state and the model choice persist — a
- * transcript whose process is gone would be a history you cannot continue.
+ * The conversation lives in a Rust-side `claude -p` process; only panel open state and model
+ * persist, since a transcript without its process can't be continued.
  */
 import { create } from "zustand";
 import { persist } from "zustand/middleware";

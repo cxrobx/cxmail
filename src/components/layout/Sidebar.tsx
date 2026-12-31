@@ -81,9 +81,7 @@ export default function Sidebar() {
   const [clusteringId, setClusteringId] = useState<string | null>(null);
   const addToast = useUIStore((s) => s.addToast);
 
-  // Count of pending scheduled sends — shown as a badge so a queued email is
-  // glanceable without opening the Scheduled view. Refreshes on mount, whenever
-  // a send is scheduled/cancelled/sent (cxmail:scheduled-changed), and on the
+  // Pending scheduled sends badge. Refreshes on mount, on cxmail:scheduled-changed, and on the
   // backend's scheduled-send-processed tick (re-broadcast by AppLayout).
   const [scheduledCount, setScheduledCount] = useState(0);
   const [needsYouCount, setNeedsYouCount] = useState(0);
@@ -274,10 +272,9 @@ export default function Sidebar() {
     }
   }
 
-  // Sidebar display order: ungrouped accounts first, then each group's members.
-  // Drag/reorder works in THIS space — a flat-array reorder is invisible once
-  // rendering re-partitions rows by group, so indices, refs, and the persisted
-  // order all follow display order.
+  // Display order: ungrouped accounts, then each group's members. Drag/reorder indices, refs and
+  // the persisted order all use this order, because a flat-array reorder is invisible once rows
+  // are grouped.
   const displayAccounts = [
     ...ungroupedAccounts,
     ...accountGroups.flatMap((g) => groupedAccountsMap.get(g) || []),
@@ -372,12 +369,9 @@ export default function Sidebar() {
         const source = displayAccounts[from];
         const target = displayAccounts[to];
         if (source && target) {
-          // The dragged account adopts the drop-target row's section: dropping
-          // on a row in another group joins that group at that position;
-          // dropping on an ungrouped row leaves the group. Same-section drops
-          // are a plain reorder. Splice in display space and persist that as
-          // the new flat order — sections stay contiguous, so display and
-          // stored order agree.
+          // The dragged account adopts the target row's group, or leaves its group on an ungrouped
+          // row. Splice in display space and persist that as the flat order so display and stored
+          // order agree.
           const newGroup = target.group_name ?? null;
           const groupChanged = (source.group_name ?? null) !== newGroup;
           const moved = groupChanged ? { ...source, group_name: newGroup } : source;
@@ -619,12 +613,9 @@ export default function Sidebar() {
       {/* Account sections + virtual folders */}
       <div className="flex-1 overflow-auto" ref={accountListRef}>
         {(() => {
-          // "Which account is the list showing?" needs all four terms. The
-          // auto-select effect above writes the first account into
-          // `selectedAccountId` whenever `!isUnifiedInbox` leaves it empty —
-          // which is every special view and every inbox group — so the id on
-          // its own claims an account is selected while Needs You or a group
-          // is on screen.
+          // All four terms are needed: the auto-select effect fills `selectedAccountId` whenever
+          // `!isUnifiedInbox` leaves it empty (special views, inbox groups), so the id alone would
+          // claim an account is selected.
           const isAccountScoped =
             !isUnifiedInbox && specialView === null && selectedGroupId === null;
 

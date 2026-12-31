@@ -17,10 +17,9 @@ use chrono::Utc;
 use reqwest::{Method, StatusCode};
 use serde::{Deserialize, Serialize};
 
-/// Credentials are account-global, not per-Gmail-account: one Zoom
-/// Server-to-Server app owns every meeting CXMail creates. Deliberately NOT part
-/// of `commands::accounts::credential_keys_for` — removing a Gmail account must
-/// not delete the Zoom app registration (pinned by a test there).
+/// One account-global Zoom app. Deliberately NOT in `commands::accounts::credential_keys_for`, so
+/// removing a
+/// Gmail account doesn't delete it.
 pub const ACCOUNT_ID_KEY: &str = "zoom:cxmail:account_id";
 pub const CLIENT_ID_KEY: &str = "zoom:cxmail:client_id";
 pub const CLIENT_SECRET_KEY: &str = "zoom:cxmail:client_secret";
@@ -50,14 +49,9 @@ const EXPIRY_SKEW_SECONDS: i64 = 300;
 /// authoritative, so truncating here is lossless where it matters.
 pub const MAX_TOPIC_CHARS: usize = 200;
 
-/// A scheduled meeting, as Zoom describes it back to us.
-///
-/// **There is deliberately no `start_url` field.** Zoom returns one on create: a
-/// URL that starts the meeting *as the host, already authenticated*. serde drops
-/// unknown fields, so omitting the field means the value dies at the parse
-/// boundary and cannot reach a log line, a DB column, an error message, or a
-/// tool result — a stronger guarantee than a review convention, and one that
-/// survives refactors. Pinned by
+///  *Deliberately no `start_url` field**: it starts the meeting as an authenticated host, and serde
+/// *drops it at
+/// parse, so it can't reach logs, DB or results. Pinned by
 /// `tests::a_create_response_cannot_capture_start_url`.
 #[derive(Debug, Clone, Deserialize)]
 pub struct ZoomMeeting {
@@ -93,11 +87,9 @@ where
     }
 }
 
-/// Create body for `POST /users/me/meetings`.
-///
-/// `start_time` is sent as an instant (`…Z`) and `timezone` is deliberately
-/// **omitted** — Zoom ignores the zone when the instant is explicit, and sending
-/// both invites a disagreement between two representations of one moment.
+/// `start_time` is an instant (`…Z`) and `timezone` is deliberately omitted, to avoid two
+/// disagreeing
+/// representations.
 #[derive(Debug, Clone, Serialize)]
 pub struct NewZoomMeeting {
     pub topic: String,
@@ -173,11 +165,9 @@ pub fn is_configured() -> bool {
     matches!(load_credentials(), Ok(Some(_)))
 }
 
-/// Pure predicate: may the cached access token still be used?
-///
-/// Extracted so the reuse rule is testable without a network double. A
-/// regression here re-authenticates on every call, which rate-limits the Zoom
-/// account rather than failing visibly.
+/// Is the cached token usable? A regression re-authenticates every call, which rate-limits Zoom
+/// without failing
+/// visibly.
 pub fn token_is_fresh(expires_at: i64, now: i64) -> bool {
     now < expires_at - EXPIRY_SKEW_SECONDS
 }
@@ -217,11 +207,9 @@ fn http_client() -> Result<reqwest::Client, AppError> {
         .map_err(|e| AppError::ZoomApi(0, format!("Zoom HTTP client failed: {e}")))
 }
 
-/// Exchange the credential triple for an access token.
-///
-/// Auth is HTTP Basic over `client_id:client_secret` — `reqwest`'s `basic_auth`
-/// handles the encoding, so no `base64` call is needed here even though the
-/// crate is in the tree.
+/// Exchange credentials for a token via HTTP Basic over `client_id:client_secret`; `reqwest`'s
+/// `basic_auth` does
+/// the encoding.
 pub async fn fetch_token(credentials: &ZoomCredentials) -> Result<(String, i64, String), AppError> {
     let url = oauth_url();
     require_secure(&url)?;
@@ -309,12 +297,9 @@ impl ZoomClient {
         url::Url::parse(&joined).map_err(|e| AppError::ZoomApi(0, format!("Invalid Zoom URL: {e}")))
     }
 
-    /// The single request funnel. Every Zoom call goes through here so the
-    /// status/transport split and the error shape are decided in one place.
-    ///
-    /// `Ok(None)` is a successful call with no body — Zoom answers PATCH and
-    /// DELETE with `204 No Content`, and treating that as a parse failure would
-    /// report every successful reschedule as an error.
+    /// Every Zoom call goes through here. `Ok(None)` is a success with no body: PATCH and DELETE
+    /// answer
+    /// `204 No Content`.
     async fn send(
         &self,
         method: Method,

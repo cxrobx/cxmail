@@ -874,10 +874,9 @@ pub enum Asked {
 
 type Undo = Vec<(String, Option<Secret>)>;
 
-/// Save all of them or none. Returns what was there before. For a sign-in from
-/// the other Mac, the secret it is tested by comes last: if CXMail is killed
-/// halfway, the old one is still there and still dead, so the message is used
-/// again.
+/// Save all or none, returning the previous values. A sign-in's test secret is saved last, so if
+/// CXMail dies
+/// halfway the old one stays dead and the message is used again.
 fn put_all(vault: &impl Vault, items: &[(String, Secret)]) -> Result<Undo, AppError> {
     // First: they are as dead as what is being replaced, and if CXMail were killed
     // before getting to it, nothing would ever come back for them.

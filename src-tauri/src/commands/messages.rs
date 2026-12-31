@@ -55,10 +55,9 @@ pub struct AccountSyncStatus {
     pub success: bool,
     pub error: Option<String>,
     pub new_count: u32,
-    /// True when `error` means the account's credentials are actually dead
-    /// (Google returned invalid_grant/invalid_client) rather than a
-    /// transient sync failure — the frontend uses this to offer a
-    /// "Reconnect" action instead of just displaying the error.
+    /// True when credentials are dead (invalid_grant/invalid_client), not a transient failure; the
+    /// frontend offers
+    /// "Reconnect".
     pub needs_reauth: bool,
 }
 
@@ -75,11 +74,8 @@ struct FolderSyncExecution {
     updated_count: u32,
 }
 
-/// Connect, sync one folder, disconnect.
-///
-/// For callers that touch a single folder. Anything syncing several folders on
-/// one account should open the session itself and call
-/// `run_folder_sync_on_session` per folder — see the note there.
+/// Connect, sync one folder, disconnect. For several folders, open one session and use
+/// `run_folder_sync_on_session`.
 async fn run_folder_sync_execution(
     state: &AppState,
     app: &tauri::AppHandle,
@@ -104,20 +100,11 @@ async fn run_folder_sync_execution(
     result
 }
 
-/// Sync one folder over an ALREADY-OPEN session.
-///
-/// Split out of `run_folder_sync_execution` so a caller syncing several folders
-/// on one account pays for ONE connection instead of one per folder. Before the
-/// split, `sync_all_inboxes` opened three full TCP + TLS + XOAUTH2 handshakes
-/// per account per tick (INBOX, Drafts, Sent), which measured at ~48
-/// connects/hour/account — roughly 430/hour to Gmail from one machine across
-/// nine accounts, where ~145 would do. `sync_account_folders` already had the
-/// one-session-many-folders shape; this makes it reusable rather than a
-/// second implementation.
-///
-/// The session is left OPEN and SELECTed on `folder`. The caller owns closing
-/// it, and must route it through `imap::disconnect` (never a bare drop) or the
-/// ledger counts it `abandoned` — see gotcha #46.
+/// Sync one folder over an open session, so multi-folder callers pay one connection (per-folder
+/// handshakes hammered
+/// Gmail).
+/// The session stays SELECTed; the caller must close it with `imap::disconnect`, never a bare drop
+/// (gotcha #46).
 async fn run_folder_sync_on_session(
     state: &AppState,
     app: &tauri::AppHandle,
@@ -166,11 +153,9 @@ async fn run_folder_sync_on_session(
         let mut all_headers: Vec<imap::ImapMessageHeader> = Vec::new();
         let mut new_count_running = 0u32;
         let mut final_last_uid = plan.initial_last_uid;
-        // Per-message notifications fire only on single-batch syncs (real-time
-        // arrivals via IDLE / one-tick incremental). Multi-batch = backfill;
-        // surfacing 3,800 desktop popups for an old-mail recovery is worse
-        // than no notification at all. DB checkpointing and classification
-        // still happen per batch — only the popup side effects are gated.
+        // Notify per message only on single-batch syncs; multi-batch is backfill and would flood
+        // popups. Checkpoints and
+        // classification still run per batch.
         let notify_per_batch = plan.batches.len() <= 1;
 
         for &(start_uid, end_uid) in &plan.batches {
@@ -198,10 +183,8 @@ async fn run_folder_sync_on_session(
                 );
                 emit_unsubscribed_sender_alerts(app, state, &account.id, &batch_headers, was_reset);
             }
-            // Multi-batch = backfill of a large folder: let the frontend
-            // repaint as rows land instead of waiting for the whole crawl.
-            // Single-batch incremental ticks stay silent — their callers
-            // already reload once at the end.
+            // Multi-batch backfill repaints as rows land; single-batch callers reload once at the
+            // end.
             if plan.batches.len() > 1 {
                 let _ = app.emit(
                     "folder-sync-progress",
@@ -395,12 +378,10 @@ fn check_same_email(
     Ok(())
 }
 
-/// Coalesced repair for the `fetch_message_body` cache HIT branch. One IMAP
-/// fetch + one parse covers both attachment-metadata backfill and `cid:`
-/// inlining. Either flag can be requested independently. The cid: write uses
-/// a targeted UPDATE so we don't clobber `summary` / `summary_model`.
-///
-/// Returns `(new_attachments_if_repaired, new_sanitized_html_if_repaired)`.
+/// Coalesced repair on a body cache hit: one fetch covers attachment backfill and `cid:` inlining.
+/// The cid: write
+/// is a targeted UPDATE to keep `summary` / `summary_model`. Returns the repaired attachments and
+/// sanitized html.
 async fn repair_cached_body(
     state: &AppState,
     account_id: &str,
@@ -423,10 +404,9 @@ async fn repair_cached_body(
             db::messages::insert_attachments(&tx, account_id, folder, uid, &parsed.attachments)?;
         }
         if needs_cid_repair {
-            // Only write when the re-parse actually produced HTML. Writing NULL
-            // here would clobber the cached body AND set cid_resolved=1, leaving
-            // a permanently-blank message (BUG-03). If None, skip — the flag
-            // stays 0 so a later open retries.
+            // Only write when the re-parse produced HTML: NULL would blank the body for good.
+            // Otherwise the flag stays 0 to
+            // retry.
             if let Some(html) = parsed.sanitized_html.as_deref() {
                 db::messages::update_sanitized_html_after_cid_repair(
                     &tx, account_id, folder, uid, html,
@@ -583,11 +563,9 @@ fn update_thread_root_ids_with_conn(
     if let Err(e) = db::messages::update_thread_root_ids(conn, account_id, folder) {
         log::error!("Failed to update thread_root_id for {account_id}/{folder}: {e}");
     }
-    // Then stitch anything that arrived without threading headers onto the
-    // conversation it belongs to. Deliberately a SHORT window: this runs after
-    // every folder sync, and re-scanning a year of mail each time would be
-    // wasted work — the v48 migration already did the historical pass, and only
-    // newly-arrived mail can be newly orphaned.
+    // Stitch new headerless mail onto its thread, over a SHORT window since this runs after every
+    // sync and history
+    // was done by v48.
     if let Err(e) = db::messages::stitch_orphan_threads(conn, 30, false) {
         log::warn!("Failed to stitch orphan threads for {account_id}/{folder}: {e}");
     }
@@ -617,13 +595,9 @@ async fn prefetch_missing_snippets(
         }
     };
 
-    // Phase 1: fetch + parse inside a time BUDGET, never under one outer
-    // timeout. An outer timeout dropped the whole future mid-FETCH: the
-    // session vanished without LOGOUT or a ledger entry (the account's
-    // `unaccounted` climbed to 83), and the bodies already parsed were
-    // discarded with it, so the next sync refetched the same 20 UIDs forever.
-    // Now each fetch is bounded by what is left, the session is always
-    // closed through `disconnect`, and whatever arrived is persisted.
+    // Fetch within a time BUDGET, never under one outer timeout: that dropped the session without
+    // LOGOUT and discarded
+    // parsed bodies, refetching forever. Always `disconnect`, then persist what arrived.
     let started = std::time::Instant::now();
     let mut parsed_results: Vec<(u32, parser::ParsedMessage)> = Vec::new();
     if imap::select_folder(&mut session, folder).await.is_ok() {
@@ -861,11 +835,7 @@ pub async fn fetch_message_body(
     })
 }
 
-/// Read-only fetch of a cached message body for passive UI surfaces
-/// (e.g. hover tooltips). Never touches IMAP, never writes to the DB, never
-/// runs repair. Returns `Ok(None)` on cache miss so the caller can fall back
-/// to whatever it had (typically a snippet) without triggering network or
-/// write amplification.
+/// Read-only cached body for hover tooltips: never IMAP, writes or repair. `Ok(None)` on miss.
 #[tauri::command]
 pub async fn get_cached_message_body(
     state: State<'_, AppState>,
@@ -1016,10 +986,9 @@ pub async fn mark_as_read(
     super::flags::enqueue(&state, &account_id, &folder, &uids, db::pending_flags::Flag::Seen, true)
 }
 
-/// Mark INBOX messages read once the account has replied in their thread
-/// (`db::reply_read` holds the rule and its guards). Server first, then the
-/// local row: a local-only mark would be undone by the next flag
-/// reconciliation. Leaves the session SELECTed on INBOX.
+/// Mark replied INBOX threads read (rule in `db::reply_read`). Server first, or flag reconciliation
+/// undoes it.
+/// Leaves INBOX SELECTed.
 async fn mark_replied_threads_read(
     state: &AppState,
     account: &db::accounts::Account,
@@ -1150,13 +1119,9 @@ pub async fn sync_all_inboxes_inner(
     let mut account_statuses = Vec::new();
 
     for (i, account) in accounts.iter().enumerate() {
-        // Skip an account whose connects are being refused, instead of burning
-        // a 15s timeout on it every ~3.75 minutes. This is the half of the
-        // backoff that the IDLE loop cannot provide: with only that loop backing
-        // off, a refused account still took ~16 attempts an hour from here, on a
-        // flat cadence that never decays — enough to keep renewing a
-        // server-side throttle. The breaker is advisory and background-only;
-        // nothing a user does is gated by it.
+        // Skip accounts whose connects are refused; flat retries here would keep renewing a server
+        // throttle. Advisory and
+        // background-only.
         if let Some(remaining) = imap::background_cooldown_remaining(&account.email) {
             log::info!(
                 "sync_all_inboxes: [{}/{}] skipping {} — cooling down for {}s after {} consecutive connect failures",
@@ -1166,10 +1131,9 @@ pub async fn sync_all_inboxes_inner(
                 remaining.as_secs(),
                 imap::connect_failure_streak(&account.email),
             );
-            // Deliberately NOT pushed to `account_statuses`: a skip is not a
-            // sync failure, and reporting it as one would fire the "Sync failed
-            // for X" toast on every tick for an account we are choosing not to
-            // contact. The last real error is already recorded in sync_state.
+            // Deliberately not added to `account_statuses`: a skip isn't a failure and would toast
+            // every tick. sync_state
+            // holds the last real error.
             continue;
         }
         log::info!("sync_all_inboxes: [{}/{}] starting {}", i + 1, accounts.len(), account.email);
@@ -1179,12 +1143,9 @@ pub async fn sync_all_inboxes_inner(
             !folders.is_empty()
         };
 
-        // Per-account timeout: if one account's IMAP hangs, skip it and continue.
-        // Budget is shared by three folder syncs (INBOX, Drafts, Sent), so it
-        // was raised from 60s to 90s — INBOX runs first and must not be starved
-        // by the two that follow it. They now share ONE connection, so the
-        // budget also covers one connect instead of three; if it ever needs
-        // revisiting, that made it roomier, not tighter.
+        // Per-account timeout, skipping hung accounts. 90s covers one connection and INBOX, Drafts
+        // and Sent, so INBOX
+        // isn't starved.
         let result = tokio::time::timeout(
             std::time::Duration::from_secs(90),
             async {
@@ -1207,13 +1168,9 @@ pub async fn sync_all_inboxes_inner(
                     let _ = imap::disconnect(session, &account.email).await;
                 }
 
-                // ONE session for all three folders. Opening a connection per
-                // folder tripled this account's connect rate against Gmail for
-                // no benefit — IMAP is happy to SELECT a second folder on the
-                // same session, which is what `sync_account_folders` has always
-                // done. Closed via `imap::disconnect` at the end of this block,
-                // including on the error paths, so the ledger never sees an
-                // `abandoned` session from here (gotcha #46).
+                // ONE session for all three folders to keep the connect rate down; always closed
+                // via `imap::disconnect`, even on
+                // errors (gotcha #46).
                 let mut session = imap::connect_for_account(account).await?;
 
                 let inbox_result = run_folder_sync_on_session(
@@ -1241,10 +1198,8 @@ pub async fn sync_all_inboxes_inner(
 
                 store_prefetched_bodies(state, &account.id, "INBOX", &execution.parsed_bodies);
 
-                // Drafts sync: pick up drafts created in Gmail web, mail.app, or
-                // another CXMail session so search reflects server truth. Failure
-                // here is logged but doesn't fail the account-level result —
-                // INBOX is the contractual sync target.
+                // Drafts sync picks up drafts made elsewhere. Failure is logged, not fatal: INBOX
+                // is the contractual target.
                 let drafts_folder = {
                     let conn = state.db.safe_lock();
                     db::folders::folder_for_account(&conn, &account.id, &account.provider, "drafts")
@@ -1275,17 +1230,9 @@ pub async fn sync_all_inboxes_inner(
                     ),
                 }
 
-                // Sent sync: follow-up nudges are computed from "my last message
-                // in this thread", so a stale Sent folder makes them blind over
-                // exactly the window they cover — before this ran, the newest
-                // local Sent message was 5 days behind the mailbox. Like Drafts,
-                // failure is logged but doesn't fail the account: INBOX is the
-                // contractual sync target.
-                //
-                // The body prefetch is deliberately small. Nudges need only
-                // metadata; the budget belongs to INBOX, where the user is
-                // actually reading. A few warm bodies keep recent sends
-                // quotable without paying for the whole folder.
+                // Sync Sent too, or follow-up nudges go blind; failure is logged, not fatal. Body
+                // prefetch is small since nudges
+                // need only metadata.
                 let sent_folder = {
                     let conn = state.db.safe_lock();
                     db::folders::folder_for_account(&conn, &account.id, &account.provider, "sent")
@@ -1818,13 +1765,9 @@ pub async fn search_with_filters(
 /// UIDs are kept; anything older is dropped (logged, not silent).
 const SERVER_SEARCH_MAX_HITS: usize = 50;
 
-/// IMAP server-side search fallback — closes the coverage gap between the
-/// local cache (INBOX recent + Drafts + browsed folders) and the full server
-/// mailbox. Gmail searches `[Gmail]/All Mail` with `X-GM-RAW` (Gmail's own
-/// engine); iCloud/Outlook iterate synced folders with standard SEARCH keys.
-/// Hits not in the local DB are ingested as header rows (the FTS triggers
-/// index them → permanently searchable locally), then the local search
-/// re-runs and returns merged results.
+/// Server-side search fallback beyond the local cache: Gmail `X-GM-RAW` over All Mail,
+/// iCloud/Outlook per synced
+/// folder. New hits are ingested as header rows, then local search re-runs.
 #[tauri::command]
 pub async fn server_search(
     app: tauri::AppHandle,
@@ -1832,10 +1775,8 @@ pub async fn server_search(
     mut filters: db::search::SearchFilters,
     account_ids: Option<Vec<String>>,
 ) -> Result<Vec<db::search::SearchResult>, AppError> {
-    // The scope arrives as the separate `account_ids` argument (the frontend
-    // never sets `filters.account_ids`), so fold it into the filters HERE —
-    // otherwise the final local re-run below is unscoped and merges rows from
-    // every account into a search the user scoped to a few.
+    // The scope arrives as `account_ids`; fold it into the filters HERE, or the final local re-run
+    // is unscoped.
     filters.account_ids = filters.account_ids.take().or(account_ids);
     let scope = filters.account_ids.clone();
 
@@ -1948,12 +1889,9 @@ fn store_headers(
     Ok(())
 }
 
-/// Cache what the server answered for one Message-ID. Its search matches part
-/// of a header, so only headers that are that email count. A row here with
-/// another email at the same UID is from before the folder was renumbered.
-/// Most of these folders aren't kept in sync, so nothing else would replace it,
-/// and `headers_to_store` has seen that the folder's mail is on the server. In
-/// one that is, it stays: its next sync says what becomes of it (gotcha #75).
+/// Server search matches header substrings, so keep only exact Message-ID hits. Another email at
+/// the same UID is
+/// stale after renumbering and is replaced, except in synced folders (gotcha #75).
 fn store_located(
     conn: &rusqlite::Connection,
     account_id: &str,
@@ -2171,13 +2109,8 @@ pub enum UnsubscribeResult {
     },
 }
 
-/// Simple percent-decode for mailto query params.
-///
-/// Accumulates BYTES and decodes once at the end. `u8 as char` is a Latin-1
-/// decode, so pushing decoded bytes straight into a String split every non-ASCII
-/// character into its individual UTF-8 bytes and re-encoded each one — an
-/// unsubscribe `mailto:` carrying a percent-encoded subject came out mojibake'd.
-/// Same defect that corrupted snippets in `email::parser::html_to_plain_text`.
+/// Percent-decode mailto params. Accumulate BYTES and decode once: `u8 as char` is Latin-1 and
+/// mangles non-ASCII.
 fn percent_decode(s: &str) -> String {
     let mut out: Vec<u8> = Vec::with_capacity(s.len());
     let mut chars = s.as_bytes().iter();
@@ -2608,14 +2541,9 @@ pub(crate) async fn reclassify_impl(
                 )
                 .ok()
                 .flatten();
-            // NULL is not "primary" — it is "never classified", and the two
-            // must not compare equal here. `unwrap_or("primary")` made a row
-            // the classifier judged primary look unchanged, so the backfill
-            // wrote nothing and the column stayed NULL: 3,533 of 11,951 on the
-            // first live run. Harmless on screen, since COALESCE renders NULL
-            // as primary anyway, but the pass never terminates — it rescans
-            // them at every launch — and `category_source` never records that
-            // they were classified at all.
+            // NULL means "never classified", not "primary". Treating them as equal left the column
+            // NULL, so the backfill
+            // rescanned every launch.
             let changed_here = match current.as_deref() {
                 None => true,
                 Some(existing) => existing != u.category.as_str(),
@@ -2676,10 +2604,9 @@ mod prefetch_tests {
         assert_eq!(prefetch_time_left(Duration::from_secs(60)), None);
     }
 
-    /// An outer `tokio::time::timeout` around the session dropped it mid-FETCH:
-    /// no LOGOUT, no ledger entry, and every parsed body thrown away, so the
-    /// same UIDs were refetched on every sync. Each fetch is bounded instead,
-    /// and the session always ends in `disconnect` before persisting.
+    /// An outer `tokio::time::timeout` dropped the session mid-FETCH (no LOGOUT, bodies lost).
+    /// Bound each fetch and
+    /// always `disconnect` before persisting.
     #[test]
     fn prefetch_bounds_each_fetch_and_always_disconnects() {
         let src = include_str!("messages.rs");

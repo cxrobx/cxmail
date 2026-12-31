@@ -12,11 +12,9 @@ if [[ "$APP_VERSION" != "$TAURI_VERSION" || "$APP_VERSION" != "$CARGO_VERSION" ]
   exit 1
 fi
 
-# The updater public key baked into tauri.conf.json must be byte-identical to the
-# local key's public half. A corrupted pubkey (it has happened — a hand-transcribed
-# value lost a character and flipped a byte) still builds, still signs, still
-# publishes, and is only caught by the installed client rejecting every update.
-# Skipped where the private key is absent (CI), which cannot verify either way.
+# The updater pubkey in tauri.conf.json must match the local key byte for byte; a corrupted one
+# builds and
+# publishes but clients reject every update. Skipped where the private key is absent (CI).
 PUBKEY_FILE="$HOME/.tauri/cxmail.key.pub"
 if [[ -f "$PUBKEY_FILE" ]]; then
   if ! node -e "
@@ -37,11 +35,9 @@ else
   echo "WARNING: $PUBKEY_FILE not found — cannot verify the embedded updater pubkey." >&2
 fi
 
-# The publish step (RELEASING.md step 7) fails silently when skipped — 1.0.0
-# shipped with a dead update endpoint and nothing anywhere reported it. This
-# asserts the CURRENTLY published manifest is being served, which catches a
-# skipped publish at the next release instead of never. It deliberately does
-# not check the version about to be released; that one isn't published yet.
+# A skipped publish step (RELEASING.md step 7) fails silently, so assert the CURRENTLY published
+# manifest is served,
+# not the version about to release.
 if [[ "${CXMAIL_SKIP_UPDATE_ENDPOINT_CHECK:-}" == "1" ]]; then
   echo "WARNING: update-endpoint check skipped (CXMAIL_SKIP_UPDATE_ENDPOINT_CHECK=1)." >&2
 elif ! ./scripts/verify-published-update.sh; then

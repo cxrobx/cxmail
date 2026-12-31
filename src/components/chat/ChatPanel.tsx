@@ -1,13 +1,8 @@
 /**
- * The chat panel — a docked pane on the right edge of the main row.
- *
- * A pane, not a floating surface: it tiles the window like the reading pane,
- * so it paints the alpha-aware `bg-base` (gotcha #52). Its cards sit ON the
- * pane and use `bg-surface`.
- *
- * The component stays mounted while the panel is closed — it returns nothing
- * but keeps its `chat-event` listener — so a turn still running when you close
- * the panel is all there when you reopen it.
+ * A docked pane, not a floating surface, so it uses the alpha-aware `bg-base` (gotcha #52) with
+ * `bg-surface` cards.
+ * It stays mounted while closed, keeping its `chat-event` listener, so a running turn is still
+ * there on reopen.
  */
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { listen } from "@tauri-apps/api/event";

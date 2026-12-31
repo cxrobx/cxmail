@@ -1,11 +1,9 @@
 import XCTest
 
 extension XCUIElement {
-    /// `waitForExistence(timeout:)` first looks after about a second, even when the element is
-    /// already on screen. Across the 186 iPhone tests that added almost four minutes
-    /// (2026-12-22). This looks right away and only then waits.
-    /// For "must never appear" checks keep `XCTAssertFalse(x.waitForExistence(timeout:))`: an
-    /// element that is still animating away would fail an immediate look.
+    /// `waitForExistence` waits about a second even when present; this looks immediately first.
+    /// For "must never appear" keep `XCTAssertFalse(x.waitForExistence(timeout:))`, or a
+    /// disappearing element fails.
     func appears(within timeout: TimeInterval) -> Bool {
         exists || waitForExistence(timeout: timeout)
     }

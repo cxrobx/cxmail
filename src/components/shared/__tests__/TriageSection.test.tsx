@@ -65,10 +65,8 @@ beforeEach(() => {
 
 describe("TriageSection", () => {
   it("does not take the Settings dialog down when the backend has no triage command", async () => {
-    // The real failure this guards: an older binary, or a partial upgrade,
-    // returns undefined from invoke. Before the fix a bare `.then` threw during
-    // render and Theme, Density and both transparency dials went with it —
-    // none of which have anything to do with triage.
+    // Guards an older binary returning undefined from invoke: a bare `.then` threw during render
+    // and took Theme, Density and both transparency dials with it.
     vi.spyOn(api.ai, "getTriageStatus").mockReturnValue(
       undefined as unknown as ReturnType<typeof api.ai.getTriageStatus>,
     );
@@ -153,10 +151,8 @@ describe("TriageSection", () => {
   });
 
   it("does not put a reasoning-effort control in front of the user", async () => {
-    // Removed deliberately. Nobody can choose between "high" and "medium"
-    // without running an experiment and reading token counts, so a dropdown on
-    // it is a decision the user cannot make, shown every time they open
-    // Settings. It is a constant in the backend with an override key.
+    // Removed deliberately: nobody can choose "high" vs "medium" without experiments, so it is a
+    // backend constant with an override key.
     vi.spyOn(api.ai, "getTriageStatus").mockResolvedValue(status("on"));
     vi.spyOn(api.accounts, "list").mockResolvedValue([]);
     render(<TriageSection />);

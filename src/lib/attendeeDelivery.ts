@@ -8,21 +8,11 @@ import {
 import type { AttendeeDelivery, AttendeeDeliveryState } from "@/types/email";
 
 /**
- * How each delivery state is presented.
- *
- * The states themselves are resolved in Rust (`db::invite_notifications::derive`)
- * and this module only decides what they *look* like — it must never infer a
- * state, because a second derivation is how two surfaces end up disagreeing
- * (gotcha #36's one-matcher rule).
- *
- * **The wording is load-bearing.** `sent` means Google accepted our request to
- * notify the address; it is not a delivery receipt and says nothing about
- * bounces, spam filing, or tenant quarantine. Calling it "received" would
- * recreate the exact failure this feature exists to fix — `responseStatus`
- * already reads `needsAction` whether someone was invited or was never told,
- * and a confident-sounding label over an unknown is worse than no label. Only
- * `responded` is proof of receipt, because a reply cannot exist without an
- * invitation. Pinned by `attendeeDelivery.test.ts`.
+ * Presentation only; states come from Rust (`db::invite_notifications::derive`) and must never be
+ * inferred here (gotcha #36).
+ * The wording is load-bearing: `sent` means Google accepted the request, not receipt (don't call
+ * it "received"); only `responded` proves receipt.
+ * Pinned by `attendeeDelivery.test.ts`.
  */
 export interface DeliveryPresentation {
   Icon: LucideIcon;
@@ -66,10 +56,8 @@ export const DELIVERY_PRESENTATION: Record<
 };
 
 /**
- * Google's raw `responseStatus` rendered for humans, or null when it carries no
- * information. `needsAction` deliberately returns null: it is the default value
- * stamped on every attendee at attach time, so displaying it as a status is
- * precisely the false signal this feature replaces.
+ * Returns null for `needsAction`: it is stamped on every attendee at attach time, so showing it is
+ * the false signal this replaces.
  */
 export function responseDetail(attendee: AttendeeDelivery): string | null {
   switch (attendee.response_status?.toLowerCase()) {

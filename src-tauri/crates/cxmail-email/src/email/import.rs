@@ -73,14 +73,10 @@ fn import_single_message(
 ) -> Result<(), AppError> {
     let parsed = parser::parse_message(raw);
 
-    // mail-parser strips angle brackets from Message-IDs and yields References
-    // as a Vec<String>. Re-bracket and join with whitespace so the column
-    // shape matches what the IMAP sync path stores (raw RFC 5322 References).
-    // This keeps `compute_thread_root_id` and the legacy
-    // `reference_ids LIKE '%<id>%'` matchers working for imported messages.
-    //
-    // `message_id` / `in_reply_to` get the same treatment (they used to go in
-    // bare) so imported mail is repliable-to by exact match — gotcha #30.
+    // Re-bracket mail-parser's stripped Message-IDs and References to match the IMAP sync shape,
+    // so
+    // `compute_thread_root_id`, `reference_ids LIKE` matching and exact-match replies work (gotcha
+    // #30).
     use crate::email::message_id::{normalize_message_id, normalize_reference_chain};
     let references_joined: Option<String> = if parsed.references.is_empty() {
         None

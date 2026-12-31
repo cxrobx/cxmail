@@ -27,16 +27,13 @@ pub struct Account {
     pub group_name: Option<String>,
     pub notify_enabled: bool,
     pub track_opens_enabled: bool,
-    /// Keep this account out of every cross-account surface — All Inboxes,
-    /// the account folders, rule-based inbox groups, Needs You, nudges,
-    /// unscoped search, the category counts and the dock badge. Its mail is
-    /// still synced and is shown when the account itself is clicked. See
-    /// [`visible_in_aggregates_sql`] for how the queries enforce it.
+    /// Keep this account out of every cross-account surface and the dock badge. Its mail still
+    /// syncs and shows when
+    /// the account is clicked. Queries enforce it through [`visible_in_aggregates_sql`].
     pub hidden_from_aggregates: bool,
-    /// Let the background AI triage pass read this account's inbox. Default
-    /// OFF; a per-account opt-in because the value of triage is concentrated
-    /// where the sensitivity is (client correspondence), and that trade is the
-    /// user's to make one account at a time.
+    /// Let the background AI triage pass read this account's inbox. Default OFF and opt-in per
+    /// account, because
+    /// triage is most valuable where mail is most sensitive.
     pub triage_enabled: bool,
     /// Opt-in flag enabling this account to send campaigns. Set only from
     /// Desktop Settings → Campaigns; defaults to OFF so primary domains are
@@ -44,15 +41,11 @@ pub struct Account {
     pub campaign_sender: bool,
 }
 
-/// Insert a new account, or — if `account.email` already belongs to an
-/// existing row — update that row's connection details in place and return
-/// its (unchanged) id. Re-authenticating an already-connected email must
-/// never mint a second row: `messages.account_id`, `folders`, `sync_state`
-/// etc. all reference `accounts.id`, so preserving it is what keeps existing
-/// mail attached instead of orphaning it. Only connection fields are updated
-/// on conflict — user settings (display_name, color, sort_order, group_name,
-/// notify_enabled, track_opens_enabled, hidden_from_aggregates) are
-/// deliberately left untouched.
+/// Insert, or update the existing row for this email and keep its id, so stored mail isn't
+/// orphaned.
+/// Only connection fields are updated; user settings (display_name, color, sort_order,
+/// notify_enabled and
+/// the like) are deliberately left untouched.
 pub fn upsert(conn: &Connection, account: &Account) -> Result<String, AppError> {
     let max_order: i32 = conn
         .query_row(
@@ -497,11 +490,9 @@ mod tests {
         let mut reauth = sample_account("acc-fresh-uuid", "chris@example.com");
         reauth.imap_host = "imap.gmail.com".to_string();
         reauth.is_active = true;
-        // Security mode and login name are CONNECTION fields, not user
-        // settings — re-auth is exactly the gesture a user makes to fix wrong
-        // server settings, so these must overwrite. If they were preserved
-        // like display_name, a mistyped port/security could never be corrected
-        // without deleting the account.
+        // Security mode and login name are CONNECTION fields: re-auth is how a user fixes wrong
+        // server settings,
+        // so these must overwrite.
         reauth.imap_security = "starttls".to_string();
         reauth.smtp_security = "implicit".to_string();
         reauth.imap_username = Some("chris.login".to_string());
@@ -589,13 +580,10 @@ mod tests {
         assert_eq!(visible, vec!["acc-a", "acc-gone"]);
     }
 
-    /// One matcher (gotcha #36). rusqlite is built without `trace`, so the
-    /// only way to prove no aggregate query hand-rolls its own copy of the
-    /// rule is to read the source: the column name must appear in the
-    /// production half of none of the modules that embed the predicate — they
-    /// reach it through `visible_in_aggregates_sql(` alone. A second spelling
-    /// would drift the moment one of them changed. (Their test modules may
-    /// name the column freely — fixture DDL and the setter both do.)
+    /// One matcher (gotcha #36): rusqlite has no `trace`, so read the source. Production code in
+    /// modules that embed
+    /// the predicate must never name the column, only call `visible_in_aggregates_sql(`; tests may
+    /// name it.
     #[test]
     fn aggregate_queries_reach_the_rule_only_through_the_one_predicate() {
         let modules: [(&str, &str); 6] = [

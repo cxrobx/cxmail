@@ -1,16 +1,9 @@
-//! System integration commands — "set CXMail as the default email client".
-//!
-//! `CFBundleURLTypes` in Info.plist (Part 1 of the mailto plan) only makes
-//! CXMail a *candidate* handler for the `mailto:` scheme. Becoming the *default*
-//! is a separate Launch Services binding, done here via a minimal CoreServices
-//! FFI (no new crate — `notify_macos.rs` is the FFI precedent; `objc2_foundation`
-//! gives us toll-free-bridged `NSString` → `CFStringRef`).
-//!
-//! Contract: `set_as_default_mail_client()` returning `true` means the change was
-//! *requested* and Launch Services reported success — NOT that it silently took
-//! effect. On macOS 26.4+ the OS may show a confirmation prompt; a sandboxed
-//! (Mac App Store) build can't do it at all. This is a non-MAS Tauri app, so it
-//! is not sandboxed and the call works; on Sonoma 14.5 it is silent.
+//! Set CXMail as default mail client through a Launch Services binding; `CFBundleURLTypes` only
+//! makes it a
+//! candidate.
+//! `set_as_default_mail_client()` returning `true` means requested, not necessarily applied (macOS
+//! 26.4+ may
+//! prompt; sandboxed builds can't).
 
 const BUNDLE_ID: &str = "com.cxmail.app";
 
@@ -97,23 +90,12 @@ pub fn is_default_mail_client() -> bool {
     is_default_native()
 }
 
-// Client-side error sink
-//
-// Release builds ship without DevTools (gotcha #19), so a `console.warn` in
-// the frontend goes somewhere nobody can read — not the user, not us, not a
-// support ticket. That is not hypothetical: `src/lib/updater.ts` swallowed
-// every failed update check this way, and the only reason the dead updater
-// endpoint was ever noticed is that tauri-plugin-updater logs its OWN error on
-// the Rust side. The app's handler had been silent for weeks.
-//
-// Route anything a user would file a bug about through here instead, so it
-// lands in ~/Library/Logs/com.cxmail.app/CXMail.log alongside the backend.
+// Release builds have no DevTools (gotcha #19), so route user-visible frontend failures here into
+// ~/Library/Logs/com.cxmail.app/CXMail.log.
 
-/// Record a frontend-side failure in the Rust log.
-///
-/// `scope` is a short call-site tag (e.g. `"updater"`); `message` is the
-/// already-stringified error. Deliberately not `Result` — a logging call must
-/// never introduce a new failure path at the site it is meant to make visible.
+/// Log a frontend failure (`scope` is a call-site tag). Deliberately not `Result`: logging must
+/// never add a
+/// failure path.
 #[tauri::command]
 pub fn log_client_error(scope: String, message: String) {
     // Truncate rather than trust the frontend with the log file's size: this is
@@ -127,24 +109,13 @@ pub fn log_client_error(scope: String, message: String) {
     log::warn!("[client:{scope}] {message}");
 }
 
-// ─── Native appearance ────────────────────────────────────────────────
-//
-// See `appearance_macos` for why this exists at all. The one thing this layer
-// adds is the **main-thread hop**: `#[tauri::command]` bodies run on Tokio
-// workers, and `-[NSApplication setAppearance:]` is a main-thread-only AppKit
-// setter, so calling it directly from here would be the threading violation in
-// gotcha #20.
+// Adds the **main-thread hop** for `appearance_macos`: commands run on Tokio workers and
+// `setAppearance:` is
+// main-thread only (gotcha #20).
 
-/// Set native chrome to dark or light, or hand it back to the system.
-///
-/// Called by the frontend whenever the theme changes, and once on mount so a
-/// persisted light theme is applied even though `.setup()` pinned the window
-/// dark before it could read localStorage.
-///
-/// `dark: None` is the `system` theme preference: it clears the pin instead of
-/// setting one, which is both how native chrome starts following macOS and how
-/// the webview regains a truthful `prefers-color-scheme`. See
-/// `appearance_macos` — the two cannot be decoupled.
+/// Set native chrome on theme change and on mount (`.setup()` pinned it dark). `dark: None` unpins,
+/// so chrome and
+/// `prefers-color-scheme` follow macOS (see `appearance_macos`).
 #[tauri::command]
 pub async fn set_native_appearance(
     app: tauri::AppHandle,

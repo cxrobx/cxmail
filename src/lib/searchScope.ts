@@ -17,18 +17,11 @@ export interface SearchScopeView {
 }
 
 /**
- * Which accounts a search typed into the search bar should cover.
- *
- * - An account folder is selected → its members **minus any hidden from
- *   aggregates**. A folder whose members are all hidden returns `[]`, never
- *   `undefined`: the backend reads `[]` as "nothing" and `undefined` as "every
- *   visible account", so collapsing the two would flip an empty folder into
- *   All Inboxes.
- * - A single account is on screen (the same four-term test the sidebar uses,
- *   gotcha #53) **and it is hidden** → `[thatAccount]`. Naming it is the one
- *   way its mail is reachable by search.
- * - Otherwise `undefined` — today's behaviour, which the backend now reads as
- *   every *visible* account.
+ * A selected folder gives its members minus hidden ones; if all are hidden return `[]`, never
+ * `undefined` (`[]` is "nothing", `undefined` is "every visible account").
+ * A hidden account on screen (gotcha #53) returns `[thatAccount]`, the only way its mail is
+ * searchable.
+ * Otherwise `undefined`.
  */
 export function searchScopeIds(
   accounts: Account[],

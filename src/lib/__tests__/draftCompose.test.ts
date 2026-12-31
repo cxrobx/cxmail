@@ -27,10 +27,8 @@ function draft(overrides: Partial<MessageDetail> = {}): MessageDetail {
 }
 
 describe("buildDraftComposeProps", () => {
-  // THE regression. Reopening a draft rebuilds its MIME from these props, so a
-  // missing In-Reply-To here is not a display bug — it is a reply that goes out
-  // starting a brand new thread. Gmail's subject-based threading hid this for
-  // three months; CXMail's own thread view did not (gotcha #39).
+  // THE regression: reopening a draft rebuilds its MIME from these props, so a missing In-Reply-To
+  // sends the reply as a new thread (gotcha #39).
   it("round-trips the draft's own threading headers", () => {
     const props = buildDraftComposeProps(draft(), "acct-1", "[Gmail]/Drafts", 619, []);
     expect(props.inReplyTo).toBe("<parent@y>");

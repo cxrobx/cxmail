@@ -1,10 +1,6 @@
-//! Agent Mode helpers for `cxmail-mcp`.
-//!
-//! Shares `agent-mode.json` (beside `cxmail.db`) via `cxmail_core::agent_mode`
-//! (one locked, revision-bumping write path; enabling records the activation
-//! boundary in the same write) and writes `thread_overrides` into CXMail
-//! Remote's `agent-mode.sqlite` using the exact same schema as
-//! `remote/agent_mode.py`.
+//! Agent Mode helpers. Shares `agent-mode.json` via `cxmail_core::agent_mode` and writes
+//! `thread_overrides` into
+//! `agent-mode.sqlite` with the exact schema of `remote/agent_mode.py`.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};

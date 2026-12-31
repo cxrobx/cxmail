@@ -9,13 +9,10 @@ interface ApprovalRequest {
   details: Record<string, string>;
 }
 
-// This card used to run a 60-second countdown and auto-deny at zero, mirroring a
-// deadline the MCP was blocking on. Both are gone: the MCP returns immediately
-// and approving here is what performs the delivery. The countdown was the actual
-// bug — the card renders inside the main window, so a backgrounded CXMail ran the
-// clock out against nobody and reported a denial the user never made. It now
-// waits indefinitely; a request left unanswered for 24h is cleared at next launch
-// by `db::gcal::sweep_stale_invite_approvals`.
+// The MCP returns immediately and approving here performs the delivery. There is deliberately no
+// countdown: a backgrounded window would report a denial the user never made.
+// Requests unanswered for 24h are cleared at next launch by
+// `db::gcal::sweep_stale_invite_approvals`.
 export default function McpApprovalModal() {
   const [request, setRequest] = useState<ApprovalRequest | null>(null);
   const [submitting, setSubmitting] = useState(false);

@@ -1,12 +1,8 @@
 #!/bin/bash
-# Install (or reinstall) CXMail Remote on this Mac as a LaunchAgent, and publish
-# it to the tailnet over HTTPS with Tailscale Serve.
-#
-#   remote/install.sh            install / restart
-#   remote/install.sh uninstall  stop it and remove the Serve entry
-#
-# The only login allowed in is this Mac's own Tailscale user, read at install
-# time and written to the LaunchAgent (never to the repo).
+# Install CXMail Remote as a LaunchAgent, published over HTTPS with Tailscale Serve.
+#   remote/install.sh install / restart
+#   remote/install.sh uninstall stop it and remove the Serve entry
+# Only this Mac's own Tailscale user may log in (written to the LaunchAgent, never the repo).
 set -euo pipefail
 
 LABEL=com.cx.cxmail-remote

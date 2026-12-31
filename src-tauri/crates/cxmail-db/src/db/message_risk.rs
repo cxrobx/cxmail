@@ -1,23 +1,12 @@
-//! Stored per-message risk reports (v66), written on an agent's first contact
-//! with a message through the MCP and read back on every later call, so the
-//! check runs once per email.
-//!
-//! **Keyed by account + Message-ID, not by the folder/uid triple.** Moving a
-//! message changes its UID, and the point of storing is that a moved message
-//! is not re-assessed (or re-sent to a model in the second half of the check).
-//! The key is the bare, lowercased Message-ID from
-//! `message_id_match_variants` (gotcha #30: the column holds three spellings);
-//! a message without one falls back to `uid:<folder>:<uid>`. Folder and uid
-//! are kept as the last place it was seen, for the approval hook's lookup.
-//!
-//! **No foreign key to `messages`.** A report must survive the message
-//! moving folders, which deletes and re-inserts its `messages` row. It
-//! cascades with the account only.
-//!
-//! The deterministic half (`signals_json`, `rules_version`) is rewritten when
-//! `email::risk::RULES_VERSION` moves. The model half (Phase C columns) is
-//! written separately and only ever by its own pass. Sender standing is never
-//! stored: it changes as mail flows, so callers compute it live.
+//! Per-message risk reports (v66), computed once on an agent's first MCP contact. Sender standing
+//! is never stored; callers compute it live.
+//! Keyed by account + bare Message-ID (gotcha #30), not folder/uid, so moved mail isn't
+//! re-assessed; fallback `uid:<folder>:<uid>`.
+//! No foreign key to `messages`: a move deletes and re-inserts the row. Cascades with the account
+//! only.
+//! The deterministic half is rewritten when `email::risk::RULES_VERSION` moves. The model half is
+//! written separately,
+//! only ever by its own pass.
 
 use cxmail_core::error::AppError;
 use rusqlite::{params, Connection, OptionalExtension};

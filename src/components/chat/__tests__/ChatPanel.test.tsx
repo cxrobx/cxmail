@@ -1,8 +1,7 @@
 /**
- * The chat panel's contract with the Rust side: the first message starts a
- * session before it is sent, events from a dead session are ignored, and a
- * permission card's buttons send exactly the answer they name — the Allow /
- * Deny click IS the gate on every mutation the chat can make.
+ * The panel's contract with Rust: a session starts before the first message is sent, dead-session
+ * events are ignored, and permission buttons send exactly the answer they name. The Allow / Deny
+ * click IS the gate on every mutation the chat can make.
  */
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { act, render, screen } from "@testing-library/react";

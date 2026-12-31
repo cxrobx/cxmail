@@ -82,10 +82,9 @@ pub async fn deliver_scheduled(
     Ok(true)
 }
 
-/// Inject an open-tracking pixel when the per-message flag AND the account's
-/// track_opens_enabled flag are set AND a tracker service_url is configured.
-/// Infallible by design: tracking failures are logged, never abort a send.
-/// Shared by the interactive send path and the scheduled-send worker.
+/// Inject a tracking pixel only if the message flag, account track_opens_enabled and tracker
+/// service_url are all
+/// set. Failures never abort a send.
 pub(crate) async fn maybe_inject_tracking_pixel(
     db: &std::sync::Mutex<rusqlite::Connection>,
     account: &db::accounts::Account,

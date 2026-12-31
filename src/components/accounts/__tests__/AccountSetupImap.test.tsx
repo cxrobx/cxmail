@@ -1,9 +1,7 @@
 /**
- * The generic IMAP setup form. What is actually worth pinning here is the
- * PAYLOAD: the UI must send only what the user typed and let the backend
- * resolve the rest. A UI that helpfully invents a hostname would send the
- * user's password to a server nobody chose, and no backend validation can
- * catch that because the request looks deliberate.
+ * Pins the PAYLOAD: the UI sends only what the user typed and lets the backend resolve the rest.
+ * An invented hostname would send the password to a server nobody chose, and the backend couldn't
+ * catch it.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
@@ -208,10 +206,8 @@ describe('generic IMAP account setup', () => {
   });
 
   /**
-   * A slow lookup for an older address must not overwrite a newer one. The
-   * 500ms debounce cancels most of these, so the guard only matters when the
-   * first lookup was actually ISSUED and is merely slow to answer — which is
-   * what this reproduces.
+   * A slow lookup for an older address must not overwrite a newer one. This needs the first lookup
+   * to be ISSUED and slow to answer, since the 500ms debounce cancels most.
    */
   it('ignores a stale discovery result for a superseded address', async () => {
     let resolveFirst: (v: unknown) => void = () => {};

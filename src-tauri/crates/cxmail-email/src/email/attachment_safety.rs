@@ -1,20 +1,8 @@
-//! What an attachment really is, what about it is risky, and the text in it
-//! a human reading the document would never see.
-//!
-//! Inert by construction, like `document_text`: bytes in, facts out. Nothing
-//! here writes to disk, spawns a process or interprets content. The callers
-//! are `read_attachment_text` and `list_attachments` in the MCP, which hand
-//! an agent the text of an attachment instead of the file (a cheap content
-//! disarm: a macro or exploit has nothing to run in), and the per-message
-//! risk check, which turns these flags into signals.
-//!
-//! **What hidden-text detection covers, honestly.** DOCX: runs marked
-//! `<w:vanish/>`, white or near-white colour, or a size of 2 pt or less.
-//! Invisible Unicode (zero-width, bidirectional controls, tag characters) in
-//! any text. **PDF: not covered.** `pdf-extract` returns text without colour
-//! or render mode, so white-on-white or render-mode-3 text in a PDF comes out
-//! looking like ordinary text. `pdf_hidden_text_unchecked` exists so callers
-//! say so instead of implying a clean bill.
+//! What an attachment really is, what is risky, and its hidden text. Inert: nothing writes, spawns
+//! or interprets.
+//! Hidden-text detection covers DOCX (vanish, white colour, 2 pt or less) and invisible Unicode.
+//! **PDF: not covered**;
+//! `pdf_hidden_text_unchecked` lets callers say so instead of implying a clean bill.
 
 use std::io::{Cursor, Read};
 

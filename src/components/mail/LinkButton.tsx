@@ -6,11 +6,8 @@ import { captureCaret, isEditingHtmlBlock } from "@/lib/composeNodes";
 import { normalizeLinkHref } from "@/lib/composeLink";
 
 /**
- * The compose toolbar's link control.
- *
- * It is an inline field and not `window.prompt` on purpose: wry does not
- * implement WKUIDelegate's text-input panel, so in the Tauri webview
- * `window.prompt` returns null immediately and the button did nothing at all.
+ * An inline field, not `window.prompt`: wry lacks WKUIDelegate's text-input panel, so
+ * `window.prompt` returns null immediately in Tauri.
  */
 export default function LinkButton({ editor, openSignal = 0 }: { editor: Editor; openSignal?: number }) {
   const [open, setOpen] = useState(false);

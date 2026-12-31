@@ -72,17 +72,9 @@ pub async fn ai_proofread(text: String) -> Result<String, AppError> {
     email::ai::proofread(&client, &text).await
 }
 
-/// The contextual half of Validate — the checks that can't be decided by
-/// pattern matching.
-///
-/// The mechanical half (recipients, placeholders, dead links, missing
-/// attachment) runs in the frontend against the live editor and never reaches
-/// this command; see `src/lib/draftValidation.ts`.
-///
-/// Everything the model needs is gathered under ONE short lock scope and the
-/// connection is dropped before the network call. A DB mutex held across
-/// inference would stall `fetchBody` for the length of the request — gotcha
-/// #11's exact shape, and this request is measured in seconds.
+/// Contextual half of Validate (mechanical checks live in `src/lib/draftValidation.ts`). Gather
+/// under one short
+/// lock and drop the DB before the network call (gotcha #11).
 #[tauri::command]
 pub async fn ai_validate_draft(
     state: State<'_, AppState>,
@@ -100,10 +92,9 @@ pub async fn ai_validate_draft(
     let (pinned, original) = {
         let conn = state.db.safe_lock();
 
-        // Account-scoped rules apply to every message; recipient rules stack
-        // on top. `list_effective` already returns them in account-then-
-        // recipient order, so the specific rule reads last. Rules only: a
-        // suggestion the writer set aside is not a finding.
+        // `list_effective` returns account rules then recipient rules, so the specific one reads
+        // last. Rules only, not
+        // suggestions.
         use db::voice_pinned_rules::Kind;
         let pinned: Vec<String> = match recipient.as_deref() {
             Some(r) => db::voice_pinned_rules::list_effective(&conn, &account_id, r, Kind::Rule),
@@ -535,11 +526,8 @@ pub async fn ai_list_archetypes(
     Ok(rows.into_iter().map(ArchetypeView::from).collect())
 }
 
-/// Idempotent "ensure archetypes exist" operation. If archetypes already exist
-/// for this account, returns them without re-extracting (the LLM call is
-/// expensive). Callers that want a fresh build must use
-/// `ai_recluster_archetypes`. The Sidebar UI flips between the two based on
-/// whether `list_for_account` returned anything.
+/// Return existing archetypes without the expensive LLM call; use `ai_recluster_archetypes` for a
+/// fresh build.
 #[tauri::command]
 pub async fn ai_extract_archetypes(
     state: State<'_, AppState>,

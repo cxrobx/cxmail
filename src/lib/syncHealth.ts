@@ -42,23 +42,11 @@ function failureMessage(email: string, health: AccountSyncHealth, nowIso: string
 }
 
 /**
- * Fold one background-sync batch into the per-account health map and compute
- * which transition announcements (if any) to show.
- *
- * Semantics that matter:
- * - Only accounts present in `statuses` are touched. The backend deliberately
- *   omits an account that hit the per-account 60s skip, and absence must not
- *   read as recovery — only an explicit success resets a failure streak.
- * - A failure is announced once, when the streak crosses FAILING_THRESHOLD;
- *   recovery is announced only if the failure was announced. A silent outage
- *   recovers silently.
- * - `announceFailures: false` records failures without announcing (used when
- *   every account failed at once — that's a global condition with its own
- *   StatusBar treatment, not per-account news, and it must not fire N toasts
- *   after a wake-from-sleep). `announced` stays false, so the toast still
- *   fires later if the outage narrows to specific accounts.
- * - `needs_reauth` failures are never announced here — the StatusBar
- *   "Reconnect" prompt owns that state.
+ * Accounts missing from `statuses` (per-account 60s skip) are untouched: absence isn't recovery.
+ * Announce a failure once at FAILING_THRESHOLD, and recovery only if the failure was announced.
+ * `announceFailures: false` (all accounts failed) records without announcing, leaving `announced`
+ * false so a narrower outage can still toast.
+ * `needs_reauth` is never announced; the StatusBar "Reconnect" prompt owns it.
  */
 export function applySyncStatuses(
   prev: Record<string, AccountSyncHealth>,

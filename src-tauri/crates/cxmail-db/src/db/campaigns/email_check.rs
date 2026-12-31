@@ -1,7 +1,7 @@
-//! Opt-in gate (`specs/campaigns.md` § Email check): a campaign email sends only
-//! when its exact words passed the owner's own check, or a person chose to send
-//! it anyway. CXMail judges nothing itself. A verdict belongs to one recipient
-//! and one fingerprint of the words, so any later edit counts as not checked.
+//! Opt-in gate (`specs/campaigns.md` § Email check): an email sends only if its exact words passed
+//! the owner's
+//! check or a person chose to send it anyway. CXMail judges nothing; any edit counts as not
+//! checked.
 use super::*;
 use cxmail_core::campaigns::sha256_hex;
 use rusqlite::Transaction;
@@ -332,10 +332,9 @@ fn is_sha(value: &str) -> bool {
     value.len() == 64 && value.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-/// Store the check's verdicts for one campaign, and require the check from now
-/// on. This can hold an email or clear it. It can't approve or send: a campaign
-/// still needs a person's approval, and what a person allowed stays allowed.
-/// Emails missing from `verdicts` keep what they had.
+/// Store verdicts and require the check from now on. This can hold or clear an email, never approve
+/// or send.
+/// What a person allowed stays allowed, and emails missing from `verdicts` keep what they had.
 pub fn record(conn: &mut Connection, id: &str, verdicts: &[Verdict]) -> Result<usize, AppError> {
     let invalid = || AppError::General("Invalid email check result".into());
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -386,10 +385,9 @@ pub fn record(conn: &mut Connection, id: &str, verdicts: &[Verdict]) -> Result<u
     Ok(saved)
 }
 
-/// Send one held email anyway. HUMAN-ONLY, bound to the words the person read.
-/// The campaign's own approval, limits and schedule still apply. `prepared` reads
-/// the wording waiting for approval, under the same lock as the release. Words
-/// from an older screen are refused even though their verdict is on record.
+/// Send one held email anyway. HUMAN-ONLY and bound to the words the person read; approval, limits
+/// and schedule
+/// still apply. `prepared` is read under the same lock, and words from an older screen are refused.
 pub fn allow(
     conn: &mut Connection,
     id: &str,

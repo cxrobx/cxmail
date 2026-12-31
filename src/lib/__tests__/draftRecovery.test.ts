@@ -6,11 +6,9 @@ import { SignatureBlock, QuotedBlock, HtmlBlock, flushHtmlBlockEdits } from "@/l
 import { ComposeShortcuts } from "@/lib/composeShortcuts";
 import { placeSignature, recoverForeignDraftHtml } from "@/lib/draftRecovery";
 
-// T186. A reply draft reopened in compose after Gmail's editor had saved it lost
-// its signature table (flattened to paragraphs) and gained a second signature
-// below the quote. The artefact that matters is the HTML that gets STORED, so
-// every test here drives the real open → signature step → edit → save loop and
-// inspects what a save would write, three saves deep.
+// T186: a reply draft saved by Gmail's editor lost its signature table and gained a second
+// signature. Stored HTML is what matters, so tests run the open, signature, edit, save loop three
+// saves deep.
 
 const SIGNATURE =
   '<div><table cellpadding="0" cellspacing="0" border="0"><tbody><tr>' +

@@ -84,14 +84,8 @@ describe("transparencyToAlphas", () => {
   });
 
   /**
-   * The one that catches a copied-from-cxtasks curve.
-   *
-   * A thinner bar is only chrome-over-content while it still composites LIGHTER
-   * than the content it sits on (dark) — push the lead too far and it goes
-   * darker, which reads as a trench cut through the window rather than a bar
-   * laid over it. Light inverts the relationship (its bar is painted darker than
-   * its content), so the invariant is "the painted ordering survives
-   * compositing", in whichever direction the palette states it.
+   * Catches a curve copied from cxtasks: the sidebar/content ordering must survive compositing
+   * over any wallpaper, or a dark bar becomes a trench (light inverts the ordering).
    */
   it("never inverts the sidebar against the content, over any wallpaper", () => {
     for (const theme of THEMES) {
@@ -141,24 +135,10 @@ function paletteTriplet(theme: Theme, token: string): RGB {
 }
 
 /**
- * Light glass over a dark desktop turns GREY, and grey is where light theme's
- * secondary text lives.
- *
- * The 2026-09-25 screenshot: slider at 100%, a near-black wallpaper, and the
- * sidebar composited to ~125 — the same value as the old `--text-muted` — so
- * "BUSINESS", the status line and the chat's tool rows were simply gone. Every
- * invariant above still held; none of them looks at text.
- *
- * Black is the backdrop because it is the worst one: a light pane can only lose
- * lightness to a darker wallpaper, never gain it. The thresholds are what the
- * tuned palette reaches, not an aspiration — muted text is the app's secondary
- * reading layer (263 call sites) and must hold WCAG's 3:1 for UI text at every
- * slider position; faint is hint/disabled text and is held to 2.5:1 up to the
- * default, where nearly everyone lives, and to 1.75:1 at the extreme.
- *
- * Light only. Dark has the mirror problem over a WHITE wallpaper (its muted
- * text is lighter than a pane washed out toward white) and is untested here —
- * a separate decision, not an oversight.
+ * Light glass over a dark desktop turns grey and secondary text vanishes; black is the worst
+ * backdrop.
+ * Muted must hold 3:1 at every position; faint 2.5:1 up to the default and 1.75:1 at the extreme.
+ * Light only; dark over a WHITE wallpaper is deliberately untested.
  */
 describe("light-theme text legibility over the glass", () => {
   const BLACK: RGB = [0, 0, 0];

@@ -67,12 +67,10 @@ pub fn save_options(conn: &Connection, options: &AccountOptions) -> Result<(), A
     Ok(())
 }
 
-/// The thread members a suggestion was written against: the message, its
-/// thread, and direct replies to it. Three lookups joined by UNION, each on an
-/// index; the OR + `trim(x.in_reply_to)` form scanned the whole account for
-/// every Needs You item (gotcha #30), and the unary `+` keeps SQLite on the
-/// in_reply_to index when there are no ANALYZE statistics. Same members, same
-/// order, so the fingerprint and every stored suggestion are unchanged.
+/// Thread members a suggestion was written against, as three indexed lookups joined by UNION: OR
+/// with `trim(x.in_reply_to)`
+/// scanned the whole account (gotcha #30). The unary `+` keeps SQLite on the in_reply_to index
+/// without ANALYZE statistics.
 const SNAPSHOT_SQL: &str = "WITH m AS (SELECT id, account_id, thread_root_id, message_id FROM messages WHERE id=?1),
     members AS (
         SELECT id FROM m

@@ -9,18 +9,12 @@ use std::collections::{HashMap, HashSet};
 /// pitch must not brand that sender — or their whole domain — trusted forever.
 const CORRESPONDENCE_THRESHOLD: i64 = 2;
 
-/// A newer message in this account's Sent folder, on the same thread or replying
-/// to `m` directly, means the request was answered.
-///
-/// Two separate lookups, each on an index, with no function on a `sent` column.
-/// The first version joined the two with OR and compared
-/// `trim(sent.in_reply_to,'<>')`, which no index can serve: every candidate
-/// scanned its whole account, and Needs You took 39 s on the real mailbox
-/// against 0.02 s for this form (same rows). Bracket variants go on `m`'s side
-/// instead (gotcha #30). The unary `+` on the reply branch's `account_id` is
-/// load-bearing: without ANALYZE statistics (any fresh install) SQLite prefers
-/// `idx_messages_thread_root (account_id=?)` there, which is still a scan of the
-/// whole account. Pinned by `answered_check_never_scans_messages`.
+/// Answered if a newer Sent message is on the same thread or replies to `m`. Two indexed lookups
+/// with no function
+/// on a `sent` column (OR with `trim` took 39 s); bracket variants go on `m`'s side (gotcha #30).
+/// The unary `+` on the reply branch's `account_id` is load-bearing: without ANALYZE SQLite scans
+/// the account.
+/// Pinned by `answered_check_never_scans_messages`.
 const NOT_ANSWERED_BY_LATER_SENT: &str = "NOT EXISTS (
                 SELECT 1 FROM messages sent
                  WHERE m.thread_root_id IS NOT NULL
@@ -77,17 +71,9 @@ pub(crate) struct Correspondence {
     pub(crate) domains: HashSet<String>,
     pub(crate) sent_message_ids: HashSet<String>,
     pub(crate) own_addresses: HashSet<String>,
-    /// Addresses that have at least once replied to something we sent.
-    ///
-    /// A STRONGER test than `senders`, and the distinction matters. `senders`
-    /// counts outbound volume (≥2 messages to that address), which a three-touch
-    /// cold sequence satisfies on its own — fine for Needs You, where the
-    /// candidate is an inbound message that already had to survive the
-    /// classifier, and wrong for follow-up nudges, where the candidate is our
-    /// own outbound mail and outbound volume is exactly what we must not treat
-    /// as evidence. Measured on the live mailbox: "no reply yet" nudges 299 of
-    /// 317 recent sends, `senders` still passes 19 (the cold sequences survive),
-    /// and this set passes 8 — the real correspondents.
+    /// Addresses that have replied to us. Stronger than `senders`, which counts outbound volume: a
+    /// cold sequence
+    /// satisfies that alone, and follow-up nudges judge our own outbound mail.
     pub(crate) repliers: HashSet<String>,
 }
 
@@ -169,11 +155,9 @@ pub(crate) fn load_correspondence(conn: &Connection) -> Result<Correspondence, A
         }
     }
 
-    // Who has ever answered us. Scoped to rows that actually carry an
-    // `In-Reply-To` (a few thousand, vs ~29k messages) and matched in Rust
-    // through `message_id_match_variants`, because the column holds three
-    // spellings of the same ID and a SQL-side `OR` over them would defeat
-    // `idx_messages_message_id` (gotcha #30).
+    // Who has ever answered us, matched in Rust via `message_id_match_variants`: a SQL `OR` over
+    // the three
+    // spellings would defeat `idx_messages_message_id` (gotcha #30).
     let mut repliers = HashSet::new();
     {
         let mut stmt = conn.prepare(
@@ -270,21 +254,15 @@ struct Row {
     thread_root_id: Option<String>,
 }
 
-/// Build the focused action queue from high-signal local metadata. Deliberately
-/// deterministic: opening Needs You never sends message data to an inference
-/// provider. Users can dismiss false positives permanently.
-/// Build the queue.
-///
-/// `use_triage` is the `on`-mode switch, passed in rather than read here: this
-/// module must not know about the credential store, and the caller is the one
-/// place that knows whether verdicts may surface. In `off` and `shadow` it is
-/// false and every candidate gets `triage: None`, which makes the queue
-/// byte-identical to what it was before this feature existed.
+/// Build the Needs You queue from local metadata, deterministically, so opening it never sends
+/// message data out.
+/// `use_triage` is the `on`-mode switch, passed in because this module must not know about the
+/// credential store.
+/// In `off` and `shadow` every candidate gets `triage: None`.
 pub fn list(conn: &Connection, limit: u32, use_triage: bool) -> Result<Vec<NeedsYouItem>, AppError> {
-    // `load_correspondence` is deliberately NOT scoped by the hidden flag: it
-    // is the global "who has replied to me" set, and it also feeds
-    // single-account classification — a hidden account's own inbox must
-    // classify exactly as before.
+    // Deliberately NOT scoped by the hidden flag: it also feeds single-account classification, and
+    // a hidden account's
+    // inbox must classify as before.
     let corr = load_correspondence(conn)?;
     list_with_correspondence(conn, limit, use_triage, &corr)
 }
@@ -362,10 +340,8 @@ pub(crate) fn list_with_correspondence(
             .and_then(cxmail_core::mail::message_id::message_id_match_variants)
             .is_some_and(|(_, bare)| corr.sent_message_ids.contains(&bare.to_lowercase()));
 
-        // Read per row rather than joined into the main query: the queue's
-        // SELECT is already the widest in this module, and a verdict is a
-        // primary-key lookup on a table with one row per message. In `off` and
-        // `shadow` this is not even called.
+        // Read per row to keep the main SELECT narrower (a primary-key lookup); skipped in `off`
+        // and `shadow`.
         let triage = if use_triage {
             super::triage::get(conn, &row.account_id, &row.folder_name, row.uid).unwrap_or(None)
         } else {
@@ -460,14 +436,9 @@ pub(crate) fn list_with_correspondence(
         }
     }
 
-    // Newest first, and nothing re-sorts it. The query orders by
-    // `datetime(m.date) DESC`, and a collapsed row is represented by the first
-    // member seen — its newest — so `order` already is the answer. A
-    // lane → score → date sort used to sit here, which put a two-week-old reply
-    // above one from this morning and every alert last no matter when it
-    // arrived: `score` is a match-strength weight the user never sees, not a
-    // priority they can reason about, and an action queue that is not in date
-    // order reads as broken. The score still rides on the item for callers.
+    // Newest first and nothing re-sorts it: a score or lane sort read as broken. `order` is
+    // already by each
+    // collapsed row's newest member, and `score` still rides along for callers.
     let mut items: Vec<NeedsYouItem> = order
         .into_iter()
         .filter_map(|k| groups.remove(&k))
@@ -628,10 +599,8 @@ mod tests {
         .unwrap();
     }
 
-    /// Needs You is a cross-account queue, so an account hidden from
-    /// aggregates contributes nothing to it — even a row that would otherwise
-    /// qualify on every other test. The same row in a visible account is the
-    /// control.
+    /// A hidden account contributes nothing to the Needs You queue; the same row in a visible
+    /// account is the control.
     #[test]
     fn a_hidden_account_never_reaches_the_queue() {
         let conn = setup();
@@ -792,12 +761,9 @@ mod tests {
         );
     }
 
-    /// The queue reads like an inbox: newest first, full stop. A score-first
-    /// sort once put a two-week-old reply above one from this morning, and a
-    /// people-before-alerts lane put every alert last however fresh it was —
-    /// both read as "not sorted" to the person looking at it. The fixture is
-    /// built so score runs strictly OPPOSITE to recency and the alert is the
-    /// newest item, so restoring either rule fails this test.
+    /// Newest first. The fixture runs score strictly opposite to recency with the alert newest, so
+    /// restoring a
+    /// score or lane sort fails.
     #[test]
     fn newest_first_regardless_of_score_or_lane() {
         let conn = setup();

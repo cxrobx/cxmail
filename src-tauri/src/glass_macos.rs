@@ -72,14 +72,9 @@ use objc2::{class, msg_send};
 use objc2_foundation::NSString;
 use tauri::{Emitter, Manager, WebviewWindow};
 
-/// The radius range this module will hand the WindowServer.
-///
-/// A sanity bound, not the design range — the frontend's curve
-/// (`transparencyToBlurRadius`) sits well inside it. It exists so a corrupt
-/// value that got past the frontend still cannot ask the WindowServer for
-/// something absurd. The floor is not 0: 0 means "no blur", and the way to get
-/// no blur is to not enable glass, which is a different code path with a
-/// different window background.
+/// Sanity bound against corrupt values, not the design range. The floor isn't 0: "no blur" means
+/// not enabling
+/// glass.
 pub const BLUR_MIN: u8 = 4;
 pub const BLUR_MAX: u8 = 64;
 
@@ -100,12 +95,8 @@ pub fn is_available() -> bool {
     set_blur_fn().is_some() && cgs_connection().is_some()
 }
 
-/// What the frontend last asked for, so a Reduce-Transparency flip can be
-/// honoured without a round trip to the webview.
-///
-/// The alternative — emitting an event and waiting for the frontend to call
-/// back — makes an accessibility setting depend on the webview being
-/// responsive, which is exactly the moment it might not be.
+/// Last frontend request, so a Reduce-Transparency flip is honoured without depending on the
+/// webview responding.
 #[derive(Clone, Copy)]
 struct Desired {
     enabled: bool,
@@ -115,11 +106,8 @@ struct Desired {
 
 static DESIRED: Mutex<Option<Desired>> = Mutex::new(None);
 
-/// Is **Accessibility → Display → Reduce transparency** on?
-///
-/// Read fresh every time. It is one `objc_msgSend` against a cached workspace
-/// singleton, and caching it is how you ship the bug where the setting only
-/// applies after a relaunch. Main thread only, like everything here.
+/// Is Reduce transparency on? Read fresh, since caching applies it only after relaunch. Main thread
+/// only.
 pub fn reduce_transparency() -> bool {
     unsafe {
         let workspace: *mut AnyObject = msg_send![class!(NSWorkspace), sharedWorkspace];
@@ -130,11 +118,8 @@ pub fn reduce_transparency() -> bool {
     }
 }
 
-/// Record what the frontend wants, then apply what the machine allows.
-///
-/// The split is the point: `DESIRED` is the *preference* and survives a
-/// Reduce-Transparency flip in both directions, so turning the setting back off
-/// restores the glass the user had rather than dropping them at some default.
+/// `DESIRED` is the preference and survives a Reduce-Transparency flip, so turning the setting off
+/// restores the user's glass.
 pub fn set_state(window: &WebviewWindow, enabled: bool, radius: u8, r: u8, g: u8, b: u8) {
     if let Ok(mut slot) = DESIRED.lock() {
         *slot = Some(Desired { enabled, radius, base: (r, g, b) });
@@ -161,15 +146,9 @@ fn apply_desired(window: &WebviewWindow) {
     }
 }
 
-/// Make the window a transparent pane and turn the blur on.
-///
-/// Deliberately **not** called from `.setup()`. Between window creation and the
-/// frontend's first paint there is nothing to look at but the desktop, and a
-/// window that is already clear during that gap shows bare wallpaper with
-/// floating traffic lights (gotcha #59). `lib.rs` leaves the window opaque and
-/// the frontend calls this once it has painted — which is also the first moment
-/// the saved theme and transparency are known, so the radius is right on the
-/// first try rather than snapping a frame later.
+/// Deliberately not called from `.setup()`: a clear window before first paint shows bare wallpaper
+/// (gotcha #59).
+/// The frontend calls this after painting.
 fn enable(window: &WebviewWindow, radius: u8) {
     let Some(ns_window) = ns_window(window) else {
         log::warn!("glass: no NSWindow; leaving the window opaque");
@@ -179,19 +158,13 @@ fn enable(window: &WebviewWindow, radius: u8) {
     unsafe {
         let _: () = msg_send![ns_window, setOpaque: false];
 
-        // Alpha 0.01, not 0. A window whose background is *fully* clear and
-        // which also draws a shadow makes AppKit chamfer the corners — a
-        // hairline notch of desktop cut across each rounded corner where the
-        // shadow's mask and the clear background disagree. One hundredth of
-        // black is invisible and stops it.
+        // Alpha 0.01, not 0: a fully clear window with a shadow makes AppKit chamfer the corners.
         let clear: *mut AnyObject = msg_send![class!(NSColor), clearColor];
         let nearly_clear: *mut AnyObject = msg_send![clear, colorWithAlphaComponent: 0.01f64];
         let _: () = msg_send![ns_window, setBackgroundColor: nearly_clear];
 
-        // Re-assert the shadow after changing opacity. AppKit caches the shadow
-        // path against the window's opaque-ness, so without the invalidate the
-        // window keeps the *opaque* shadow it computed at creation and the
-        // corners draw a second, misaligned edge.
+        // Re-assert the shadow after changing opacity, since AppKit caches the opaque shadow and
+        // draws misaligned edges.
         let _: () = msg_send![ns_window, setHasShadow: true];
         let _: () = msg_send![ns_window, invalidateShadow];
     }
@@ -199,23 +172,15 @@ fn enable(window: &WebviewWindow, radius: u8) {
     if is_available() {
         apply_radius(window, radius.clamp(BLUR_MIN, BLUR_MAX));
     } else {
-        // The material is strictly worse but it is a blur, and a window with
-        // no blur at all at `--alpha-pane: 0.25` is unreadable rather than
-        // merely plainer. With the window cleared above, this is exactly the
-        // configuration CXMail shipped before the port.
+        // The fallback material is worse, but with no blur at `--alpha-pane: 0.25` the window is
+        // unreadable.
         install_fallback_once(window);
     }
 }
 
-/// Install the `NSVisualEffectView` fallback — once, ever.
-///
-/// `vibrancy_macos::apply` inserts a NEW effect view on every call, and
-/// `enable` runs on every theme change and every glass on/off edge. Without
-/// this guard a machine missing the CGS symbol would stack one more view per
-/// toggle — the exact failure `vibrancy_macos`'s own doc warns about. (cxtasks
-/// calls it unguarded; this is a deliberate departure.) It never needs
-/// removing: at transparency 0 the window is opaque and the panes cover it,
-/// and under Reduce Transparency the material goes opaque by itself.
+/// Install the fallback once: `vibrancy_macos::apply` adds a new view per call and `enable` runs
+/// often. It never
+/// needs removing.
 fn install_fallback_once(window: &WebviewWindow) {
     static INSTALLED: AtomicBool = AtomicBool::new(false);
     if INSTALLED.swap(true, Ordering::SeqCst) {
@@ -225,21 +190,15 @@ fn install_fallback_once(window: &WebviewWindow) {
     crate::vibrancy_macos::apply(window);
 }
 
-/// Put the window back to an opaque pane and drop the blur.
-///
-/// The radius goes to 0 *before* the background goes opaque. The other order
-/// leaves one frame where an opaque window still carries a blur region, which
-/// the WindowServer paints as a grey halo just outside the frame.
+/// Zero the radius *before* going opaque, or one frame shows a grey halo.
 fn disable(window: &WebviewWindow, r: u8, g: u8, b: u8) {
     apply_radius(window, 0);
     set_launch_background(window, r, g, b);
 }
 
-/// Paint the window opaque in the given colour, with no blur.
-///
-/// The launch state, and the state `disable` returns to. The colour comes from
-/// the caller because only the frontend knows which theme was saved — `lib.rs`
-/// passes dark's `--bg-primary` at launch, and the frontend corrects it.
+/// Opaque, no blur: the launch and `disable` state. The colour comes from the caller, since only
+/// the frontend
+/// knows the saved theme.
 pub fn set_launch_background(window: &WebviewWindow, r: u8, g: u8, b: u8) {
     let Some(ns_window) = ns_window(window) else {
         return;
@@ -260,16 +219,9 @@ pub fn set_launch_background(window: &WebviewWindow, r: u8, g: u8, b: u8) {
     }
 }
 
-/// Change the blur radius on an already-enabled window.
-///
-/// Separate from `set_state` because the transparency slider drives it
-/// continuously and has no business re-running the window setup on every step.
-///
-/// Updates the stored preference as well as the window, or a
-/// Reduce-Transparency flip would restore the radius the slider had several
-/// drags ago. Applies nothing while the setting is on: the window is opaque,
-/// and writing a blur region behind it is the grey-halo bug `disable` orders
-/// its two steps to avoid.
+/// Also store the radius, or a Reduce-Transparency flip restores a stale one. Apply nothing while
+/// that setting is
+/// on (grey-halo bug).
 pub fn set_radius(window: &WebviewWindow, radius: u8) {
     let radius = radius.clamp(BLUR_MIN, BLUR_MAX);
     let mut glass_on = false;
@@ -294,10 +246,9 @@ fn apply_radius(window: &WebviewWindow, radius: u8) {
     let Some(ns_window) = ns_window(window) else {
         return;
     };
-    // The window number is the WindowServer's handle, and it is only assigned
-    // once the window is ordered in. A window that has never been shown reports
-    // 0 or a negative value, and passing that blurs some *other* window or
-    // nothing at all — hence the guard rather than a cast.
+    // The window number is only assigned once the window is ordered in. A never-shown window
+    // reports 0 or negative,
+    // which would blur some other window or nothing.
     let number: isize = unsafe { msg_send![ns_window, windowNumber] };
     if number <= 0 {
         log::warn!("glass: window not yet on screen (number {number}); blur skipped");
@@ -323,13 +274,9 @@ fn set_blur_fn() -> Option<SetBlurFn> {
     *FN.get_or_init(|| dlsym_fn(b"CGSSetWindowBackgroundBlurRadius\0"))
 }
 
-/// The WindowServer connection for this process.
-///
-/// Two names because the symbol was renamed across OS versions and both still
-/// ship on some; taking whichever answers is cheaper than version-sniffing.
-/// The function pointer is resolved once but *called* every time — the
-/// `DefaultConnectionForThread` variant is per-thread, so caching the value
-/// would hand one thread another thread's connection.
+/// Two symbol names across OS versions. Resolve once but call every time:
+/// `DefaultConnectionForThread` is
+/// per-thread.
 fn cgs_connection() -> Option<CgsConnection> {
     static FN: OnceLock<Option<ConnectionFn>> = OnceLock::new();
     let function = (*FN.get_or_init(|| {
@@ -339,10 +286,7 @@ fn cgs_connection() -> Option<CgsConnection> {
     (connection != 0).then_some(connection)
 }
 
-/// Look a symbol up in the loaded images and reinterpret it as a function
-/// pointer. `transmute_copy` rather than `transmute` because `T` is a generic
-/// whose size the compiler cannot prove pointer-sized; every instantiation here
-/// is an `extern "C" fn`, which is.
+/// `transmute_copy` because `T`'s size can't be proven; every instantiation is an `extern "C" fn`.
 fn dlsym_fn<T>(symbol: &[u8]) -> Option<T> {
     unsafe {
         let ptr = dlsym(RTLD_DEFAULT, symbol.as_ptr().cast());
@@ -366,22 +310,10 @@ pub fn with_main<F: FnOnce(&WebviewWindow)>(app: &tauri::AppHandle, f: F) {
     }
 }
 
-/// Re-apply the glass whenever the accessibility display options change.
-///
-/// Registered once, at setup, and never torn down — the observer lives as long
-/// as the process. The block is deliberately leaked for that reason: a dropped
-/// `RcBlock` leaves the notification centre holding a dangling pointer, which
-/// crashes at the first flip rather than at registration.
-///
-/// `queue: nil` means the block runs on whichever thread posts, and AppKit
-/// posts this one on the main thread — where the setters underneath have to run
-/// anyway. Passing an operation queue would move it off.
-///
-/// ⚠ This cannot be exercised with `defaults write com.apple.universalaccess
-/// reduceTransparency`: that edits the plist WITHOUT posting the notification,
-/// so the observer never fires. A fresh process does read the new value (the
-/// hydrate path), so test hydrate that way and the live flip with the real
-/// System Settings toggle.
+/// The block is deliberately leaked: a dropped `RcBlock` dangles and crashes on the first flip.
+/// `queue: nil` keeps
+/// it on the main thread.
+/// `defaults write` posts no notification: test the live flip with the real System Settings toggle.
 pub fn install_accessibility_observer(app: &tauri::AppHandle) {
     let handle = app.clone();
     let block = block2::RcBlock::new(move |_note: *mut AnyObject| {
@@ -391,10 +323,9 @@ pub fn install_accessibility_observer(app: &tauri::AppHandle) {
         let on = reduce_transparency();
         log::info!("glass: reduce transparency -> {on}");
         with_main(&handle, refresh);
-        // The window is only half of it. The panes carry their own alpha, so
-        // without this they stay translucent over a now-opaque window and the
-        // sidebar lands a shade off its token. Fire-and-forget: the native half
-        // has already applied, and it is the half that matters.
+        // The panes carry their own alpha, so tell the frontend too; fire-and-forget since the
+        // native half already
+        // applied.
         let _ = handle.emit("reduce-transparency-changed", on);
     });
 

@@ -354,9 +354,8 @@ async function openInSession(m) {
 }
 
 // ─── Chat ─────────────────────────────────────────
-// The mini runs CXMail's own chat bridge (the desktop panel's launch and
-// permission gate); this is the panel. Event handling mirrors the desktop's
-// applyChatEvent (src/lib/chatEvents.ts).
+// The mini runs CXMail's chat bridge; event handling mirrors applyChatEvent
+// (src/lib/chatEvents.ts).
 const chat = { id: 0, seq: 0, items: [], alive: false, busy: false, polling: false, subject: "" };
 let itemN = 0;
 const nid = (p) => p + (++itemN);

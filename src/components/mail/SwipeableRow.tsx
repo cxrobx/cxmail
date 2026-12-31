@@ -42,10 +42,8 @@ export default function SwipeableRow({
       className="relative h-full overflow-hidden"
       data-swiping={isSwiping ? "true" : undefined}
     >
-      {/* Left panel — read/unread. Reveals on RIGHT swipe (offset > 0) as
-          the row content slides right and exposes what's behind on the left.
-          Only rendered when offset > 0 so it can't leak visually behind a
-          translucent row background at rest. */}
+      {/* Left read/unread panel, revealed on right swipe. Rendered only when offset > 0 so it can't
+          show through a translucent row at rest. */}
       {offset > 0 && (
         <div
           aria-hidden

@@ -1,15 +1,9 @@
 /**
- * Window dragging is invisible when it is broken — nothing in the DOM is wrong,
- * no error is logged, and the window simply refuses to move. It broke in two
- * independent layers at once (gotcha #51), so this file guards both; each check
- * catches only its own layer and neither implies the other.
- *
- * Layer 1 — the ACL. `drag.js` ends at `invoke('plugin:window|start_dragging')`,
- * an ordinary ACL-gated command that `core:window:default` does NOT grant.
- * Layer 2 — the markup. Asserting the attribute is merely *present* proves
- * nothing: a bare attribute and `deep` look identical in the DOM and behave
- * completely differently, so this ports the real `isDragRegion` from
- * `tauri-<ver>/src/window/scripts/drag.js` and probes actual rendered nodes.
+ * Broken window dragging is silent. It broke in two independent layers (gotcha #51); each check
+ * catches only its own.
+ * Layer 1, ACL: `plugin:window|start_dragging` is NOT granted by `core:window:default`.
+ * Layer 2, markup: a bare attribute and `deep` behave differently, so this ports the real
+ * `isDragRegion` from `tauri-<ver>/src/window/scripts/drag.js` and probes rendered nodes.
  */
 import { render } from "@testing-library/react";
 import { readFileSync } from "node:fs";
@@ -164,12 +158,9 @@ describe("titlebar drag region — markup layer", () => {
 
 describe("titlebar drag region — ACL layer", () => {
   it("grants core:window:allow-start-dragging", () => {
-    // Correct markup with this grant missing produces a drag that is authorized
-    // away: the invoke is rejected, nothing is logged, and only the sliver of
-    // native titlebar the webview does not cover still moves the window.
-    // `core:window:default` grants read-only getters plus
-    // allow-internal-toggle-maximize — NOT this. Double-click-to-maximize
-    // working while dragging does not is the tell that you are on this layer.
+    // Without this grant the drag invoke is rejected silently; `core:window:default` does NOT
+    // include it.
+    // The tell for this layer: double-click-to-maximize works but dragging doesn't.
     const path = resolve(__dirname, "../../../../src-tauri/capabilities/default.json");
     const capability = JSON.parse(readFileSync(path, "utf8")) as { permissions: unknown[] };
     expect(capability.permissions).toContain("core:window:allow-start-dragging");

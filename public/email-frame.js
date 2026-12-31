@@ -1,18 +1,7 @@
-// Script injected into the sandboxed email iframe (see EmailFrame.tsx).
-// Runs in a sandboxed context (allow-scripts + allow-top-navigation-by-user-activation,
-// no allow-same-origin). ammonia strips all <script> tags from email HTML, so this
-// is the only script that will execute. Link clicks navigate the top frame via
-// <base target="_top"> and are caught by Tauri's on_navigation handler.
-//
-// WHY THIS IS AN EXTERNAL FILE AND NOT INLINE (gotcha #29):
-// A srcdoc iframe inherits the embedder's Content-Security-Policy. The app CSP
-// (tauri.conf.json -> app.security.csp) ends in `script-src 'self'`, which blocks
-// inline scripts here — silently, since a production build ships no DevTools. With
-// this script blocked, no cxmail-frame-height message is ever posted and every email
-// body renders clipped to EmailFrame's initial 200px height. Loading from '/'
-// satisfies `'self'`. A 'sha256-...' hash allowlist is NOT a valid alternative:
-// verified that WebKit (WKWebView) ignores hash allowances for inline scripts in
-// sandboxed srcdoc frames even though Chromium honors them.
+// The only script in the sandboxed email iframe (ammonia strips the rest).
+// Keep it an EXTERNAL file (gotcha #29): the srcdoc frame inherits CSP `script-src 'self'`, which
+// silently blocks
+// inline scripts and clips emails to 200px. WebKit ignores 'sha256-...' hashes here.
 (function () {
   function reportHeight() {
     var h = Math.max(
@@ -113,10 +102,8 @@
     }
   });
 
-  // Restore remote image src tags when parent grants permission. Sandboxed
-  // srcDoc iframes have a null/'' origin, so we filter on event.source rather
-  // than event.origin. ammonia URL-allowlisted the original src at parse time
-  // (http/https only), so this only restores values the sanitizer accepted.
+  // Restore remote images on permission. The frame's origin is null, so filter on `event.source`;
+  // ammonia already allowlisted the src (http/https).
   window.addEventListener('message', function (e) {
     if (e.source !== window.parent) return;
     var data = e.data;

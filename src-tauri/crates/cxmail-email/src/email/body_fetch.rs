@@ -1,33 +1,12 @@
-//! One held IMAP session per account for the phone's requests: body fetches
-//! for mail the desktop has not cached yet, and the small actions (read,
-//! star, archive, move, trash).
-//!
-//! The phone opens messages the desktop never displayed, so their bodies are
-//! not in SQLite, and every open used to log in to IMAP from scratch, more than
-//! once. Every action logged in too, and the phone marks a message read each
-//! time you leave it. Gmail caps simultaneous connections per account and
-//! throttles logins from one IP (see the ledger notes in `imap.rs`), so logins
-//! are the cost to minimise, not just latency.
-//!
-//! The rules here:
-//! * **Store what you fetch.** Every fetch goes through
-//!   [`body_store::store_fetched_body`], so a message costs one IMAP fetch in
-//!   its lifetime and every later open reads SQLite.
-//! * **One held session per account** ([`BodyFetcher`]) in the long-running
-//!   MCP process, reused while requests keep coming and logged out
-//!   [`IDLE_TTL`] after the last one, or [`MAX_AGE`] after its login. The
-//!   per-account lock makes a racing preview and open share one fetch.
-//! * **Every IMAP step has a timeout.** A step that times out or loses the
-//!   connection leaves the stream mid-response, so that session is dropped,
-//!   never reused (gotchas #10 and #46). A server refusal (NO/BAD) is an
-//!   answer: the session stays.
-//! * **Retry only what is safe to repeat.** A reused session that broke gets
-//!   one retry on a fresh login, except after a COPY went out (the copy may
-//!   have landed). STORE is idempotent, and a repeated UID MOVE of a message
-//!   that already moved finds nothing to move.
-//! * **Take the session out of its slot for the length of an operation.** If
-//!   the request is cancelled mid-command, the session is dropped (closed and
-//!   counted by `Held`'s `Drop`), never put back half-read.
+//! One held IMAP session per account for the phone, since Gmail caps connections and throttles
+//! logins.
+//! Store every fetch via [`body_store::store_fetched_body`]. Sessions expire after [`IDLE_TTL`] or
+//! [`MAX_AGE`].
+//! Every step has a timeout; a timeout or lost connection drops the session (gotchas #10, #46), but
+//! NO/BAD keeps it.
+//! Retry once on a fresh login, except after a COPY went out (it may have landed).
+//! Take the session out of its slot during an operation, so a cancel drops it, never reusing a
+//! half-read one.
 
 use super::{body_store, imap, moving, parser, sync};
 use crate::{db, error::AppError, LockExt};
@@ -63,10 +42,9 @@ pub enum Fetched {
 pub struct At<'a> {
     pub folder: &'a str,
     pub uid: u32,
-    /// The Message-ID the caller means, when it chose the message by identity
-    /// (a `cx-` code). Checked on the session that does the work, right before
-    /// it, and again after a reconnect: a UID only names a message until the
-    /// server renumbers the folder. A mismatch refuses and touches nothing.
+    /// The Message-ID the caller means (a `cx-` code). Checked on the working session right before
+    /// acting and again
+    /// after reconnect, since a renumber reuses a UID; a mismatch touches nothing.
     pub expect: Option<&'a str>,
 }
 
@@ -333,10 +311,9 @@ impl BodyFetcher {
         }
     }
 
-    /// Log out every session idle longer than `ttl` or older than
-    /// [`MAX_AGE`]. A session in use is skipped (its lock is held), never
-    /// waited for, and a slot's lock is released before its LOGOUT, which can
-    /// take seconds on a stalled server.
+    /// Log out sessions idle past `ttl` or older than [`MAX_AGE`]. Skip in-use ones without
+    /// waiting, and release the
+    /// slot lock before LOGOUT, which can stall.
     pub async fn reap(&self, ttl: Duration) {
         let slots: Vec<_> = {
             let slots = self.slots.lock().unwrap_or_else(|p| p.into_inner());
@@ -609,11 +586,9 @@ pub async fn parse_and_store(
     .map_err(|e| AppError::Parse(format!("parse task failed: {e}")))?
 }
 
-/// Prefetch bodies for newly-arrived mail on a session the caller already
-/// holds (the IDLE sync's), within `budget`. Costs no login. `uids` newest
-/// first; at most `limit` uncached ones are fetched. Returns `false` when a
-/// fetch timed out mid-response, so the caller knows the session is no longer
-/// in a known state.
+/// Prefetch new bodies on the caller's session within `budget` (`uids` newest first, at most
+/// `limit` uncached).
+/// `false` means a fetch timed out mid-response and the session state is unknown.
 pub async fn prefetch_on_session(
     db: &Arc<StdMutex<rusqlite::Connection>>,
     session: &mut imap::ImapSession,
@@ -778,10 +753,9 @@ pub(crate) mod tests {
         let _ = std::fs::remove_file(&path);
     }
 
-    /// A scripted IMAP server over an in-memory pipe. `reply` gets each
-    /// command after its tag and returns the lines to send, `{tag}` standing
-    /// for the command's tag; a reply of `["CLOSE"]` hangs up. Every command
-    /// is logged for the assertions.
+    /// A scripted IMAP server over a pipe: `reply` returns lines for each command (`{tag}` is its
+    /// tag); `["CLOSE"]`
+    /// hangs up. Commands are logged.
     pub(crate) async fn wire(
         reply: impl Fn(&str) -> Vec<String> + Send + 'static,
     ) -> (async_imap::Session<tokio_util::compat::Compat<tokio::io::DuplexStream>>, Arc<StdMutex<Vec<String>>>) {

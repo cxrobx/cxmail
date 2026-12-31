@@ -528,14 +528,8 @@ export interface Identity {
 }
 
 /**
- * One address an account may put in a `From:` header.
- *
- * Built in Rust (`db::identities::build_send_as`), never assembled here: the
- * account's own address is always the primary, every `identities` row is an
- * alias, and a row that merely restates the account address folds INTO the
- * primary carrying its display name and signature. That fold is what keeps the
- * pre-alias world — where the single `identities` row existed only to hold a
- * signature — showing one From entry rather than the same address twice.
+ * Built in Rust (`db::identities::build_send_as`), never here. The account address is the primary,
+ * and an `identities` row restating it folds into it.
  */
 export interface SendAsAddress {
   account_id: string;
@@ -680,26 +674,17 @@ export interface CalendarEvent {
   pending_notify?: boolean;
   attendee_delivery?: AttendeeDelivery[];
   /**
-   * Whether deleting this event would actually email anyone. Decided in Rust
-   * (`invite_notifications::cancellation_should_notify`) so the confirmation
-   * gate can name real consequences — a dialog promising to email four guests
-   * when no mail is sent is its own kind of lie.
+   * Whether deletion would email anyone, decided in Rust
+   * (`invite_notifications::cancellation_should_notify`), so the confirmation doesn't promise mail
+   * that isn't sent.
    */
   cancellation_notifies?: boolean;
 }
 
 /**
- * What we can honestly say about whether one attendee knows about a meeting.
- *
- * Resolved in Rust (`db::invite_notifications::derive`) and rendered verbatim —
- * do NOT re-derive any of this from `attendees_json` here. Google records no
- * "was this invitation sent" fact anywhere on the event, and `responseStatus`
- * reads `needsAction` from the instant an attendee is attached, so the only
- * thing that can tell these states apart is CXMail's own ledger.
- *
- * `responded` is the sole proof of *receipt*. `sent` means Google accepted our
- * request to notify — it is not a delivery receipt and must never be labelled
- * "received", or it becomes the same lie in a nicer glyph.
+ * Resolved in Rust (`db::invite_notifications::derive`); do NOT re-derive from `attendees_json`.
+ * Only `responded` proves receipt; `sent` means Google accepted the request and must never be
+ * labelled "received".
  */
 export type AttendeeDeliveryState = "responded" | "sent" | "unsent" | "unknown";
 
@@ -835,11 +820,8 @@ export interface McpActivity {
 }
 
 /**
- * A contextual finding from `ai_validate_draft`.
- *
- * Mirrors `email::ai::DraftFinding`. The Rust side guarantees `quote`, when
- * present, occurs verbatim in the draft body — the panel relies on that to
- * turn a finding into a find-and-replace.
+ * Mirrors `email::ai::DraftFinding`. Rust guarantees `quote` occurs verbatim in the body, which
+ * find-and-replace relies on.
  */
 export interface AiDraftFinding {
   category:

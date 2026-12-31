@@ -146,11 +146,9 @@ pub async fn get_agent_mode_config(app: AppHandle) -> Result<AgentModeConfig, Ap
     Ok(read_config(&app_dir))
 }
 
-/// Save the settings the Desktop UI shows. `config.revision` must be the
-/// revision the UI loaded: a stale snapshot is refused rather than undoing a
-/// change made from the phone or an agent. Turning Agent Mode on records the
-/// activation boundary from this app's own database in the same write (it
-/// never touches Remote's runtime database, which Desktop opens read-only).
+/// `config.revision` must be what the UI loaded; stale snapshots are refused. Enabling records the
+/// activation
+/// boundary in the same write, never touching Remote's runtime database.
 #[tauri::command]
 pub async fn set_agent_mode_config(
     app: AppHandle,

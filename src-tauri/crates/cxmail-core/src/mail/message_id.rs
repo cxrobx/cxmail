@@ -1,14 +1,7 @@
-/// Extract the first <addr-spec> Message-ID from a raw header value, returning
-/// it normalized with surrounding angle brackets.
-///
-/// Accepts both shapes:
-///  * IMAP raw header: bracketed list separated by whitespace or commas
-///    (e.g. `<a@x> <b@y>` or `<a@x>, <b@y>`).
-///  * mail-parser normalized form: brackets stripped, e.g. `a@x` or
-///    `a@x, b@y`. The mbox importer goes through mail-parser, so this branch
-///    is required to keep imported messages threading correctly.
-///
-/// Returns None when no Message-ID-shaped token is present.
+/// First Message-ID in a raw header value, returned with angle brackets, or None. Accepts the IMAP
+/// bracketed
+/// list and mail-parser's bracket-stripped form (`a@x, b@y`), which the mbox importer needs to
+/// thread.
 pub fn parse_first_message_id(raw: &str) -> Option<String> {
     let raw = raw.trim();
     if raw.is_empty() {
@@ -40,14 +33,9 @@ pub fn parse_first_message_id(raw: &str) -> Option<String> {
         .map(|s| format!("<{}>", s))
 }
 
-/// Undo HTML entity escaping around a Message-ID.
-///
-/// Agents copy IDs out of rendered/sanitized surfaces, and at least one live
-/// draft ([Gmail]/Drafts uid 578) carried
-/// `&lt;A7EA3536-…@harborline.example&gt;` in both `In-Reply-To` and `References`
-/// — a third spelling that matched nothing and produced an unthreaded reply.
-/// Only applied when the escapes are actually present, so a legitimate `&`
-/// inside an addr-spec (`a&b@host` is valid atext) is left alone.
+/// Undo HTML entity escaping around a Message-ID, which agents copy from rendered surfaces. Applied
+/// only when
+/// the escapes are present, so a legitimate `&` inside an addr-spec is left alone.
 fn unescape_bracket_entities(raw: &str) -> String {
     raw.replace("&lt;", "<")
         .replace("&gt;", ">")
@@ -58,12 +46,9 @@ fn has_bracket_entities(raw: &str) -> bool {
     raw.contains("&lt;") || raw.contains("&gt;")
 }
 
-/// Canonical bracketed form of a single Message-ID, accepting every spelling
-/// that reaches us: bracketed `<id@host>`, bare `id@host` (mail-parser strips
-/// the brackets, so `draft_local` and the mbox importer store this shape), and
-/// HTML-escaped `&lt;id@host&gt;`.
-///
-/// Returns None when no Message-ID-shaped token is present.
+/// Canonical bracketed form of one Message-ID. Accepts `<id@host>`, bare `id@host` (as
+/// `draft_local` and the
+/// mbox importer store it) and HTML-escaped `&lt;id@host&gt;`; None if there is no Message-ID.
 pub fn normalize_message_id(raw: &str) -> Option<String> {
     if has_bracket_entities(raw) {
         parse_first_message_id(&unescape_bracket_entities(raw))
@@ -72,12 +57,9 @@ pub fn normalize_message_id(raw: &str) -> Option<String> {
     }
 }
 
-/// Both spellings a Message-ID may be stored under, as
-/// `("<id@host>", "id@host")`.
-///
-/// `messages.message_id` holds both (29k bracketed rows from the IMAP sync,
-/// 16 bare rows minted by `draft_local`), so every lookup keyed on that column
-/// must bind both variants — see gotcha #30.
+/// Both stored spellings, `("<id@host>", "id@host")`. `messages.message_id` holds both, so every
+/// lookup
+/// on that column must bind both variants (gotcha #30).
 pub fn message_id_match_variants(raw: &str) -> Option<(String, String)> {
     let bracketed = normalize_message_id(raw)?;
     // `parse_first_message_id` always returns `<`…`>` with a non-empty inner,
@@ -86,16 +68,11 @@ pub fn message_id_match_variants(raw: &str) -> Option<(String, String)> {
     Some((bracketed, bare))
 }
 
-/// Normalize a whole `References` chain to space-separated bracketed IDs.
-///
-/// Space separation matters: `mail_builder`'s `Raw::write_header` folds at
-/// whitespace past 76 bytes, so a normalized chain folds legally instead of
-/// emitting one over-long header line.
-///
-/// Unparseable tokens are dropped — the live DB really does contain
-/// `=?UTF-8?Q?<hkuwwjq++…?=` in `reference_ids`, and emitting that verbatim
-/// corrupts the header for every downstream client. Consecutive duplicates
-/// collapse; non-adjacent repeats are kept because chain order is meaningful.
+/// Normalize a `References` chain to space-separated bracketed IDs, so `mail_builder` can fold it
+/// legally.
+/// Unparseable tokens are dropped because emitting them corrupts the header; only consecutive
+/// duplicates
+/// collapse, since chain order is meaningful.
 pub fn normalize_reference_chain(raw: &str) -> String {
     let source = if has_bracket_entities(raw) {
         unescape_bracket_entities(raw)
@@ -140,15 +117,10 @@ pub fn normalize_reference_chain(raw: &str) -> String {
     out.join(" ")
 }
 
-/// Pick a stable per-account thread root key for a message.
-///
-/// Order: oldest reference (first Message-ID in References) →
-/// `In-Reply-To` → `Message-ID` → folder/uid fallback.
-///
-/// The fallback key embeds the folder so two messages in different folders
-/// of the same account don't accidentally collide on the IMAP UID space
-/// (UIDs are folder-scoped).
-/// Reply/forward prefixes, including the ones non-English clients emit.
+/// Stable per-account thread root: oldest `References` ID, then `In-Reply-To`, `Message-ID`, and a
+/// folder/uid
+/// fallback (the folder is included because UIDs are folder-scoped).
+/// The prefixes below include the ones non-English clients emit.
 const SUBJECT_PREFIXES: &[&str] = &["re", "fwd", "fw", "aw", "wg", "sv", "vs", "antw", "rif"];
 
 /// Subjects too generic to be evidence that two messages belong together.
@@ -161,16 +133,10 @@ const GENERIC_SUBJECTS: &[&str] = &[
     "info", "information", "request", "inquiry", "test", "no subject",
 ];
 
-/// Normalize a subject for use as a *fallback* thread key.
-///
-/// Returns `None` when the subject cannot safely identify a conversation —
-/// empty, generic, or too short. `None` means "do not thread on this", and
-/// callers must treat it as a refusal rather than as an empty key, or every
-/// blank-subject message in the mailbox collapses into one thread.
-///
-/// This is only ever a fallback. A message carrying `References` or
-/// `In-Reply-To` is threaded by those, always: a subject match is a guess, and
-/// a header is a fact.
+/// Fallback thread key, only for mail without `References` or `In-Reply-To`. `None` (empty, generic
+/// or short
+/// subject) means "do not thread on this"; treating it as an empty key merges every blank-subject
+/// message.
 pub fn normalize_subject_for_threading(subject: &str) -> Option<String> {
     let s = strip_reply_prefixes(subject);
 
@@ -186,13 +152,9 @@ pub fn normalize_subject_for_threading(subject: &str) -> Option<String> {
     Some(collapsed)
 }
 
-/// Does this subject announce itself as a reply or forward?
-///
-/// This is the gate on subject-fallback threading, and it is what keeps the
-/// fallback from turning recurring notifications into conversations. Without
-/// it, 379 identically-titled Synology container alerts become one 379-message
-/// "thread" — measured, not hypothetical. A repeated subject means a repeated
-/// notification; a repeated subject with `Re:` in front means someone answered.
+/// Gate on subject-fallback threading: without it, identically titled notifications (379 Synology
+/// alerts)
+/// become one thread. A repeated subject with `Re:` in front means someone answered.
 pub fn has_reply_prefix(subject: &str) -> bool {
     strip_reply_prefixes(subject).len() != subject.trim().len()
 }

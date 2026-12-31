@@ -6,11 +6,10 @@ import { cn } from "@/lib/utils";
 import { ShieldCheck } from "lucide-react";
 
 /**
- * Agent-proposed scheduled sends awaiting approval
- * (specs/scheduled-send-proposals.md). An agent's `propose_scheduled_send`
- * only snapshots drafts; nothing is scheduled until the person approves here
- * (or in CXMail Remote). Every recipient is shown — To, Cc and Bcc, never
- * truncated — because this is the last place a wrong address is visible.
+ * Agent-proposed scheduled sends (specs/scheduled-send-proposals.md): nothing is scheduled until
+ * the person approves.
+ * Show every To, Cc and Bcc recipient, never truncated, as this is the last place a wrong address
+ * is visible.
  */
 
 let pendingFocus: string | null = null;

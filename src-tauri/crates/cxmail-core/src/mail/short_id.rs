@@ -1,25 +1,9 @@
-//! Short email IDs: `cx-7k3qf2a`.
-//!
-//! One received or sent email, named the same way on every Mac and the phone.
-//! The code is **derived** from the RFC Message-ID, never counted or assigned:
-//! each Mac syncs separately, so a counter would disagree between them, and an
-//! account id + folder + UID means nothing on another Mac and goes stale when
-//! the message moves.
-//!
-//! `cx-` + the top 35 bits of SHA-256 over the bare Message-ID, as 7 Crockford
-//! base32 characters (lowercase; no `i`, `l`, `o` or `u`). At ~30,000 distinct
-//! messages the chance of ANY two sharing a code is about 1.3%, so a clash is
-//! possible and never resolved by guessing: `db::short_ids` returns every
-//! candidate.
-//!
-//! **This is the only implementation of the hash.** The code is stored in
-//! `messages.short_id` as it is inserted, and everything that is not Rust (the
-//! phone, the remote server, the web view) reads it or asks for it. Do not port
-//! it: two copies are two chances to disagree about which email a code names.
-//!
-//! A code is an address, not a secret and not proof of anything. A sender
-//! chooses their own Message-ID, so they can choose one whose code matches a
-//! message they know about. That produces a clash, which is refused.
+//! Short email IDs (`cx-7k3qf2a`), derived from the Message-ID so every Mac agrees: `cx-` plus the
+//! top 35 bits of
+//! SHA-256 over the bare ID, in 7 Crockford base32 characters. Clashes are possible
+//! (`db::short_ids` returns all).
+//! This is the only implementation of the hash: it is stored in `messages.short_id`; never port it.
+//! A code is an address, not a secret or proof; a sender can force a clash, which is refused.
 
 use sha2::{Digest, Sha256};
 
@@ -58,11 +42,10 @@ pub fn display(stored: Option<&str>) -> Option<String> {
         .map(|s| format!("{PREFIX}{s}"))
 }
 
-/// Read a code someone typed or pasted: any case, Crockford's look-alikes
-/// (`o` is 0, `i` and `l` are 1), and the whole of a Copy ID line, whose label
-/// after the code is ignored. Returns the stored form, or None when the text
-/// does not START with one well-formed code: a code buried in a sentence is
-/// not an address.
+/// Parse a typed or pasted code: any case, look-alikes (`o` is 0, `i` and `l` are 1), ignoring a
+/// Copy ID label.
+/// None unless the text starts with one well-formed code; a code buried in a sentence is not an
+/// address.
 pub fn parse(input: &str) -> Option<String> {
     let first = input.split_whitespace().next()?;
     let first = first.trim_end_matches([':', ',', '.', ';']);
@@ -83,13 +66,11 @@ pub fn parse(input: &str) -> Option<String> {
 const MAX_SENDER: usize = 24;
 const MAX_SUBJECT: usize = 60;
 
-/// Sender or subject text made safe to sit on one line beside a code. A
-/// stranger wrote it, and it is about to be pasted into an agent session.
-///
-/// Letters, digits, marks and plain punctuation only. Everything that can
-/// start a line, hide text, reorder it or look like structure to a reader is
-/// dropped: controls, zero-width and bidi characters, brackets, backticks,
-/// quotes, markup and a second `cx-` code, which would read as another email.
+/// A stranger wrote this text and it will be pasted into an agent session. Keep only letters,
+/// digits, marks
+/// and plain punctuation: drop anything that could start a line, hide or reorder text, look like
+/// structure,
+/// or read as a second `cx-` code.
 fn label_text(raw: &str, max: usize) -> String {
     let mut out = String::new();
     for c in raw.chars() {
