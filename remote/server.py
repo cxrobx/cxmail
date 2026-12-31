@@ -35,7 +35,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections import OrderedDict
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import http.server
+from http.server import BaseHTTPRequestHandler
 import address_groups
 import campaign_plan
 from scheduled import ScheduledQueue, ScheduleConflict
@@ -3200,6 +3201,12 @@ def index_search_loop():
         except (OSError, ValueError, IndexError, subprocess.TimeoutExpired):
             sys.stderr.write("Local mail indexing could not complete\n")
         time.sleep(delay)
+
+
+class ThreadingHTTPServer(http.server.ThreadingHTTPServer):
+    # The phone opens about a dozen connections at once on launch. Python's default
+    # backlog of 5 resets the overflow, which Tailscale Serve reports as HTTP 502.
+    request_queue_size = 128
 
 
 def main():
